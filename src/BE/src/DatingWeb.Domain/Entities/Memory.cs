@@ -14,5 +14,8 @@ public sealed class Memory : AuditableEntity
     public MemoryType Type { get; private set; }
     public string? Description { get; private set; }
     public bool IsFavorite { get; private set; }
+    public MemoryVisibility Visibility { get; private set; } = MemoryVisibility.CoupleOnly;
+    public MemoryStatus Status { get; private set; } = MemoryStatus.Active;
     public Guid CreatedByUserId { get; private set; }
+    public Guid? UpdatedByUserId { get; private set; }
 }

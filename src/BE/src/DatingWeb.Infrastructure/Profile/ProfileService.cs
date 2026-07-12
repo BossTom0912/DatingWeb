@@ -1,0 +1,317 @@
+using DatingWeb.Application.Common;
+using DatingWeb.Application.Profile;
+using DatingWeb.Contracts.Profile;
+using DatingWeb.Domain.Entities;
+using DatingWeb.Domain.Enums;
+using DatingWeb.Infrastructure.Auth;
+using DatingWeb.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace DatingWeb.Infrastructure.Profile;
+
+public sealed class ProfileService : IProfileService
+{
+    private readonly DatingWebDbContext _dbContext;
+    private readonly IAuraIdGenerator _auraIdGenerator;
+    private readonly AuthOptions _authOptions;
+
+    public ProfileService(
+        DatingWebDbContext dbContext,
+        IAuraIdGenerator auraIdGenerator,
+        IOptions<AuthOptions> authOptions)
+    {
+        _dbContext = dbContext;
+        _auraIdGenerator = auraIdGenerator;
+        _authOptions = authOptions.Value;
+    }
+
+    public async Task<ApplicationResult<CurrentProfileResponse>> GetCurrentProfileAsync(
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        var profileResult = await EnsureProfileAsync(userId, cancellationToken);
+        if (!profileResult.IsSuccess || profileResult.Value is null)
+        {
+            return ApplicationResult<CurrentProfileResponse>.Failure(
+                profileResult.Status,
+                profileResult.Error?.Code ?? ErrorCodes.ProfileNotFound,
+                profileResult.Error?.Message ?? "Profile was not found.",
+                profileResult.Error?.Field,
+                profileResult.Error?.Details);
+        }
+
+        var response = await BuildCurrentProfileResponseAsync(profileResult.Value, cancellationToken);
+        return ApplicationResult<CurrentProfileResponse>.Success(response);
+    }
+
+    public async Task<ApplicationResult<CurrentProfileResponse>> UpdateProfileAsync(
+        Guid userId,
+        UpdateProfileRequest request,
+        CancellationToken cancellationToken)
+    {
+        var validationError = ValidateUpdateRequest(request);
+        if (validationError is not null)
+        {
+            return ApplicationResult<CurrentProfileResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                validationError.Code,
+                validationError.Message,
+                validationError.Field);
+        }
+
+        var profileResult = await EnsureProfileAsync(userId, cancellationToken);
+        if (!profileResult.IsSuccess || profileResult.Value is null)
+        {
+            return ApplicationResult<CurrentProfileResponse>.Failure(
+                profileResult.Status,
+                profileResult.Error?.Code ?? ErrorCodes.ProfileNotFound,
+                profileResult.Error?.Message ?? "Profile was not found.",
+                profileResult.Error?.Field,
+                profileResult.Error?.Details);
+        }
+
+        if (request.AvatarFileId.HasValue)
+        {
+            var avatarExists = await _dbContext.Files.AnyAsync(
+                file => file.Id == request.AvatarFileId.Value && !file.IsDeleted,
+                cancellationToken);
+
+            if (!avatarExists)
+            {
+                return ApplicationResult<CurrentProfileResponse>.Failure(
+                    ApplicationResultStatus.ValidationError,
+                    ErrorCodes.ProfileAvatarInvalidFile,
+                    "Avatar file is invalid.",
+                    nameof(UpdateProfileRequest.AvatarFileId));
+            }
+        }
+
+        var profile = profileResult.Value;
+        profile.UpdateProfile(
+            request.DisplayName.Trim(),
+            NormalizeOptional(request.Bio),
+            request.BirthDate,
+            request.AvatarFileId,
+            request.Gender,
+            DateTime.UtcNow);
+
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        var response = await BuildCurrentProfileResponseAsync(profile, cancellationToken);
+        return ApplicationResult<CurrentProfileResponse>.Success(response);
+    }
+
+    public async Task<ApplicationResult<AuraIdResponse>> RegenerateAuraIdAsync(
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        if (!_authOptions.AuraIdAllowUserRegenerate)
+        {
+            return ApplicationResult<AuraIdResponse>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.ProfileAuraIdRegenerateBlocked,
+                "Aura ID regeneration is disabled.");
+        }
+
+        var profileResult = await EnsureProfileAsync(userId, cancellationToken);
+        if (!profileResult.IsSuccess || profileResult.Value is null)
+        {
+            return ApplicationResult<AuraIdResponse>.Failure(
+                profileResult.Status,
+                profileResult.Error?.Code ?? ErrorCodes.ProfileNotFound,
+                profileResult.Error?.Message ?? "Profile was not found.");
+        }
+
+        var profile = profileResult.Value;
+        var hasPendingInvitation = await _dbContext.CoupleInvitations.AnyAsync(
+            invitation => invitation.Status == CoupleInvitationStatus.Pending
+                && (invitation.SenderUserId == userId
+                    || invitation.ReceiverUserId == userId
+                    || invitation.ReceiverAuraId == profile.AuraId),
+            cancellationToken);
+
+        if (hasPendingInvitation)
+        {
+            return ApplicationResult<AuraIdResponse>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.ProfileAuraIdRegenerateBlocked,
+                "Aura ID cannot be regenerated while there is a pending invitation.");
+        }
+
+        var auraId = await _auraIdGenerator.GenerateUniqueAuraIdAsync(cancellationToken);
+        if (auraId is null)
+        {
+            return ApplicationResult<AuraIdResponse>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.ProfileAuraIdAlreadyExists,
+                "Could not generate a unique Aura ID.");
+        }
+
+        profile.RegenerateAuraId(auraId, DateTime.UtcNow);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        return ApplicationResult<AuraIdResponse>.Success(new AuraIdResponse(profile.AuraId));
+    }
+
+    public async Task<ApplicationResult<AuraLookupResponse>> LookupByAuraIdAsync(
+        Guid currentUserId,
+        string auraId,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(auraId))
+        {
+            return ApplicationResult<AuraLookupResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                ErrorCodes.ValidationRequired,
+                "Aura ID is required.",
+                "auraId");
+        }
+
+        var normalizedAuraId = NormalizeAuraId(auraId);
+        var result = await (
+            from profile in _dbContext.UserProfiles.AsNoTracking()
+            join file in _dbContext.Files.AsNoTracking() on profile.AvatarFileId equals file.Id into avatarJoin
+            from avatar in avatarJoin.DefaultIfEmpty()
+            where profile.AuraId == normalizedAuraId
+            select new AuraLookupResponse(
+                profile.AuraId,
+                profile.DisplayName,
+                avatar == null || avatar.IsDeleted ? null : avatar.PublicUrl))
+            .SingleOrDefaultAsync(cancellationToken);
+
+        if (result is null)
+        {
+            return ApplicationResult<AuraLookupResponse>.Failure(
+                ApplicationResultStatus.NotFound,
+                ErrorCodes.ProfileAuraIdNotFound,
+                "Aura ID was not found.",
+                "auraId");
+        }
+
+        return ApplicationResult<AuraLookupResponse>.Success(result);
+    }
+
+    private async Task<ApplicationResult<UserProfile>> EnsureProfileAsync(
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        var profile = await _dbContext.UserProfiles
+            .SingleOrDefaultAsync(candidate => candidate.UserId == userId, cancellationToken);
+
+        if (profile is not null)
+        {
+            return ApplicationResult<UserProfile>.Success(profile);
+        }
+
+        var user = await _dbContext.Users.SingleOrDefaultAsync(
+            candidate => candidate.Id == userId && !candidate.IsDeleted,
+            cancellationToken);
+
+        if (user is null)
+        {
+            return ApplicationResult<UserProfile>.Failure(
+                ApplicationResultStatus.NotFound,
+                ErrorCodes.UserNotFound,
+                "User was not found.");
+        }
+
+        var auraId = await _auraIdGenerator.GenerateUniqueAuraIdAsync(cancellationToken);
+        if (auraId is null)
+        {
+            return ApplicationResult<UserProfile>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.ProfileAuraIdAlreadyExists,
+                "Could not generate a unique Aura ID.");
+        }
+
+        profile = UserProfile.Create(user.Id, user.UserName, auraId, DateTime.UtcNow);
+        _dbContext.UserProfiles.Add(profile);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        return ApplicationResult<UserProfile>.Success(profile);
+    }
+
+    private async Task<CurrentProfileResponse> BuildCurrentProfileResponseAsync(
+        UserProfile profile,
+        CancellationToken cancellationToken)
+    {
+        var result = await (
+            from user in _dbContext.Users.AsNoTracking()
+            join avatarFile in _dbContext.Files.AsNoTracking() on profile.AvatarFileId equals avatarFile.Id into avatarJoin
+            from avatar in avatarJoin.DefaultIfEmpty()
+            where user.Id == profile.UserId
+            select new
+            {
+                user.Id,
+                user.Email,
+                user.UserName,
+                user.Status,
+                AvatarUrl = avatar == null || avatar.IsDeleted ? null : avatar.PublicUrl
+            })
+            .SingleAsync(cancellationToken);
+
+        var activeCoupleId = await (
+            from member in _dbContext.CoupleMembers.AsNoTracking()
+            join couple in _dbContext.Couples.AsNoTracking() on member.CoupleId equals couple.Id
+            where member.UserId == profile.UserId
+                && member.Status == CoupleMemberStatus.Active
+                && couple.Status == CoupleStatus.Active
+                && !couple.IsDeleted
+            select (Guid?)couple.Id)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return new CurrentProfileResponse(
+            result.Id,
+            result.Email,
+            result.UserName,
+            profile.DisplayName,
+            profile.Bio,
+            profile.BirthDate,
+            profile.Gender,
+            profile.AvatarFileId,
+            result.AvatarUrl,
+            profile.AuraId,
+            result.Status.ToString(),
+            activeCoupleId);
+    }
+
+    private static ApplicationError? ValidateUpdateRequest(UpdateProfileRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.DisplayName))
+        {
+            return new ApplicationError(
+                ErrorCodes.ValidationRequired,
+                "Display name is required.",
+                nameof(UpdateProfileRequest.DisplayName));
+        }
+
+        if (request.DisplayName.Trim().Length > 120)
+        {
+            return new ApplicationError(
+                ErrorCodes.ValidationMaxLength,
+                "Display name cannot exceed 120 characters.",
+                nameof(UpdateProfileRequest.DisplayName));
+        }
+
+        if (request.Bio is not null && request.Bio.Length > 500)
+        {
+            return new ApplicationError(
+                ErrorCodes.ValidationMaxLength,
+                "Bio cannot exceed 500 characters.",
+                nameof(UpdateProfileRequest.Bio));
+        }
+
+        return null;
+    }
+
+    private static string NormalizeAuraId(string auraId)
+    {
+        return auraId.Trim().ToUpperInvariant();
+    }
+
+    private static string? NormalizeOptional(string? value)
+    {
+        return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    }
+}

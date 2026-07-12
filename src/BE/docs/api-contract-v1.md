@@ -1,0 +1,971 @@
+# DatingWeb API Contract V1
+
+Created date: 2026-07-12
+Owner: Tom
+Status: Draft for review
+
+## 1. Purpose
+
+This document defines the planned backend API contract for DatingWeb V1. It is intentionally detailed enough for backend implementation and frontend integration, but still draft until implementation begins.
+
+## 2. Global API Standards
+
+### Base path
+
+```text
+/api
+```
+
+### Versioning decision
+
+V1 can start without URL versioning for speed:
+
+```text
+/api/auth/login
+```
+
+If versioning is added later:
+
+```text
+/api/v1/auth/login
+```
+
+### Authentication
+
+Use Bearer token:
+
+```http
+Authorization: Bearer {accessToken}
+```
+
+JWT authentication and authorization are mandatory for V1. Access tokens must be signed JWTs, and private APIs must be protected by role/policy authorization.
+
+### Roles
+
+System role codes:
+
+- `USER`
+- `MANAGER`
+- `ADMIN`
+
+Do not use `CUSTOMER`.
+
+Role and permission baseline is defined in `role-permission-baseline-v1.md`.
+
+### Response envelope
+
+```json
+{
+  "success": true,
+  "message": "OK",
+  "data": {},
+  "errors": []
+}
+```
+
+### Paged response data
+
+```json
+{
+  "items": [],
+  "pageNumber": 1,
+  "pageSize": 20,
+  "totalItems": 0,
+  "totalPages": 0,
+  "hasPreviousPage": false,
+  "hasNextPage": false
+}
+```
+
+### List query standard
+
+Common query:
+
+```text
+pageNumber=1
+pageSize=20
+sortBy=createdAt
+sortDirection=desc
+keyword=
+```
+
+Rules:
+
+- `pageNumber` minimum is 1.
+- `pageSize` default is 20.
+- `pageSize` max default is 100.
+- `sortBy` must be mapped through endpoint whitelist.
+- `sortDirection` accepts `asc` or `desc`.
+
+## 3. Auth APIs
+
+### POST /api/auth/register
+
+Role: Anonymous
+
+Purpose: Create account and profile.
+
+Request:
+
+```json
+{
+  "email": "tom@example.com",
+  "userName": "tom",
+  "password": "string",
+  "displayName": "Tom"
+}
+```
+
+Response `201`:
+
+```json
+{
+  "id": "guid",
+  "email": "tom@example.com",
+  "userName": "tom",
+  "displayName": "Tom",
+  "auraId": "AURA8X2K"
+}
+```
+
+Errors:
+
+- `USER_EMAIL_ALREADY_EXISTS`
+- `USER_USERNAME_ALREADY_EXISTS`
+- `VALIDATION_REQUIRED`
+- `VALIDATION_INVALID_FORMAT`
+
+### POST /api/auth/login
+
+Role: Anonymous
+
+Request:
+
+```json
+{
+  "login": "tom@example.com",
+  "password": "string"
+}
+```
+
+Response `200`:
+
+```json
+{
+  "accessToken": "jwt",
+  "refreshToken": "opaque-token",
+  "expiresAt": "2026-07-12T12:30:00Z",
+  "user": {
+    "id": "guid",
+    "email": "tom@example.com",
+    "displayName": "Tom",
+    "roles": ["USER"]
+  }
+}
+```
+
+Errors:
+
+- `AUTH_INVALID_CREDENTIALS`
+- `AUTH_USER_LOCKED`
+- `AUTH_USER_DELETED`
+
+### POST /api/auth/refresh
+
+Role: Anonymous or authenticated
+
+Request:
+
+```json
+{
+  "refreshToken": "opaque-token"
+}
+```
+
+Response `200`: same token response as login.
+
+Errors:
+
+- `AUTH_REFRESH_TOKEN_INVALID`
+- `AUTH_REFRESH_TOKEN_EXPIRED`
+- `AUTH_REFRESH_TOKEN_REUSED`
+- `AUTH_REFRESH_TOKEN_REVOKED`
+
+### POST /api/auth/logout
+
+Role: USER
+
+Request:
+
+```json
+{
+  "refreshToken": "opaque-token"
+}
+```
+
+Response `200`:
+
+```json
+{
+  "loggedOut": true
+}
+```
+
+### POST /api/auth/logout-all
+
+Role: USER
+
+Response `200`:
+
+```json
+{
+  "revokedTokenCount": 3
+}
+```
+
+## 4. Profile APIs
+
+### GET /api/me
+
+Role: USER
+
+Response:
+
+```json
+{
+  "id": "guid",
+  "email": "tom@example.com",
+  "userName": "tom",
+  "displayName": "Tom",
+  "avatarUrl": null,
+  "auraId": "AURA8X2K",
+  "status": "Active",
+  "activeCoupleId": "guid-or-null"
+}
+```
+
+### PUT /api/me/profile
+
+Role: USER
+
+Request:
+
+```json
+{
+  "displayName": "Tom",
+  "bio": "string",
+  "birthDate": "2000-01-01",
+  "avatarFileId": "guid-or-null"
+}
+```
+
+Response: updated profile.
+
+### POST /api/me/aura-id/regenerate
+
+Role: USER
+
+Response:
+
+```json
+{
+  "auraId": "NEW9X2K"
+}
+```
+
+Errors:
+
+- `PROFILE_AURA_ID_REGENERATE_BLOCKED`
+- `PROFILE_AURA_ID_ALREADY_EXISTS`
+
+### GET /api/users/by-aura/{auraId}
+
+Role: USER
+
+Purpose: Minimal lookup before sending invitation.
+
+Response:
+
+```json
+{
+  "auraId": "AURA8X2K",
+  "displayName": "Partner",
+  "avatarUrl": null
+}
+```
+
+Errors:
+
+- `PROFILE_AURA_ID_NOT_FOUND`
+
+## 5. Couple Invitation APIs
+
+### POST /api/couple-invitations
+
+Role: USER
+
+Request:
+
+```json
+{
+  "receiverAuraId": "AURA8X2K",
+  "message": "Let's connect"
+}
+```
+
+Response `201`:
+
+```json
+{
+  "id": "guid",
+  "senderUserId": "guid",
+  "receiverAuraId": "AURA8X2K",
+  "receiverDisplayName": "Partner",
+  "status": "Pending",
+  "expiresAt": "2026-07-19T00:00:00Z",
+  "createdAt": "2026-07-12T00:00:00Z"
+}
+```
+
+Errors:
+
+- `COUPLE_CANNOT_INVITE_SELF`
+- `PROFILE_AURA_ID_NOT_FOUND`
+- `COUPLE_ALREADY_ACTIVE`
+- `INVITATION_ALREADY_PENDING`
+- `INVITATION_REVERSE_PENDING_EXISTS`
+
+### GET /api/couple-invitations
+
+Role: USER
+
+Query:
+
+```text
+box=inbox|sent
+status=Pending
+pageNumber=1
+pageSize=20
+```
+
+Response: paged invitation summaries.
+
+### POST /api/couple-invitations/{id}/accept
+
+Role: USER
+
+Response:
+
+```json
+{
+  "coupleId": "guid",
+  "displayName": null,
+  "relationshipStartDate": "2026-07-12",
+  "status": "Active"
+}
+```
+
+Errors:
+
+- `INVITATION_NOT_FOUND`
+- `INVITATION_RECEIVER_ONLY`
+- `INVITATION_EXPIRED`
+- `INVITATION_NOT_PENDING`
+- `COUPLE_ALREADY_ACTIVE`
+- `INVITATION_ACCEPT_CONCURRENCY_CONFLICT`
+
+### POST /api/couple-invitations/{id}/reject
+
+Role: USER
+
+Response: invitation summary with `Rejected` status.
+
+### POST /api/couple-invitations/{id}/cancel
+
+Role: USER
+
+Response: invitation summary with `Cancelled` status.
+
+Errors:
+
+- `INVITATION_SENDER_ONLY`
+- `INVITATION_NOT_PENDING`
+
+## 6. Couple APIs
+
+### GET /api/couples/current
+
+Role: USER
+
+Response:
+
+```json
+{
+  "id": "guid",
+  "displayName": "Tom & Partner",
+  "relationshipStartDate": "2026-07-12",
+  "daysTogether": 1,
+  "status": "Active",
+  "members": [
+    {
+      "userId": "guid",
+      "displayName": "Tom",
+      "avatarUrl": null,
+      "memberRole": "Owner"
+    }
+  ]
+}
+```
+
+### POST /api/couples/current/disconnect
+
+Role: USER
+
+Request:
+
+```json
+{
+  "reason": "optional note"
+}
+```
+
+Response:
+
+```json
+{
+  "coupleId": "guid",
+  "status": "Disconnected",
+  "disconnectedAt": "2026-07-12T00:00:00Z"
+}
+```
+
+Errors:
+
+- `COUPLE_NOT_FOUND`
+- `COUPLE_NOT_ACTIVE`
+- `COUPLE_MEMBER_NOT_FOUND`
+
+### GET /api/couples/history
+
+Role: USER
+
+Response: paged couple history.
+
+## 7. Dashboard APIs
+
+### GET /api/dashboard
+
+Role: USER
+
+Response:
+
+```json
+{
+  "hasActiveCouple": true,
+  "couple": {
+    "id": "guid",
+    "relationshipStartDate": "2026-07-12",
+    "daysTogether": 1
+  },
+  "partner": {
+    "displayName": "Partner",
+    "avatarUrl": null
+  },
+  "summaries": {
+    "memories": 5,
+    "datePlans": 2,
+    "foodItems": 10,
+    "activePiggyGoals": 1
+  },
+  "upcomingMilestones": []
+}
+```
+
+## 8. Memory APIs
+
+### GET /api/memories
+
+Role: USER
+
+Query:
+
+```text
+type=Visited
+isFavorite=true
+fromDate=2026-01-01
+toDate=2026-12-31
+keyword=beach
+sortBy=memoryDate
+sortDirection=desc
+pageNumber=1
+pageSize=20
+```
+
+Response: paged memory summaries.
+
+### POST /api/memories
+
+Role: USER
+
+Request:
+
+```json
+{
+  "title": "First date",
+  "note": "Short note",
+  "memoryDate": "2026-07-12",
+  "type": "Visited",
+  "locationName": "Cafe",
+  "latitude": 10.762622,
+  "longitude": 106.660172,
+  "fileIds": ["guid"]
+}
+```
+
+Response `201`: memory detail.
+
+Errors:
+
+- `MEMORY_COUPLE_READONLY`
+- `MEMORY_FILE_LIMIT_EXCEEDED`
+- `MEMORY_LOCATION_INVALID`
+
+### GET /api/memories/{id}
+
+Role: USER
+
+Response: memory detail.
+
+### PUT /api/memories/{id}
+
+Role: USER
+
+Response: updated memory detail.
+
+### DELETE /api/memories/{id}
+
+Role: USER
+
+Response:
+
+```json
+{
+  "deleted": true
+}
+```
+
+### POST /api/memories/{id}/favorite
+
+Role: USER
+
+Request:
+
+```json
+{
+  "isFavorite": true
+}
+```
+
+## 9. Food Roulette APIs
+
+### GET /api/food-items
+
+Role: USER
+
+Response: paged food items.
+
+### POST /api/food-items
+
+Role: USER
+
+Request:
+
+```json
+{
+  "name": "Pizza",
+  "category": "Dinner",
+  "note": "Partner likes this",
+  "weight": 1
+}
+```
+
+Response `201`: food item detail.
+
+### PUT /api/food-items/{id}
+
+Role: USER
+
+Response: updated food item.
+
+### DELETE /api/food-items/{id}
+
+Role: USER
+
+Response:
+
+```json
+{
+  "deleted": true
+}
+```
+
+### POST /api/food-roulette/spins
+
+Role: USER
+
+Request:
+
+```json
+{
+  "category": "Dinner"
+}
+```
+
+Response:
+
+```json
+{
+  "spinId": "guid",
+  "selectedFoodItem": {
+    "id": "guid",
+    "name": "Pizza"
+  },
+  "spunAt": "2026-07-12T00:00:00Z"
+}
+```
+
+Errors:
+
+- `FOOD_ROULETTE_EMPTY`
+
+## 10. Date Plan APIs
+
+### GET /api/date-plans
+
+Role: USER
+
+Query:
+
+```text
+status=Planned
+fromDate=2026-07-01
+toDate=2026-07-31
+sortBy=plannedAt
+sortDirection=asc
+pageNumber=1
+pageSize=20
+```
+
+### POST /api/date-plans
+
+Role: USER
+
+Request:
+
+```json
+{
+  "title": "Movie night",
+  "description": "Watch a film together",
+  "plannedAt": "2026-07-20T12:00:00Z",
+  "locationName": "Cinema",
+  "budgetAmount": 300000,
+  "currencyCode": "VND",
+  "coverFileId": null
+}
+```
+
+Response `201`: date plan detail.
+
+### PUT /api/date-plans/{id}
+
+Role: USER
+
+Response: updated detail.
+
+### POST /api/date-plans/{id}/status
+
+Role: USER
+
+Request:
+
+```json
+{
+  "status": "Done"
+}
+```
+
+Errors:
+
+- `DATE_PLAN_INVALID_STATUS_TRANSITION`
+
+### POST /api/date-plans/{id}/activities
+
+Role: USER
+
+Request:
+
+```json
+{
+  "title": "Dinner",
+  "description": "Before movie",
+  "startAt": "2026-07-20T10:00:00Z",
+  "endAt": "2026-07-20T11:00:00Z",
+  "sortOrder": 1
+}
+```
+
+### PUT /api/date-plans/{id}/activities/{activityId}
+
+Role: USER
+
+### DELETE /api/date-plans/{id}/activities/{activityId}
+
+Role: USER
+
+### POST /api/date-plans/{id}/checklist-items
+
+Role: USER
+
+Request:
+
+```json
+{
+  "title": "Buy tickets",
+  "sortOrder": 1
+}
+```
+
+### POST /api/date-plans/{id}/checklist-items/{itemId}/complete
+
+Role: USER
+
+Request:
+
+```json
+{
+  "isCompleted": true
+}
+```
+
+### POST /api/date-plans/{id}/diary-notes
+
+Role: USER
+
+Request:
+
+```json
+{
+  "content": "It was a good date.",
+  "visibility": "CoupleOnly"
+}
+```
+
+## 11. Piggy Bank APIs
+
+### GET /api/piggy-bank/goals
+
+Role: USER
+
+Query:
+
+```text
+status=Active
+pageNumber=1
+pageSize=20
+```
+
+### POST /api/piggy-bank/goals
+
+Role: USER
+
+Request:
+
+```json
+{
+  "name": "Da Lat trip",
+  "targetAmount": 5000000,
+  "currencyCode": "VND",
+  "targetDate": "2026-12-31"
+}
+```
+
+Response `201`: goal detail.
+
+### PUT /api/piggy-bank/goals/{id}
+
+Role: USER
+
+Response: updated goal detail.
+
+### POST /api/piggy-bank/goals/{id}/archive
+
+Role: USER
+
+Response: archived goal detail.
+
+### GET /api/piggy-bank/goals/{id}/transactions
+
+Role: USER
+
+Response: paged transactions.
+
+### POST /api/piggy-bank/goals/{id}/transactions
+
+Role: USER
+
+Request:
+
+```json
+{
+  "type": "Contribution",
+  "amount": 200000,
+  "note": "Saved from coffee budget",
+  "expectedRowVersion": "base64-row-version"
+}
+```
+
+Allowed V1 transaction types:
+
+- `Contribution`: increases current amount.
+- `Withdrawal`: decreases current amount.
+- `Adjustment`: increases or decreases current amount and should include a reason in `note`.
+
+This endpoint records a manual ledger entry only. It does not trigger real payment, bank, wallet, or transfer behavior.
+
+Response:
+
+```json
+{
+  "goalId": "guid",
+  "currentAmount": 1200000,
+  "rowVersion": "base64-row-version",
+  "transaction": {
+    "id": "guid",
+    "amount": 200000,
+    "type": "Contribution"
+  }
+}
+```
+
+Errors:
+
+- `PIGGY_AMOUNT_INVALID`
+- `PIGGY_TRANSACTION_TYPE_INVALID`
+- `PIGGY_GOAL_CONCURRENCY_CONFLICT`
+- `PIGGY_CURRENT_AMOUNT_NEGATIVE`
+
+## 12. Notification APIs
+
+### GET /api/notifications
+
+Role: USER
+
+Query:
+
+```text
+isRead=false
+pageNumber=1
+pageSize=20
+```
+
+### POST /api/notifications/{id}/read
+
+Role: USER
+
+Response:
+
+```json
+{
+  "id": "guid",
+  "isRead": true,
+  "readAt": "2026-07-12T00:00:00Z"
+}
+```
+
+### POST /api/notifications/read-all
+
+Role: USER
+
+Response:
+
+```json
+{
+  "updatedCount": 5
+}
+```
+
+## 13. File APIs
+
+### POST /api/files
+
+Role: USER
+
+Content-Type: `multipart/form-data`
+
+Form fields:
+
+- `file`
+- `purpose`: Avatar, MemoryImage, DatePlanCover, SupportAttachment
+
+Response:
+
+```json
+{
+  "id": "guid",
+  "originalFileName": "image.jpg",
+  "contentType": "image/jpeg",
+  "sizeInBytes": 12345,
+  "url": "/files/guid"
+}
+```
+
+Errors:
+
+- `FILE_TOO_LARGE`
+- `FILE_EXTENSION_NOT_ALLOWED`
+- `FILE_MIME_NOT_ALLOWED`
+
+## 14. Manager APIs
+
+Phase 3 unless explicitly pulled into MVP.
+
+Planned endpoints:
+
+- `GET /api/manager/reports`
+- `GET /api/manager/reports/{id}`
+- `POST /api/manager/reports/{id}/assign`
+- `POST /api/manager/reports/{id}/status`
+- `POST /api/manager/reports/{id}/notes`
+- `GET /api/manager/support-tickets`
+- `GET /api/manager/support-tickets/{id}`
+- `POST /api/manager/support-tickets/{id}/reply`
+- `POST /api/manager/support-tickets/{id}/status`
+- `GET /api/manager/dashboard`
+
+## 15. Admin APIs
+
+Phase 3 unless explicitly pulled into MVP.
+
+Planned endpoints:
+
+- `GET /api/admin/users`
+- `GET /api/admin/users/{id}`
+- `POST /api/admin/users/{id}/lock`
+- `POST /api/admin/users/{id}/unlock`
+- `POST /api/admin/users/{id}/force-logout`
+- `GET /api/admin/roles`
+- `PUT /api/admin/roles/{id}/permissions`
+- `GET /api/admin/settings`
+- `PUT /api/admin/settings/{key}`
+- `GET /api/admin/audit-logs`
+
+## 16. API Review Checklist
+
+- [ ] Every endpoint has role decision.
+- [ ] Every list endpoint has pagination.
+- [ ] Every `sortBy` is whitelisted.
+- [ ] Every write endpoint has validation/error mapping.
+- [ ] Couple data endpoints enforce membership.
+- [ ] Disconnected couple data is read-only.
+- [ ] Token endpoints follow refresh rotation rule.
+- [ ] Piggy transaction endpoint has concurrency input.

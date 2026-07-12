@@ -1,0 +1,193 @@
+# DatingWeb Role And Permission Baseline V1
+
+Created date: 2026-07-12
+Owner: Tom
+Status: Draft for review
+
+## 1. Purpose
+
+This document defines the base roles and permissions that must exist from the beginning. The purpose is to avoid forgetting MANAGER and ADMIN while still keeping MVP implementation focused on USER flows.
+
+## 2. Role Decision
+
+System role codes:
+
+- `USER`
+- `MANAGER`
+- `ADMIN`
+
+Do not create or use a `CUSTOMER` role.
+
+## 3. Implementation Principle
+
+Even when Manager/Admin UI is deferred, the backend base must include:
+
+- Role constants.
+- Permission/policy constants.
+- Role seed.
+- Permission seed.
+- Role-permission seed.
+- Authorization policy registration.
+- Protected endpoint pattern.
+- Audit-ready design for admin/manager actions.
+
+This avoids rewriting auth later.
+
+## 4. USER Role
+
+Purpose:
+
+Normal app user who uses the private couple app.
+
+Base permissions:
+
+| Permission code | Description | MVP |
+|---|---|---|
+| `CanUseUserApp` | Access normal couple app features. | Yes |
+| `CanManageOwnProfile` | View/update own profile. | Yes |
+| `CanManageOwnCouple` | Send invitation, accept invitation, disconnect own couple. | Yes |
+| `CanManageOwnMemories` | CRUD own couple memories. | Yes |
+| `CanManageOwnFoodItems` | CRUD own couple food items and spin roulette. | Yes |
+| `CanManageOwnDatePlans` | CRUD own couple date plans. | Yes |
+| `CanManageOwnPiggyBank` | CRUD own couple piggy goals and transactions. | Yes |
+| `CanReadOwnNotifications` | Read and mark own notifications. | Yes |
+| `CanCreateSupportTicket` | Create own support ticket. | Later/minimal |
+| `CanCreateReport` | Create report. | Later/minimal |
+
+Data boundary:
+
+- USER can access only their own account and couple data where they are an active or historical member.
+- USER cannot access another couple's private data.
+- USER cannot write to disconnected couple shared data.
+
+## 5. MANAGER Role
+
+Purpose:
+
+Operational role for moderation, support, content templates, and operational dashboard.
+
+Base permissions:
+
+| Permission code | Description | MVP |
+|---|---|---|
+| `CanUseUserApp` | Manager can also use normal app features if they have personal account data. | Yes seed |
+| `CanManageReports` | Review and resolve user reports. | Phase 3 |
+| `CanManageSupportTickets` | Handle support tickets. | Phase 3 |
+| `CanManageContentTemplates` | Manage food/date/milestone templates. | Phase 3 |
+| `CanViewManagerDashboard` | View operational dashboard. | Phase 3 |
+| `CanModerateUserContent` | Hide/archive inappropriate content. | Phase 3 |
+
+Data boundary:
+
+- MANAGER can access operational queues assigned or visible by policy.
+- MANAGER actions that touch user/couple data must be audit-logged.
+- MANAGER must not receive unrestricted ADMIN settings/role access.
+
+V1 implementation decision:
+
+- Seed MANAGER role and permissions now.
+- Add policy constants now.
+- Full Manager APIs/UI can be deferred.
+
+## 6. ADMIN Role
+
+Purpose:
+
+System owner role for user administration, roles, settings, and audit.
+
+Base permissions:
+
+| Permission code | Description | MVP |
+|---|---|---|
+| `CanManageUsers` | Lock, unlock, inspect users, force logout. | Phase 3 |
+| `CanManageRoles` | Manage roles and role-permission mapping. | Phase 3 |
+| `CanManageSystemSettings` | Manage runtime settings. | Phase 3 |
+| `CanViewAuditLogs` | View audit logs. | Phase 3 |
+| `CanManageReports` | Admin can review all reports if needed. | Phase 3 |
+| `CanManageSupportTickets` | Admin can review support tickets if needed. | Phase 3 |
+| `CanViewManagerDashboard` | Admin can view manager dashboard. | Phase 3 |
+
+Data boundary:
+
+- ADMIN can perform system-level operations.
+- ADMIN actions must be audit-logged.
+- ADMIN should not be allowed to lock/delete their own account through normal admin API.
+- System roles should be protected from deletion.
+
+V1 implementation decision:
+
+- Seed ADMIN role and permissions now.
+- Add policy constants now.
+- Full Admin APIs/UI can be deferred.
+
+## 7. Policy Naming
+
+Policy names should match permission codes where practical.
+
+Examples:
+
+- `CanUseUserApp`
+- `CanManageOwnProfile`
+- `CanManageOwnCouple`
+- `CanManageReports`
+- `CanManageSupportTickets`
+- `CanManageUsers`
+- `CanManageRoles`
+- `CanManageSystemSettings`
+- `CanViewAuditLogs`
+
+## 8. JWT Claims Baseline
+
+Access token should include:
+
+- `sub`: user id.
+- `email`: email when safe and needed.
+- `name`: display/user name.
+- `role`: one or more role codes.
+- `permission`: optional permission codes if using permission claims.
+- `security_stamp` or equivalent version claim for force logout strategy.
+
+Do not include:
+
+- Password hash.
+- Refresh token.
+- Secrets.
+- Large profile/couple data.
+
+## 9. Authorization Rules
+
+- Controllers must use `[Authorize]` by default for private APIs.
+- Anonymous endpoints must be explicitly marked.
+- User-owned/couple-owned data must still be checked inside service/application layer; role alone is not enough.
+- Manager/Admin policy checks do not replace data-scope checks.
+
+## 10. Seed Baseline
+
+Database V1 should seed:
+
+Roles:
+
+- `USER`
+- `MANAGER`
+- `ADMIN`
+
+Permissions:
+
+- USER permissions listed above.
+- MANAGER permissions listed above.
+- ADMIN permissions listed above.
+
+Role-permission mapping:
+
+- USER gets user app permissions.
+- MANAGER gets user app permission plus manager operations.
+- ADMIN gets all system/admin permissions.
+
+## 11. Review Checklist
+
+- [ ] Role codes are approved.
+- [ ] Permission list is approved.
+- [ ] Policy constants exist in code.
+- [ ] Database seed matches this document.
+- [ ] API contract uses role/policy decisions.
+- [ ] Manager/Admin full workflow is clearly deferred, not forgotten.

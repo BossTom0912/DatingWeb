@@ -1,0 +1,76 @@
+using System.Text;
+using DatingWeb.Application.Common;
+using DatingWeb.Infrastructure.Auth;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.IdentityModel.Tokens;
+
+namespace DatingWeb.Api.Extensions;
+
+public static class AuthorizationExtensions
+{
+    public static IServiceCollection AddDatingWebAuthentication(
+        this IServiceCollection services,
+        IConfiguration configuration)
+    {
+        var jwtOptions = configuration
+            .GetSection(JwtOptions.SectionName)
+            .Get<JwtOptions>() ?? new JwtOptions();
+
+        services.Configure<JwtOptions>(configuration.GetSection(JwtOptions.SectionName));
+
+        services
+            .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+            .AddJwtBearer(options =>
+            {
+                options.MapInboundClaims = false;
+                options.TokenValidationParameters = new TokenValidationParameters
+                {
+                    ValidateIssuer = true,
+                    ValidIssuer = jwtOptions.Issuer,
+                    ValidateAudience = true,
+                    ValidAudience = jwtOptions.Audience,
+                    ValidateIssuerSigningKey = true,
+                    IssuerSigningKey = CreateSecurityKey(jwtOptions),
+                    ValidateLifetime = true,
+                    ClockSkew = TimeSpan.FromSeconds(jwtOptions.ClockSkewSeconds),
+                    NameClaimType = "name",
+                    RoleClaimType = "role"
+                };
+            });
+
+        return services;
+    }
+
+    public static IServiceCollection AddDatingWebAuthorization(this IServiceCollection services)
+    {
+        services.AddAuthorization(options =>
+        {
+            foreach (var policyName in AuthorizationPolicyNames.All)
+            {
+                options.AddPolicy(policyName, policy =>
+                {
+                    policy.RequireAuthenticatedUser();
+                    policy.RequireClaim("permission", policyName);
+                });
+            }
+        });
+
+        return services;
+    }
+
+    private static SymmetricSecurityKey CreateSecurityKey(JwtOptions jwtOptions)
+    {
+        if (string.IsNullOrWhiteSpace(jwtOptions.SigningKey))
+        {
+            throw new InvalidOperationException("Jwt:SigningKey is not configured.");
+        }
+
+        var keyBytes = Encoding.UTF8.GetBytes(jwtOptions.SigningKey);
+        if (keyBytes.Length < 32)
+        {
+            throw new InvalidOperationException("Jwt:SigningKey must be at least 32 bytes for HMAC SHA-256.");
+        }
+
+        return new SymmetricSecurityKey(keyBytes);
+    }
+}

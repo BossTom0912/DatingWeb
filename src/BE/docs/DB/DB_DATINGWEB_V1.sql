@@ -473,7 +473,7 @@ CREATE TABLE app.PiggyBankTransactions (
     GoalId UNIQUEIDENTIFIER NOT NULL,
     UserId UNIQUEIDENTIFIER NOT NULL,
     Amount DECIMAL(18,2) NOT NULL,
-    Type TINYINT NOT NULL, -- Deposit=1, Withdraw=2, Adjustment=3
+    Type TINYINT NOT NULL, -- Contribution=1, Withdrawal=2, Adjustment=3
     Note NVARCHAR(500) NULL,
     TransactionDate DATETIME2 NOT NULL CONSTRAINT DF_PiggyBankTransactions_TransactionDate DEFAULT SYSUTCDATETIME(),
     CreatedAt DATETIME2 NOT NULL CONSTRAINT DF_PiggyBankTransactions_CreatedAt DEFAULT SYSUTCDATETIME(),
@@ -710,10 +710,20 @@ DECLARE @Permissions TABLE (Code NVARCHAR(100), Name NVARCHAR(150), GroupName NV
 INSERT INTO @Permissions (Code, Name, GroupName, Description)
 VALUES
 ('CanUseUserApp', 'Use user app', 'User', 'Access couple app features'),
+('CanManageOwnProfile', 'Manage own profile', 'User', 'View and update own profile'),
+('CanManageOwnCouple', 'Manage own couple', 'User', 'Invite partner, respond to invitations, and disconnect own couple'),
+('CanManageOwnMemories', 'Manage own memories', 'User', 'Create, update, delete, and view own couple memories'),
+('CanManageOwnFoodItems', 'Manage own food items', 'User', 'Create, update, delete, and spin own couple food roulette'),
+('CanManageOwnDatePlans', 'Manage own date plans', 'User', 'Create, update, delete, and complete own couple date plans'),
+('CanManageOwnPiggyBank', 'Manage own piggy bank', 'User', 'Create goals and record contribution, withdrawal, and adjustment transactions'),
+('CanReadOwnNotifications', 'Read own notifications', 'User', 'Read and mark own notifications'),
+('CanCreateSupportTicket', 'Create support ticket', 'User', 'Create own support ticket'),
+('CanCreateReport', 'Create report', 'User', 'Create reports for visible content or users'),
 ('CanManageReports', 'Manage reports', 'Manager', 'Review and resolve reports'),
 ('CanManageSupportTickets', 'Manage support tickets', 'Manager', 'Handle customer support tickets'),
 ('CanManageContentTemplates', 'Manage content templates', 'Manager', 'Manage food, date, and milestone templates'),
 ('CanViewManagerDashboard', 'View manager dashboard', 'Manager', 'View operational dashboard'),
+('CanModerateUserContent', 'Moderate user content', 'Manager', 'Hide, archive, or inspect reported user content'),
 ('CanManageUsers', 'Manage users', 'Admin', 'Lock, unlock, and inspect users'),
 ('CanManageRoles', 'Manage roles', 'Admin', 'Manage roles and role permissions'),
 ('CanManageSystemSettings', 'Manage system settings', 'Admin', 'Manage runtime settings'),
@@ -727,13 +737,40 @@ WHERE NOT EXISTS (SELECT 1 FROM app.Permissions existing WHERE existing.Code = p
 INSERT INTO app.RolePermissions (RoleId, PermissionId)
 SELECT @UserRoleId, p.Id
 FROM app.Permissions p
-WHERE p.Code = 'CanUseUserApp'
+WHERE p.Code IN (
+    'CanUseUserApp',
+    'CanManageOwnProfile',
+    'CanManageOwnCouple',
+    'CanManageOwnMemories',
+    'CanManageOwnFoodItems',
+    'CanManageOwnDatePlans',
+    'CanManageOwnPiggyBank',
+    'CanReadOwnNotifications',
+    'CanCreateSupportTicket',
+    'CanCreateReport'
+)
   AND NOT EXISTS (SELECT 1 FROM app.RolePermissions rp WHERE rp.RoleId = @UserRoleId AND rp.PermissionId = p.Id);
 
 INSERT INTO app.RolePermissions (RoleId, PermissionId)
 SELECT @ManagerRoleId, p.Id
 FROM app.Permissions p
-WHERE p.Code IN ('CanUseUserApp', 'CanManageReports', 'CanManageSupportTickets', 'CanManageContentTemplates', 'CanViewManagerDashboard')
+WHERE p.Code IN (
+    'CanUseUserApp',
+    'CanManageOwnProfile',
+    'CanManageOwnCouple',
+    'CanManageOwnMemories',
+    'CanManageOwnFoodItems',
+    'CanManageOwnDatePlans',
+    'CanManageOwnPiggyBank',
+    'CanReadOwnNotifications',
+    'CanCreateSupportTicket',
+    'CanCreateReport',
+    'CanManageReports',
+    'CanManageSupportTickets',
+    'CanManageContentTemplates',
+    'CanViewManagerDashboard',
+    'CanModerateUserContent'
+)
   AND NOT EXISTS (SELECT 1 FROM app.RolePermissions rp WHERE rp.RoleId = @ManagerRoleId AND rp.PermissionId = p.Id);
 
 INSERT INTO app.RolePermissions (RoleId, PermissionId)

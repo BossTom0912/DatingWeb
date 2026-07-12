@@ -14,4 +14,38 @@ public sealed class User : AuditableEntity
     public bool EmailConfirmed { get; private set; }
     public UserStatus Status { get; private set; } = UserStatus.Active;
     public DateTime? LastLoginAt { get; private set; }
+
+    public static User Create(
+        string email,
+        string normalizedEmail,
+        string userName,
+        string normalizedUserName,
+        string passwordHash,
+        DateTime createdAt)
+    {
+        return new User
+        {
+            Id = Guid.NewGuid(),
+            Email = email,
+            NormalizedEmail = normalizedEmail,
+            UserName = userName,
+            NormalizedUserName = normalizedUserName,
+            PasswordHash = passwordHash,
+            EmailConfirmed = false,
+            Status = UserStatus.Active,
+            CreatedAt = createdAt,
+            IsDeleted = false
+        };
+    }
+
+    public void SetPasswordHash(string passwordHash)
+    {
+        PasswordHash = passwordHash;
+    }
+
+    public void RecordLogin(DateTime loggedInAt)
+    {
+        LastLoginAt = loggedInAt;
+        UpdatedAt = loggedInAt;
+    }
 }
