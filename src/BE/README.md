@@ -54,6 +54,22 @@ Then update the local file for your machine. `appsettings.Local.json` is ignored
 
 The committed `appsettings.json` and `appsettings.Development.json` intentionally keep `ConnectionStrings:DefaultConnection` empty.
 
+## Documentation Reading Order
+
+Read backend documents in this order before implementation:
+
+1. `docs/mvp-scope-v1.md`
+2. `docs/use-cases-detail-v1.md`
+3. `docs/api-contract-v1.md`
+4. `docs/acceptance-criteria-v1.md`
+5. `docs/error-code-standard-v1.md`
+6. `docs/non-functional-requirements-v1.md`
+7. `docs/traceability-matrix-v1.md`
+8. `docs/role-permission-baseline-v1.md`
+9. `docs/backend-business-rules-v1.md`
+10. `docs/DB/DB_DATINGWEB_V1.sql`
+11. `docs/requirement/DatingWeb_Requirement_Document_V1.docx`
+
 ## GitHub Safety Checklist
 
 - Do not commit `.vs/`, `bin/`, `obj/`, `*.user`, logs, `.env`, or local appsettings files.

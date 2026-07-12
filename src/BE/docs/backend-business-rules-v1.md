@@ -15,6 +15,8 @@ Base roles:
 - `MANAGER`: operational user who handles reports, support tickets, content templates, and moderation dashboard.
 - `ADMIN`: system owner role for user management, role/permission management, system settings, and audit logs.
 
+Role baseline must exist from the beginning. Full Manager/Admin workflows can be deferred, but role constants, permission constants, seed data, and authorization policy names must not be postponed.
+
 ## 2. Domain Status Definitions
 
 ### Couple
@@ -196,9 +198,14 @@ Future provider config:
 
 Use refresh token rotation.
 
+JWT authentication and authorization are mandatory V1 backend requirements. They must not be mocked or left as a loose placeholder.
+
 Rules:
 
 - Login creates access token and refresh token.
+- Access token must be a real JWT signed with configured issuer/audience/key settings.
+- Private APIs must require `[Authorize]` or equivalent policy enforcement.
+- Role and policy names must come from constants/seeded permissions, not raw strings in controllers.
 - Refresh token request must revoke the used refresh token and issue a new one.
 - Reuse of an already revoked refresh token is treated as suspicious and should revoke the whole token family/session.
 - Logout revokes the current refresh token.
@@ -240,11 +247,17 @@ For large entities, store only changed fields in before/after JSON. For create, 
 
 Piggy bank transactions must be consistent.
 
+Piggy Bank V1 is a manual ledger. It tracks money the couple says they saved or used; it does not move real money through a bank, wallet, or payment gateway.
+
 Rules:
 
 - Adding/removing transaction and updating `PiggyBankGoals.CurrentAmount` must happen in one database transaction.
 - Use optimistic concurrency with a `RowVersion` column or serializable/update lock on the goal row.
 - Amount must be positive at command input; transaction type decides add/subtract.
+- Supported V1 transaction types: Contribution, Withdrawal, Adjustment.
+- Contribution increases current amount.
+- Withdrawal decreases current amount.
+- Adjustment can increase or decrease current amount and should require a note/reason.
 - Current amount cannot go below zero unless a future rule explicitly allows debt.
 - Archived goals cannot receive transactions.
 - Completed goals can receive transactions only if business setting allows over-saving; default is blocked.

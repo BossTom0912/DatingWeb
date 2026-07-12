@@ -9,4 +9,17 @@ public sealed class Couple : AuditableEntity
     public DateOnly RelationshipStartDate { get; private set; }
     public CoupleStatus Status { get; private set; } = CoupleStatus.Active;
     public DateTime? DisconnectedAt { get; private set; }
+    public byte[] RowVersion { get; private set; } = [];
+
+    public static Couple Create(DateOnly relationshipStartDate, DateTime createdAt)
+    {
+        return new Couple
+        {
+            Id = Guid.NewGuid(),
+            RelationshipStartDate = relationshipStartDate,
+            Status = CoupleStatus.Active,
+            CreatedAt = createdAt,
+            IsDeleted = false
+        };
+    }
 }
