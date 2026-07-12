@@ -1,0 +1,55 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{4A798D37-0D11-4312-8220-DCAB54766B2A}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DatingWeb.Api", "src\DatingWeb.Api\DatingWeb.Api.csproj", "{113E13D5-749B-456E-BA78-7DACDC08E69B}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DatingWeb.Application", "src\DatingWeb.Application\DatingWeb.Application.csproj", "{D0E6BF95-5650-4FAC-83FF-7176D9E730FD}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DatingWeb.Domain", "src\DatingWeb.Domain\DatingWeb.Domain.csproj", "{1ADFCE9E-D6F7-47F4-BB62-8FD9DF029C7F}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DatingWeb.Infrastructure", "src\DatingWeb.Infrastructure\DatingWeb.Infrastructure.csproj", "{00DE5CC5-1EB2-4308-83A8-9E8BF77D9AB2}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DatingWeb.Contracts", "src\DatingWeb.Contracts\DatingWeb.Contracts.csproj", "{F5DB314E-456D-49D5-A028-A7A744EF509C}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{113E13D5-749B-456E-BA78-7DACDC08E69B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{113E13D5-749B-456E-BA78-7DACDC08E69B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{113E13D5-749B-456E-BA78-7DACDC08E69B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{113E13D5-749B-456E-BA78-7DACDC08E69B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D0E6BF95-5650-4FAC-83FF-7176D9E730FD}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D0E6BF95-5650-4FAC-83FF-7176D9E730FD}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D0E6BF95-5650-4FAC-83FF-7176D9E730FD}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D0E6BF95-5650-4FAC-83FF-7176D9E730FD}.Release|Any CPU.Build.0 = Release|Any CPU
+		{1ADFCE9E-D6F7-47F4-BB62-8FD9DF029C7F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{1ADFCE9E-D6F7-47F4-BB62-8FD9DF029C7F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{1ADFCE9E-D6F7-47F4-BB62-8FD9DF029C7F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{1ADFCE9E-D6F7-47F4-BB62-8FD9DF029C7F}.Release|Any CPU.Build.0 = Release|Any CPU
+		{00DE5CC5-1EB2-4308-83A8-9E8BF77D9AB2}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{00DE5CC5-1EB2-4308-83A8-9E8BF77D9AB2}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{00DE5CC5-1EB2-4308-83A8-9E8BF77D9AB2}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{00DE5CC5-1EB2-4308-83A8-9E8BF77D9AB2}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F5DB314E-456D-49D5-A028-A7A744EF509C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F5DB314E-456D-49D5-A028-A7A744EF509C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F5DB314E-456D-49D5-A028-A7A744EF509C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F5DB314E-456D-49D5-A028-A7A744EF509C}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{113E13D5-749B-456E-BA78-7DACDC08E69B} = {4A798D37-0D11-4312-8220-DCAB54766B2A}
+		{D0E6BF95-5650-4FAC-83FF-7176D9E730FD} = {4A798D37-0D11-4312-8220-DCAB54766B2A}
+		{1ADFCE9E-D6F7-47F4-BB62-8FD9DF029C7F} = {4A798D37-0D11-4312-8220-DCAB54766B2A}
+		{00DE5CC5-1EB2-4308-83A8-9E8BF77D9AB2} = {4A798D37-0D11-4312-8220-DCAB54766B2A}
+		{F5DB314E-456D-49D5-A028-A7A744EF509C} = {4A798D37-0D11-4312-8220-DCAB54766B2A}
+	EndGlobalSection
+EndGlobal

@@ -1,0 +1,40 @@
+# .NET
+**/[Bb]in/
+**/[Oo]bj/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Node / Vite
+**/node_modules/
+**/dist/
+**/.vite/
+
+# Local config and secrets
+.env
+.env.*
+!*.env.example
+**/appsettings.Local.json
+**/appsettings.*.Local.json
+**/*.Development.local.json
+
+# Logs, test output, coverage
+*.log
+logs/
+TestResults/
+coverage/
+*.trx
+
+# Generated QA artifacts
+**/docs/requirement/rendered/
+~$*
+
+# IDE / OS
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.DS_Store
+Thumbs.db

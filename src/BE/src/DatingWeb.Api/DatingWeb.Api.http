@@ -1,0 +1,6 @@
+@DatingWeb.Api_HostAddress = http://localhost:5229
+
+GET {{DatingWeb.Api_HostAddress}}/api/health
+Accept: application/json
+
+###
