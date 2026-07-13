@@ -22,15 +22,45 @@ public sealed class AuthController : ControllerBase
 
     [AllowAnonymous]
     [HttpPost("register")]
-    [ProducesResponseType(typeof(ApiResponse<RegisterResponse>), StatusCodes.Status201Created)]
-    [ProducesResponseType(typeof(ApiResponse<RegisterResponse>), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(ApiResponse<RegisterResponse>), StatusCodes.Status409Conflict)]
-    public async Task<ActionResult<ApiResponse<RegisterResponse>>> Register(
+    [ProducesResponseType(typeof(ApiResponse<EmailVerificationDispatchResponse>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ApiResponse<EmailVerificationDispatchResponse>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<EmailVerificationDispatchResponse>), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<ApiResponse<EmailVerificationDispatchResponse>>> Register(
         [FromBody] RegisterRequest request,
         CancellationToken cancellationToken)
     {
         var result = await _authService.RegisterAsync(request, cancellationToken);
         return ToActionResult(result);
+    }
+
+    [AllowAnonymous]
+    [HttpPost("verify-email")]
+    [ProducesResponseType(typeof(ApiResponse<AuthTokenResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<AuthTokenResponse>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<AuthTokenResponse>), StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<ApiResponse<AuthTokenResponse>>> VerifyEmail(
+        [FromBody] VerifyEmailRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await _authService.VerifyEmailAsync(
+            request,
+            Request.Headers.UserAgent.ToString(),
+            HttpContext.Connection.RemoteIpAddress?.ToString(),
+            cancellationToken);
+
+        return ToActionResult(result);
+    }
+
+    [AllowAnonymous]
+    [HttpPost("resend-email-verification")]
+    [ProducesResponseType(typeof(ApiResponse<EmailVerificationDispatchResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<EmailVerificationDispatchResponse>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<EmailVerificationDispatchResponse>), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<ApiResponse<EmailVerificationDispatchResponse>>> ResendEmailVerification(
+        [FromBody] ResendEmailVerificationRequest request,
+        CancellationToken cancellationToken)
+    {
+        return ToActionResult(await _authService.ResendEmailVerificationAsync(request, cancellationToken));
     }
 
     [AllowAnonymous]
@@ -167,7 +197,8 @@ public sealed class AuthController : ControllerBase
             ApplicationResultStatus.Forbidden => StatusCodes.Status403Forbidden,
             ApplicationResultStatus.NotFound => StatusCodes.Status404NotFound,
             ApplicationResultStatus.Conflict => StatusCodes.Status409Conflict,
-            _ => StatusCodes.Status200OK
+            ApplicationResultStatus.ServiceUnavailable => StatusCodes.Status503ServiceUnavailable,
+            _ => StatusCodes.Status500InternalServerError
         };
     }
 }

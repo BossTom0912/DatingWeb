@@ -46,7 +46,8 @@ public abstract class ApiControllerBase : ControllerBase
             ApplicationResultStatus.Forbidden => StatusCodes.Status403Forbidden,
             ApplicationResultStatus.NotFound => StatusCodes.Status404NotFound,
             ApplicationResultStatus.Conflict => StatusCodes.Status409Conflict,
-            _ => StatusCodes.Status200OK
+            ApplicationResultStatus.ServiceUnavailable => StatusCodes.Status503ServiceUnavailable,
+            _ => StatusCodes.Status500InternalServerError
         };
     }
 }

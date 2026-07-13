@@ -19,6 +19,7 @@ public interface ICoupleInvitationService
     Task<ApplicationResult<CoupleSummaryResponse>> AcceptAsync(
         Guid receiverUserId,
         Guid invitationId,
+        AcceptCoupleInvitationRequest request,
         CancellationToken cancellationToken);
 
     Task<ApplicationResult<CoupleInvitationSummaryResponse>> RejectAsync(

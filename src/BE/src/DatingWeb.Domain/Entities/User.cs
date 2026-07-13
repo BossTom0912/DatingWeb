@@ -43,9 +43,27 @@ public sealed class User : AuditableEntity
         PasswordHash = passwordHash;
     }
 
+    public void ConfirmEmail(DateTime confirmedAt)
+    {
+        EmailConfirmed = true;
+        UpdatedAt = confirmedAt;
+    }
+
     public void RecordLogin(DateTime loggedInAt)
     {
         LastLoginAt = loggedInAt;
         UpdatedAt = loggedInAt;
+    }
+
+    public void DiscardUnconfirmedRegistration(DateTime discardedAt)
+    {
+        if (EmailConfirmed)
+        {
+            throw new InvalidOperationException("A confirmed user cannot be discarded as a pending registration.");
+        }
+
+        IsDeleted = true;
+        DeletedAt = discardedAt;
+        UpdatedAt = discardedAt;
     }
 }

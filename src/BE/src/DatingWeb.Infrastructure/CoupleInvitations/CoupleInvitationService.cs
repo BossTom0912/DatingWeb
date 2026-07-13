@@ -198,6 +198,7 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
     public async Task<ApplicationResult<CoupleSummaryResponse>> AcceptAsync(
         Guid receiverUserId,
         Guid invitationId,
+        AcceptCoupleInvitationRequest request,
         CancellationToken cancellationToken)
     {
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
@@ -241,7 +242,18 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
         }
 
         var now = DateTime.UtcNow;
-        var couple = Couple.Create(DateOnly.FromDateTime(now), now);
+        var today = DateOnly.FromDateTime(now);
+        var relationshipStartDate = request.RelationshipStartDate ?? today;
+        if (relationshipStartDate > today)
+        {
+            return ApplicationResult<CoupleSummaryResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                ErrorCodes.ValidationOutOfRange,
+                "Relationship start date cannot be in the future.",
+                nameof(AcceptCoupleInvitationRequest.RelationshipStartDate));
+        }
+
+        var couple = Couple.Create(relationshipStartDate, now);
         var senderMember = CoupleMember.Create(couple.Id, invitation.SenderUserId, CoupleMemberRole.Owner, now);
         var receiverMember = CoupleMember.Create(couple.Id, invitation.ReceiverUserId.Value, CoupleMemberRole.Partner, now);
         var coupleSetting = CoupleSetting.Create(couple.Id);

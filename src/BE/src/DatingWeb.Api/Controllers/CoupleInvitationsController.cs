@@ -65,6 +65,7 @@ public sealed class CoupleInvitationsController : ApiControllerBase
     [ProducesResponseType(typeof(ApiResponse<CoupleSummaryResponse>), StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<ApiResponse<CoupleSummaryResponse>>> Accept(
         Guid id,
+        [FromBody] AcceptCoupleInvitationRequest request,
         CancellationToken cancellationToken)
     {
         if (_currentUserService.UserId is not { } userId)
@@ -74,7 +75,7 @@ public sealed class CoupleInvitationsController : ApiControllerBase
                 "Access token is invalid.");
         }
 
-        return ToActionResult(await _coupleInvitationService.AcceptAsync(userId, id, cancellationToken));
+        return ToActionResult(await _coupleInvitationService.AcceptAsync(userId, id, request, cancellationToken));
     }
 
     [HttpPost("{id:guid}/reject")]

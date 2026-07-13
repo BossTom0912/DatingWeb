@@ -52,6 +52,8 @@ src/DatingWeb.Api/appsettings.Local.json
 
 Then update the local file for your machine. `appsettings.Local.json` is ignored by git.
 
+For Gmail OTP delivery, keep the app password only in `appsettings.Local.json` or user secrets. The local example contains the required `EmailVerification` section; use `smtp.gmail.com`, port `587`, TLS enabled, and an app password generated from the sender's Google account. Do not use the regular Gmail password and do not commit the app password.
+
 The committed `appsettings.json` and `appsettings.Development.json` intentionally keep `ConnectionStrings:DefaultConnection` empty.
 
 ## Documentation Reading Order

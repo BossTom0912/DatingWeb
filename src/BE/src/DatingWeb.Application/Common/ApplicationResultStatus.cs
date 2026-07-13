@@ -8,5 +8,6 @@ public enum ApplicationResultStatus
     Unauthorized,
     Forbidden,
     NotFound,
-    Conflict
+    Conflict,
+    ServiceUnavailable
 }

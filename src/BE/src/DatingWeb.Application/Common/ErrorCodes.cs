@@ -27,6 +27,13 @@ public static class ErrorCodes
     public const string AuthRefreshTokenRevoked = "AUTH_REFRESH_TOKEN_REVOKED";
     public const string AuthRoleRequired = "AUTH_ROLE_REQUIRED";
     public const string AuthPermissionRequired = "AUTH_PERMISSION_REQUIRED";
+    public const string AuthEmailNotConfirmed = "AUTH_EMAIL_NOT_CONFIRMED";
+    public const string AuthEmailOtpInvalid = "AUTH_EMAIL_OTP_INVALID";
+    public const string AuthEmailOtpExpired = "AUTH_EMAIL_OTP_EXPIRED";
+    public const string AuthEmailOtpTooManyAttempts = "AUTH_EMAIL_OTP_TOO_MANY_ATTEMPTS";
+    public const string AuthEmailOtpResendTooSoon = "AUTH_EMAIL_OTP_RESEND_TOO_SOON";
+    public const string AuthEmailSmtpNotConfigured = "AUTH_EMAIL_SMTP_NOT_CONFIGURED";
+    public const string AuthEmailDeliveryUnavailable = "AUTH_EMAIL_DELIVERY_UNAVAILABLE";
 
     public const string UserEmailAlreadyExists = "USER_EMAIL_ALREADY_EXISTS";
     public const string UserUsernameAlreadyExists = "USER_USERNAME_ALREADY_EXISTS";

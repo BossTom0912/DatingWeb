@@ -5,8 +5,18 @@ namespace DatingWeb.Application.Auth;
 
 public interface IAuthService
 {
-    Task<ApplicationResult<RegisterResponse>> RegisterAsync(
+    Task<ApplicationResult<EmailVerificationDispatchResponse>> RegisterAsync(
         RegisterRequest request,
+        CancellationToken cancellationToken);
+
+    Task<ApplicationResult<AuthTokenResponse>> VerifyEmailAsync(
+        VerifyEmailRequest request,
+        string? deviceInfo,
+        string? ipAddress,
+        CancellationToken cancellationToken);
+
+    Task<ApplicationResult<EmailVerificationDispatchResponse>> ResendEmailVerificationAsync(
+        ResendEmailVerificationRequest request,
         CancellationToken cancellationToken);
 
     Task<ApplicationResult<AuthTokenResponse>> LoginAsync(

@@ -1,5 +1,6 @@
 using System.Text;
 using DatingWeb.Application.Common;
+using DatingWeb.Contracts.Common;
 using DatingWeb.Infrastructure.Auth;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
@@ -35,6 +36,32 @@ public static class AuthorizationExtensions
                     ClockSkew = TimeSpan.FromSeconds(jwtOptions.ClockSkewSeconds),
                     NameClaimType = "name",
                     RoleClaimType = "role"
+                };
+                options.Events = new JwtBearerEvents
+                {
+                    OnChallenge = async context =>
+                    {
+                        context.HandleResponse();
+
+                        var hasAuthorizationHeader = context.Request.Headers.Authorization.Count > 0;
+                        var code = hasAuthorizationHeader
+                            ? ErrorCodes.AuthAccessTokenInvalid
+                            : ErrorCodes.AuthAccessTokenMissing;
+                        var message = hasAuthorizationHeader
+                            ? "Access token is invalid or expired."
+                            : "Access token is required.";
+
+                        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                        await context.Response.WriteAsJsonAsync(
+                            ApiResponse<object>.Failure(message, [new ApiError(code, message)]));
+                    },
+                    OnForbidden = async context =>
+                    {
+                        const string message = "You do not have permission to access this resource.";
+                        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                        await context.Response.WriteAsJsonAsync(
+                            ApiResponse<object>.Failure(message, [new ApiError(ErrorCodes.AuthPermissionRequired, message)]));
+                    }
                 };
             });
 

@@ -149,6 +149,27 @@ CREATE INDEX IX_RefreshTokens_UserId ON app.RefreshTokens(UserId);
 CREATE INDEX IX_RefreshTokens_ExpiresAt ON app.RefreshTokens(ExpiresAt);
 GO
 
+/* Temporary state only. A row here is not a registered user and must be deleted after OTP success or expiry. */
+CREATE TABLE app.PendingRegistrations (
+    Id UNIQUEIDENTIFIER NOT NULL CONSTRAINT PK_PendingRegistrations PRIMARY KEY DEFAULT NEWSEQUENTIALID(),
+    Email NVARCHAR(256) NOT NULL,
+    NormalizedEmail NVARCHAR(256) NOT NULL,
+    UserName NVARCHAR(100) NOT NULL,
+    NormalizedUserName NVARCHAR(100) NOT NULL,
+    DisplayName NVARCHAR(120) NOT NULL,
+    PasswordHash NVARCHAR(500) NOT NULL,
+    CodeHash NVARCHAR(500) NOT NULL,
+    ExpiresAt DATETIME2 NOT NULL,
+    LastCodeSentAt DATETIME2 NOT NULL,
+    FailedAttemptCount INT NOT NULL CONSTRAINT DF_PendingRegistrations_FailedAttemptCount DEFAULT 0,
+    CreatedAt DATETIME2 NOT NULL CONSTRAINT DF_PendingRegistrations_CreatedAt DEFAULT SYSUTCDATETIME()
+);
+GO
+
+CREATE UNIQUE INDEX UX_PendingRegistrations_NormalizedEmail ON app.PendingRegistrations(NormalizedEmail);
+CREATE UNIQUE INDEX UX_PendingRegistrations_NormalizedUserName ON app.PendingRegistrations(NormalizedUserName);
+GO
+
 /* =========================================================
    2. Couple core
    ========================================================= */
