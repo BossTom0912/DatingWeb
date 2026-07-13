@@ -1,5 +1,6 @@
 using System.Data;
 using System.Net.Mail;
+using System.Security.Cryptography;
 using DatingWeb.Application.Auth;
 using DatingWeb.Application.Common;
 using DatingWeb.Application.Profile;
@@ -7,6 +8,7 @@ using DatingWeb.Domain.Entities;
 using DatingWeb.Domain.Enums;
 using DatingWeb.Infrastructure.Persistence;
 using DatingWeb.Contracts.Auth;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -20,6 +22,9 @@ public sealed class AuthService : IAuthService
     private readonly IAuraIdGenerator _auraIdGenerator;
     private readonly JwtOptions _jwtOptions;
     private readonly AuthOptions _authOptions;
+    private readonly EmailVerificationOptions _emailVerificationOptions;
+    private readonly IEmailSender _emailSender;
+    private readonly IPasswordHasher<PendingRegistration> _pendingRegistrationHasher;
 
     public AuthService(
         DatingWebDbContext dbContext,
@@ -27,7 +32,10 @@ public sealed class AuthService : IAuthService
         ITokenService tokenService,
         IAuraIdGenerator auraIdGenerator,
         IOptions<JwtOptions> jwtOptions,
-        IOptions<AuthOptions> authOptions)
+        IOptions<AuthOptions> authOptions,
+        IOptions<EmailVerificationOptions> emailVerificationOptions,
+        IEmailSender emailSender,
+        IPasswordHasher<PendingRegistration> pendingRegistrationHasher)
     {
         _dbContext = dbContext;
         _passwordHashService = passwordHashService;
@@ -35,20 +43,29 @@ public sealed class AuthService : IAuthService
         _auraIdGenerator = auraIdGenerator;
         _jwtOptions = jwtOptions.Value;
         _authOptions = authOptions.Value;
+        _emailVerificationOptions = emailVerificationOptions.Value;
+        _emailSender = emailSender;
+        _pendingRegistrationHasher = pendingRegistrationHasher;
     }
 
-    public async Task<ApplicationResult<RegisterResponse>> RegisterAsync(
+    public async Task<ApplicationResult<EmailVerificationDispatchResponse>> RegisterAsync(
         RegisterRequest request,
         CancellationToken cancellationToken)
     {
         var validationError = ValidateRegisterRequest(request);
         if (validationError is not null)
         {
-            return ApplicationResult<RegisterResponse>.Failure(
+            return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
                 ApplicationResultStatus.ValidationError,
                 validationError.Code,
                 validationError.Message,
                 validationError.Field);
+        }
+
+        var smtpConfigurationError = ValidateSmtpConfiguration<EmailVerificationDispatchResponse>();
+        if (smtpConfigurationError is not null)
+        {
+            return smtpConfigurationError;
         }
 
         var email = request.Email.Trim();
@@ -57,54 +74,216 @@ public sealed class AuthService : IAuthService
         var normalizedEmail = Normalize(email);
         var normalizedUserName = Normalize(userName);
 
-        if (await _dbContext.Users.AnyAsync(
-                user => user.NormalizedEmail == normalizedEmail && !user.IsDeleted,
-                cancellationToken))
+        await _dbContext.PendingRegistrations
+            .Where(registration => registration.ExpiresAt <= DateTime.UtcNow)
+            .ExecuteDeleteAsync(cancellationToken);
+
+        var existingEmailUser = await _dbContext.Users.SingleOrDefaultAsync(
+            user => user.NormalizedEmail == normalizedEmail && !user.IsDeleted,
+            cancellationToken);
+        if (existingEmailUser?.EmailConfirmed == true)
         {
-            return ApplicationResult<RegisterResponse>.Failure(
+            return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
                 ApplicationResultStatus.Conflict,
                 ErrorCodes.UserEmailAlreadyExists,
                 "Email is already registered.",
                 nameof(RegisterRequest.Email));
         }
 
-        if (await _dbContext.Users.AnyAsync(
-                user => user.NormalizedUserName == normalizedUserName && !user.IsDeleted,
-                cancellationToken))
+        var existingUserNameUser = await _dbContext.Users.SingleOrDefaultAsync(
+            user => user.NormalizedUserName == normalizedUserName && !user.IsDeleted,
+            cancellationToken);
+        if (existingUserNameUser is not null
+            && existingUserNameUser.Id != existingEmailUser?.Id
+            && existingUserNameUser.EmailConfirmed)
         {
-            return ApplicationResult<RegisterResponse>.Failure(
+            return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
                 ApplicationResultStatus.Conflict,
                 ErrorCodes.UserUsernameAlreadyExists,
                 "Username is already registered.",
                 nameof(RegisterRequest.UserName));
         }
 
+        var existingPendingRegistration = await _dbContext.PendingRegistrations
+            .SingleOrDefaultAsync(registration => registration.NormalizedEmail == normalizedEmail, cancellationToken);
+
+        if (existingPendingRegistration is not null)
+        {
+            return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.AuthEmailOtpResendTooSoon,
+                "A verification code was already sent. Enter it or wait before requesting another code.",
+                nameof(RegisterRequest.Email));
+        }
+
+        if (await _dbContext.PendingRegistrations.AnyAsync(
+                registration => registration.NormalizedUserName == normalizedUserName,
+                cancellationToken))
+        {
+            return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.UserUsernameAlreadyExists,
+                "Username is being verified by another registration.",
+                nameof(RegisterRequest.UserName));
+        }
+
+        var now = DateTime.UtcNow;
+        if (existingEmailUser is not null)
+        {
+            existingEmailUser.DiscardUnconfirmedRegistration(now);
+        }
+
+        if (existingUserNameUser is not null && existingUserNameUser.Id != existingEmailUser?.Id)
+        {
+            existingUserNameUser.DiscardUnconfirmedRegistration(now);
+        }
+
+        var passwordHashSubject = User.Create(email, normalizedEmail, userName, normalizedUserName, string.Empty, now);
+        var code = GenerateVerificationCode(_emailVerificationOptions.CodeLength);
+        var expiresAt = now.AddMinutes(_emailVerificationOptions.CodeExpiryMinutes);
+        var pendingRegistration = PendingRegistration.Create(
+            email,
+            normalizedEmail,
+            userName,
+            normalizedUserName,
+            displayName,
+            _passwordHashService.HashPassword(passwordHashSubject, request.Password),
+            string.Empty,
+            expiresAt,
+            now);
+        pendingRegistration.ReplaceVerificationCode(
+            _pendingRegistrationHasher.HashPassword(pendingRegistration, code),
+            expiresAt,
+            now);
+
+        _dbContext.PendingRegistrations.Add(pendingRegistration);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        try
+        {
+            await _emailSender.SendEmailVerificationCodeAsync(email, displayName, code, expiresAt, cancellationToken);
+        }
+        catch
+        {
+            _dbContext.PendingRegistrations.Remove(pendingRegistration);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                ApplicationResultStatus.ServiceUnavailable,
+                ErrorCodes.AuthEmailDeliveryUnavailable,
+                "Could not deliver the verification email. Check SMTP configuration and try again.");
+        }
+
+        return ApplicationResult<EmailVerificationDispatchResponse>.Success(
+            new EmailVerificationDispatchResponse(email, expiresAt),
+            ApplicationResultStatus.Created);
+    }
+
+    public async Task<ApplicationResult<AuthTokenResponse>> VerifyEmailAsync(
+        VerifyEmailRequest request,
+        string? deviceInfo,
+        string? ipAddress,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(request.Email) || !IsValidEmail(request.Email))
+        {
+            return ApplicationResult<AuthTokenResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                ErrorCodes.ValidationInvalidFormat,
+                "Email format is invalid.",
+                nameof(VerifyEmailRequest.Email));
+        }
+
+        if (string.IsNullOrWhiteSpace(request.Code) || request.Code.Trim().Length != _emailVerificationOptions.CodeLength
+            || !request.Code.Trim().All(char.IsAsciiDigit))
+        {
+            return ApplicationResult<AuthTokenResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                ErrorCodes.ValidationInvalidFormat,
+                "Verification code format is invalid.",
+                nameof(VerifyEmailRequest.Code));
+        }
+
+        var pendingRegistration = await _dbContext.PendingRegistrations.SingleOrDefaultAsync(
+            candidate => candidate.NormalizedEmail == Normalize(request.Email),
+            cancellationToken);
+
+        if (pendingRegistration is null)
+        {
+            return ApplicationResult<AuthTokenResponse>.Failure(
+                ApplicationResultStatus.Unauthorized,
+                ErrorCodes.AuthEmailOtpInvalid,
+                "Verification code is invalid.");
+        }
+
+        var now = DateTime.UtcNow;
+        if (pendingRegistration.ExpiresAt <= now)
+        {
+            _dbContext.PendingRegistrations.Remove(pendingRegistration);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+
+            return ApplicationResult<AuthTokenResponse>.Failure(
+                ApplicationResultStatus.Unauthorized,
+                ErrorCodes.AuthEmailOtpExpired,
+                "Verification code has expired. Request a new code.");
+        }
+
+        if (pendingRegistration.FailedAttemptCount >= _emailVerificationOptions.MaxFailedAttempts)
+        {
+            _dbContext.PendingRegistrations.Remove(pendingRegistration);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+
+            return ApplicationResult<AuthTokenResponse>.Failure(
+                ApplicationResultStatus.Unauthorized,
+                ErrorCodes.AuthEmailOtpTooManyAttempts,
+                "Too many invalid verification attempts. Request a new code.");
+        }
+
+        var verificationResult = _pendingRegistrationHasher.VerifyHashedPassword(
+            pendingRegistration,
+            pendingRegistration.CodeHash,
+            request.Code.Trim());
+
+        if (verificationResult == PasswordVerificationResult.Failed)
+        {
+            pendingRegistration.RecordFailedAttempt();
+            await _dbContext.SaveChangesAsync(cancellationToken);
+
+            return ApplicationResult<AuthTokenResponse>.Failure(
+                ApplicationResultStatus.Unauthorized,
+                ErrorCodes.AuthEmailOtpInvalid,
+                "Verification code is invalid.",
+                nameof(VerifyEmailRequest.Code));
+        }
+
         var userRole = await _dbContext.Roles
             .AsNoTracking()
             .SingleOrDefaultAsync(role => role.Code == AuthRoles.User, cancellationToken);
-
         if (userRole is null)
         {
-            return ApplicationResult<RegisterResponse>.Failure(
+            return ApplicationResult<AuthTokenResponse>.Failure(
                 ApplicationResultStatus.Conflict,
                 ErrorCodes.AuthRoleRequired,
                 "USER role seed is missing.");
         }
 
-        var now = DateTime.UtcNow;
-        var user = User.Create(email, normalizedEmail, userName, normalizedUserName, string.Empty, now);
-        user.SetPasswordHash(_passwordHashService.HashPassword(user, request.Password));
-
         var auraId = await _auraIdGenerator.GenerateUniqueAuraIdAsync(cancellationToken);
         if (auraId is null)
         {
-            return ApplicationResult<RegisterResponse>.Failure(
+            return ApplicationResult<AuthTokenResponse>.Failure(
                 ApplicationResultStatus.Conflict,
                 ErrorCodes.ProfileAuraIdAlreadyExists,
                 "Could not generate a unique Aura ID.");
         }
 
-        var profile = UserProfile.Create(user.Id, displayName, auraId, now);
+        var user = User.Create(
+            pendingRegistration.Email,
+            pendingRegistration.NormalizedEmail,
+            pendingRegistration.UserName,
+            pendingRegistration.NormalizedUserName,
+            pendingRegistration.PasswordHash,
+            now);
+        user.ConfirmEmail(now);
+        var profile = UserProfile.Create(user.Id, pendingRegistration.DisplayName, auraId, now);
         var roleAssignment = UserRole.Create(user.Id, userRole.Id, assignedByUserId: null, now);
         var notificationSetting = NotificationSetting.Create(user.Id);
 
@@ -112,11 +291,93 @@ public sealed class AuthService : IAuthService
         _dbContext.UserProfiles.Add(profile);
         _dbContext.UserRoles.Add(roleAssignment);
         _dbContext.NotificationSettings.Add(notificationSetting);
-
+        _dbContext.PendingRegistrations.Remove(pendingRegistration);
         await _dbContext.SaveChangesAsync(cancellationToken);
 
-        var response = new RegisterResponse(user.Id, user.Email, user.UserName, profile.DisplayName, profile.AuraId);
-        return ApplicationResult<RegisterResponse>.Success(response, ApplicationResultStatus.Created);
+        var response = await CreateTokenResponseAsync(user, deviceInfo, ipAddress, now, cancellationToken);
+        user.RecordLogin(now);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        return ApplicationResult<AuthTokenResponse>.Success(response);
+    }
+
+    public async Task<ApplicationResult<EmailVerificationDispatchResponse>> ResendEmailVerificationAsync(
+        ResendEmailVerificationRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(request.Email) || !IsValidEmail(request.Email))
+        {
+            return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                ErrorCodes.ValidationInvalidFormat,
+                "Email format is invalid.",
+                nameof(ResendEmailVerificationRequest.Email));
+        }
+
+        var smtpConfigurationError = ValidateSmtpConfiguration<EmailVerificationDispatchResponse>();
+        if (smtpConfigurationError is not null)
+        {
+            return smtpConfigurationError;
+        }
+
+        var pendingRegistration = await _dbContext.PendingRegistrations.SingleOrDefaultAsync(
+            candidate => candidate.NormalizedEmail == Normalize(request.Email),
+            cancellationToken);
+
+        if (pendingRegistration is null)
+        {
+            return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                ApplicationResultStatus.Unauthorized,
+                ErrorCodes.AuthEmailOtpExpired,
+                "The verification code has expired. Register again to request a new code.");
+        }
+
+        var now = DateTime.UtcNow;
+        if (pendingRegistration.ExpiresAt <= now)
+        {
+            _dbContext.PendingRegistrations.Remove(pendingRegistration);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                ApplicationResultStatus.Unauthorized,
+                ErrorCodes.AuthEmailOtpExpired,
+                "The verification code has expired. Register again to request a new code.");
+        }
+
+        if (pendingRegistration.LastCodeSentAt.AddSeconds(_emailVerificationOptions.ResendCooldownSeconds) > now)
+        {
+            return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.AuthEmailOtpResendTooSoon,
+                "Please wait before requesting another verification code.");
+        }
+
+        var code = GenerateVerificationCode(_emailVerificationOptions.CodeLength);
+        var expiresAt = now.AddMinutes(_emailVerificationOptions.CodeExpiryMinutes);
+        pendingRegistration.ReplaceVerificationCode(
+            _pendingRegistrationHasher.HashPassword(pendingRegistration, code),
+            expiresAt,
+            now);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        try
+        {
+            await _emailSender.SendEmailVerificationCodeAsync(
+                pendingRegistration.Email,
+                pendingRegistration.DisplayName,
+                code,
+                expiresAt,
+                cancellationToken);
+        }
+        catch
+        {
+            return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                ApplicationResultStatus.ServiceUnavailable,
+                ErrorCodes.AuthEmailDeliveryUnavailable,
+                "Could not deliver the verification email. Check SMTP configuration and try again.");
+        }
+
+        return ApplicationResult<EmailVerificationDispatchResponse>.Success(
+            new EmailVerificationDispatchResponse(pendingRegistration.Email, expiresAt));
     }
 
     public async Task<ApplicationResult<AuthTokenResponse>> LoginAsync(
@@ -352,6 +613,34 @@ public sealed class AuthService : IAuthService
         return activeTokens.Count;
     }
 
+    private static string GenerateVerificationCode(int length)
+    {
+        if (length is < 4 or > 8)
+        {
+            throw new InvalidOperationException("EmailVerification:CodeLength must be between 4 and 8.");
+        }
+
+        var upperExclusive = (int)Math.Pow(10, length);
+        var lowerInclusive = (int)Math.Pow(10, length - 1);
+        return RandomNumberGenerator.GetInt32(lowerInclusive, upperExclusive).ToString();
+    }
+
+    private ApplicationResult<T>? ValidateSmtpConfiguration<T>()
+    {
+        if (!string.IsNullOrWhiteSpace(_emailVerificationOptions.SmtpHost)
+            && !string.IsNullOrWhiteSpace(_emailVerificationOptions.SmtpUserName)
+            && !string.IsNullOrWhiteSpace(_emailVerificationOptions.SmtpPassword)
+            && !string.IsNullOrWhiteSpace(_emailVerificationOptions.SenderEmail))
+        {
+            return null;
+        }
+
+        return ApplicationResult<T>.Failure(
+            ApplicationResultStatus.ServiceUnavailable,
+            ErrorCodes.AuthEmailSmtpNotConfigured,
+            "Email delivery is not configured. Complete EmailVerification SMTP settings in appsettings.Local.json.");
+    }
+
     private ApplicationError? ValidateRegisterRequest(RegisterRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.Email))
@@ -398,8 +687,16 @@ public sealed class AuthService : IAuthService
             "Email/username or password is incorrect.");
     }
 
-    private static ApplicationResult<T>? ValidateUserCanAuthenticate<T>(User user)
+    private static ApplicationResult<T>? ValidateUserCanAuthenticate<T>(User user, bool requireEmailConfirmation = true)
     {
+        if (requireEmailConfirmation && user.Status == UserStatus.Active && !user.EmailConfirmed)
+        {
+            return ApplicationResult<T>.Failure(
+                ApplicationResultStatus.Forbidden,
+                ErrorCodes.AuthEmailNotConfirmed,
+                "Email verification is required before signing in.");
+        }
+
         return user.Status switch
         {
             UserStatus.Active => null,

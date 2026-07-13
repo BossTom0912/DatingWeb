@@ -5,4 +5,6 @@ public sealed record RegisterResponse(
     string Email,
     string UserName,
     string DisplayName,
-    string AuraId);
+    string AuraId,
+    bool RequiresEmailVerification,
+    DateTime VerificationCodeExpiresAt);

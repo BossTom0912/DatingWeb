@@ -103,7 +103,7 @@ Rules:
 
 Role: Anonymous
 
-Purpose: Create account and profile.
+Purpose: Create an account and send a one-time email confirmation code. The account cannot sign in until the code is verified.
 
 Request:
 
@@ -124,7 +124,9 @@ Response `201`:
   "email": "tom@example.com",
   "userName": "tom",
   "displayName": "Tom",
-  "auraId": "AURA8X2K"
+  "auraId": "AURA8X2K",
+  "requiresEmailVerification": true,
+  "verificationCodeExpiresAt": "2026-07-12T12:10:00Z"
 }
 ```
 
@@ -134,6 +136,53 @@ Errors:
 - `USER_USERNAME_ALREADY_EXISTS`
 - `VALIDATION_REQUIRED`
 - `VALIDATION_INVALID_FORMAT`
+
+### POST /api/auth/verify-email
+
+Role: Anonymous
+
+Purpose: Verify the six-digit code sent to the registered email address. A successful verification returns JWT access and refresh tokens, so the user enters the app immediately.
+
+Request:
+
+```json
+{
+  "email": "tom@example.com",
+  "code": "123456"
+}
+```
+
+Response `200`: same token response as login.
+
+Errors:
+
+- `AUTH_EMAIL_OTP_INVALID`
+- `AUTH_EMAIL_OTP_EXPIRED`
+- `AUTH_EMAIL_OTP_TOO_MANY_ATTEMPTS`
+- `AUTH_EMAIL_DELIVERY_UNAVAILABLE`
+
+### POST /api/auth/resend-email-verification
+
+Role: Anonymous
+
+Request:
+
+```json
+{
+  "email": "tom@example.com"
+}
+```
+
+Response `200`:
+
+```json
+{
+  "email": "tom@example.com",
+  "verificationCodeExpiresAt": "2026-07-12T12:10:00Z"
+}
+```
+
+The endpoint enforces a 60-second resend cooldown and returns `AUTH_EMAIL_OTP_RESEND_TOO_SOON` when the user requests another code too quickly.
 
 ### POST /api/auth/login
 
@@ -169,6 +218,7 @@ Errors:
 - `AUTH_INVALID_CREDENTIALS`
 - `AUTH_USER_LOCKED`
 - `AUTH_USER_DELETED`
+- `AUTH_EMAIL_NOT_CONFIRMED`
 
 ### POST /api/auth/refresh
 
@@ -354,6 +404,14 @@ Response: paged invitation summaries.
 
 Role: USER
 
+Request: send an empty object to use today's date, or set a past/current date if the relationship began earlier.
+
+```json
+{
+  "relationshipStartDate": "2024-02-14"
+}
+```
+
 Response:
 
 ```json
@@ -373,6 +431,7 @@ Errors:
 - `INVITATION_NOT_PENDING`
 - `COUPLE_ALREADY_ACTIVE`
 - `INVITATION_ACCEPT_CONCURRENCY_CONFLICT`
+- `VALIDATION_OUT_OF_RANGE` when the relationship start date is in the future
 
 ### POST /api/couple-invitations/{id}/reject
 
@@ -416,6 +475,8 @@ Response:
   ]
 }
 ```
+
+The endpoint is the source of truth after login, refresh, or pairing. A client with no active couple receives `404 COUPLE_NOT_FOUND` and should continue to show the Aura pairing flow.
 
 ### POST /api/couples/current/disconnect
 

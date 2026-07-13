@@ -1,9 +1,11 @@
 using DatingWeb.Application.Auth;
+using DatingWeb.Application.Couples;
 using DatingWeb.Application.CoupleInvitations;
 using DatingWeb.Application.Profile;
 using DatingWeb.Domain.Entities;
 using DatingWeb.Infrastructure.Auth;
 using DatingWeb.Infrastructure.CoupleInvitations;
+using DatingWeb.Infrastructure.Couples;
 using DatingWeb.Infrastructure.Persistence;
 using DatingWeb.Infrastructure.Profile;
 using Microsoft.AspNetCore.Identity;
@@ -21,6 +23,7 @@ public static class DependencyInjection
     {
         services.Configure<JwtOptions>(configuration.GetSection(JwtOptions.SectionName));
         services.Configure<AuthOptions>(configuration.GetSection(AuthOptions.SectionName));
+        services.Configure<EmailVerificationOptions>(configuration.GetSection(EmailVerificationOptions.SectionName));
 
         var connectionString = configuration.GetConnectionString("DefaultConnection");
 
@@ -36,12 +39,15 @@ public static class DependencyInjection
         });
 
         services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
+        services.AddScoped<IPasswordHasher<PendingRegistration>, PasswordHasher<PendingRegistration>>();
         services.AddScoped<IPasswordHashService, PasswordHashService>();
+        services.AddScoped<IEmailSender, SmtpEmailSender>();
         services.AddScoped<ITokenService, TokenService>();
         services.AddScoped<IAuraIdGenerator, AuraIdGenerator>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IProfileService, ProfileService>();
         services.AddScoped<ICoupleInvitationService, CoupleInvitationService>();
+        services.AddScoped<ICoupleService, CoupleService>();
 
         return services;
     }
