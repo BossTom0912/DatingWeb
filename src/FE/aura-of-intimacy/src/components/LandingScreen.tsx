@@ -1,530 +1,610 @@
-import React, { useState } from 'react';
-import { Heart, ArrowRight, Sparkles, Moon, PartyPopper, Image as ImageIcon, Key, User, Lock, UserPlus, LogIn } from 'lucide-react';
+import { ClipboardEvent, FormEvent, useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  ChevronLeft,
+  Copy,
+  Heart,
+  KeyRound,
+  Lock,
+  LogIn,
+  LogOut,
+  Mail,
+  Send,
+  User,
+  UserPlus,
+  X,
+} from 'lucide-react';
 import { Couple } from '../types';
+
+type AuthMode = 'connect' | 'login' | 'register' | 'verify';
+type Notice = { tone: 'error' | 'success'; text: string } | null;
+
+interface ApiEnvelope<T> {
+  success: boolean;
+  message: string;
+  data: T;
+  errors?: Array<{ code?: string; message?: string }>;
+}
+
+interface AuthTokenResponse {
+  accessToken: string;
+  refreshToken: string;
+  user: { userName: string; displayName?: string | null };
+}
+
+interface EmailVerificationDispatchResponse {
+  email: string;
+  verificationCodeExpiresAt: string;
+}
+
+interface CurrentProfile {
+  id: string;
+  userName: string;
+  displayName: string;
+  auraId: string;
+}
+
+interface CurrentCouple {
+  relationshipStartDate: string;
+  members: Array<{
+    userId: string;
+    displayName: string;
+    avatarUrl?: string | null;
+  }>;
+}
+
+interface Invitation {
+  id: string;
+  senderDisplayName?: string | null;
+  receiverDisplayName?: string | null;
+  status: string;
+}
 
 interface LandingScreenProps {
   couple: Couple;
   setCouple: (couple: Couple) => void;
-  daysTogether: number;
+  currentUser: string | null;
+  isAuthenticated: boolean;
   onEnterApp: () => void;
   onLoginSuccess: (username: string, coupleData: Couple) => void;
   onEnterDemoMode: () => void;
+  onLogout: () => void;
 }
 
-export default function LandingScreen({ couple, setCouple, daysTogether, onEnterApp, onLoginSuccess, onEnterDemoMode }: LandingScreenProps) {
-  const [partnerIdInput, setPartnerIdInput] = useState('');
-  const [isConnecting, setIsConnecting] = useState(false);
-  const [errorMessage, setErrorMessage] = useState('');
-  const [successMessage, setSuccessMessage] = useState('');
-  const [showConfig, setShowConfig] = useState(false);
+const viteEnvironment = (import.meta as ImportMeta & { env?: { VITE_API_BASE_URL?: string } }).env;
+const API_BASE_URL = (viteEnvironment?.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
+const AVATAR_ONE = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?q=80&w=200&auto=format&fit=cover';
+const AVATAR_TWO = 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?q=80&w=200&auto=format&fit=cover';
 
-  // Custom configuration inputs
-  const [name1, setName1] = useState(couple.name1);
-  const [name2, setName2] = useState(couple.name2);
-  const [startDate, setStartDate] = useState(couple.startDate);
+class ApiRequestError extends Error {
+  constructor(
+    public readonly code: string,
+    message: string,
+    public readonly status?: number,
+  ) {
+    super(message);
+    this.name = 'ApiRequestError';
+  }
+}
 
-  // Auth States
-  const [authMode, setAuthMode] = useState<'connect' | 'login' | 'register'>('connect');
-  const [authUsername, setAuthUsername] = useState('');
+function formatApiError(error: unknown, fallback: string): string {
+  if (error instanceof ApiRequestError) {
+    return `[${error.code}] ${error.message}`;
+  }
+
+  return `[UI_UNEXPECTED_ERROR] ${fallback}`;
+}
+
+async function requestApi<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
+  } catch {
+    const endpoint = API_BASE_URL || 'cùng địa chỉ với giao diện';
+    throw new ApiRequestError(
+      'API_NETWORK_UNREACHABLE',
+      `Không kết nối được Backend (${endpoint}). Hãy kiểm tra API đang chạy và VITE_API_BASE_URL.`,
+    );
+  }
+  const payload = (await response.json().catch(() => null)) as ApiEnvelope<T> | null;
+
+  if (!response.ok || !payload?.success) {
+    const apiError = payload?.errors?.[0];
+    const code = apiError?.code ?? `API_HTTP_${response.status}`;
+    const detail = apiError?.message ?? payload?.message ?? 'Backend trả về phản hồi không hợp lệ.';
+    throw new ApiRequestError(code, detail, response.status);
+  }
+
+  return payload.data;
+}
+
+function FieldLabel({ children }: { children: string }) {
+  return <label className="mb-1.5 block font-body text-xs font-bold text-secondary">{children}</label>;
+}
+
+function NoticeMessage({ notice }: { notice: Notice }) {
+  if (!notice) return null;
+
+  return (
+    <p className={`rounded-xl px-3 py-2 text-xs font-semibold ${notice.tone === 'error' ? 'bg-error-container text-on-error-container' : 'bg-primary-container text-on-primary-container'}`}>
+      {notice.text}
+    </p>
+  );
+}
+
+export default function LandingScreen({
+  couple,
+  setCouple,
+  currentUser,
+  isAuthenticated,
+  onEnterApp,
+  onLoginSuccess,
+  onEnterDemoMode,
+  onLogout,
+}: LandingScreenProps) {
+  const [authMode, setAuthMode] = useState<AuthMode>('connect');
+  const [notice, setNotice] = useState<Notice>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [accessToken, setAccessToken] = useState(() => localStorage.getItem('aura_access_token') ?? '');
+  const [partnerAuraId, setPartnerAuraId] = useState('');
+  const [authLogin, setAuthLogin] = useState('');
   const [authPassword, setAuthPassword] = useState('');
-  const [regUsername, setRegUsername] = useState('');
+  const [regUserName, setRegUserName] = useState('');
   const [regPassword, setRegPassword] = useState('');
-  const [regName1, setRegName1] = useState('');
-  const [regName2, setRegName2] = useState('');
-  const [regStartDate, setRegStartDate] = useState('2023-02-15');
+  const [regDisplayName, setRegDisplayName] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [verificationEmail, setVerificationEmail] = useState('');
+  const [verificationExpiresAt, setVerificationExpiresAt] = useState('');
+  const [otp, setOtp] = useState(['', '', '', '', '', '']);
+  const [resendSeconds, setResendSeconds] = useState(0);
+  const [invitations, setInvitations] = useState<Invitation[]>([]);
+  const [selectedInvitation, setSelectedInvitation] = useState<Invitation | null>(null);
+  const [isRelationshipDateOpen, setIsRelationshipDateOpen] = useState(false);
+  const [relationshipDateMode, setRelationshipDateMode] = useState<'today' | 'custom'>('today');
+  const [relationshipStartDate, setRelationshipStartDate] = useState('');
+  const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
 
-  const getRegisteredUsers = () => {
-    try {
-      const saved = localStorage.getItem('aura_registered_users');
-      return saved ? JSON.parse(saved) : {};
-    } catch (e) {
-      return {};
-    }
-  };
+  const today = new Date().toISOString().slice(0, 10);
 
-  const saveRegisteredUsers = (users: any) => {
-    localStorage.setItem('aura_registered_users', JSON.stringify(users));
-  };
+  useEffect(() => {
+    if (resendSeconds === 0) return;
 
-  const handleConnect = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!partnerIdInput.trim()) {
-      setErrorMessage('Vui lòng nhập ID kết nối!');
-      return;
-    }
-
-    setIsConnecting(true);
-    setErrorMessage('');
-    setSuccessMessage('');
-
-    // Simulate real connection checking
-    setTimeout(() => {
-      setIsConnecting(false);
-      setCouple({
-        ...couple,
-        name1,
-        name2,
-        startDate,
-        isConnected: true
-      });
-    }, 1200);
-  };
-
-  const handleLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!authUsername.trim() || !authPassword.trim()) {
-      setErrorMessage('Vui lòng nhập đầy đủ tên tài khoản và mật khẩu!');
-      return;
-    }
-
-    const users = getRegisteredUsers();
-    const user = users[authUsername.trim().toLowerCase()];
-
-    if (!user || user.password !== authPassword) {
-      setErrorMessage('Tên tài khoản hoặc mật khẩu không chính xác!');
-      return;
-    }
-
-    setErrorMessage('');
-    setSuccessMessage('Đăng nhập thành công!');
-
-    setTimeout(() => {
-      const userCouple: Couple = user.couple || {
-        name1: user.name1 || 'Minh',
-        name2: user.name2 || 'Thảo',
-        startDate: user.startDate || '2023-02-15',
-        avatar1: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?q=80&w=200&auto=format&fit=cover',
-        avatar2: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?q=80&w=200&auto=format&fit=cover',
-        id1: 'AURA-8829',
-        id2: 'AURA-1234',
-        isConnected: true,
-      };
-      onLoginSuccess(authUsername.trim().toLowerCase(), userCouple);
-    }, 800);
-  };
-
-  const handleRegister = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!regUsername.trim() || !regPassword.trim() || !regName1.trim() || !regName2.trim()) {
-      setErrorMessage('Vui lòng nhập đầy đủ thông tin đăng ký!');
-      return;
-    }
-
-    const users = getRegisteredUsers();
-    const normalizedUsername = regUsername.trim().toLowerCase();
-
-    if (users[normalizedUsername]) {
-      setErrorMessage('Tên tài khoản đã tồn tại, vui lòng chọn tên khác!');
-      return;
-    }
-
-    const newCouple: Couple = {
-      name1: regName1.trim(),
-      name2: regName2.trim(),
-      startDate: regStartDate,
-      avatar1: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?q=80&w=200&auto=format&fit=cover',
-      avatar2: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?q=80&w=200&auto=format&fit=cover',
-      id1: 'AURA-' + Math.floor(1000 + Math.random() * 9000),
-      id2: 'AURA-' + Math.floor(1000 + Math.random() * 9000),
-      isConnected: true,
-    };
-
-    users[normalizedUsername] = {
-      username: normalizedUsername,
-      password: regPassword,
-      couple: newCouple,
-    };
-
-    saveRegisteredUsers(users);
-    setErrorMessage('');
-    setSuccessMessage('Đăng ký thành công! Đang tự động đăng nhập...');
-
-    setTimeout(() => {
-      onLoginSuccess(normalizedUsername, newCouple);
+    const timerId = window.setInterval(() => {
+      setResendSeconds((seconds) => Math.max(seconds - 1, 0));
     }, 1000);
+
+    return () => window.clearInterval(timerId);
+  }, [resendSeconds]);
+
+  useEffect(() => {
+    if (authMode !== 'verify' || !verificationExpiresAt) return;
+
+    const delay = new Date(verificationExpiresAt).getTime() - Date.now();
+    if (delay <= 0) {
+      setNotice({ tone: 'error', text: '[AUTH_EMAIL_OTP_EXPIRED] Mã xác nhận đã hết hạn. Hãy đăng ký lại để nhận mã mới.' });
+      return;
+    }
+
+    const timeoutId = window.setTimeout(() => {
+      setNotice({ tone: 'error', text: '[AUTH_EMAIL_OTP_EXPIRED] Mã xác nhận đã hết hạn. Hãy đăng ký lại để nhận mã mới.' });
+    }, delay);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [authMode, verificationExpiresAt]);
+
+  const refreshCoupleState = async () => {
+    if (!accessToken) return;
+
+    const profile = await requestApi<CurrentProfile>('/api/me', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    const baseCouple: Couple = {
+      name1: profile.displayName,
+      name2: '',
+      startDate: today,
+      avatar1: AVATAR_ONE,
+      avatar2: AVATAR_TWO,
+      id1: profile.auraId,
+      id2: '',
+      isConnected: false,
+    };
+
+    try {
+      const currentCouple = await requestApi<CurrentCouple>('/api/couples/current', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      const self = currentCouple.members.find((member) => member.userId === profile.id);
+      const partner = currentCouple.members.find((member) => member.userId !== profile.id);
+      setCouple({
+        ...baseCouple,
+        name1: self?.displayName ?? profile.displayName,
+        name2: partner?.displayName ?? '',
+        avatar1: self?.avatarUrl ?? AVATAR_ONE,
+        avatar2: partner?.avatarUrl ?? AVATAR_TWO,
+        startDate: currentCouple.relationshipStartDate,
+        isConnected: true,
+      });
+    } catch (error) {
+      if (!(error instanceof ApiRequestError) || error.status !== 404) throw error;
+      setCouple(baseCouple);
+    }
   };
 
-  const handleUpdateNamesAndStart = () => {
-    setCouple({
-      ...couple,
-      name1,
-      name2,
-      startDate,
+  useEffect(() => {
+    if (!isAuthenticated || !accessToken) return;
+
+    void refreshCoupleState().catch(() => {
+      // The session is still usable when the profile refresh is temporarily unavailable.
     });
-    setShowConfig(false);
+  }, [accessToken, isAuthenticated]);
+
+  useEffect(() => {
+    if (!accessToken || couple.isConnected) return;
+
+    const loadInvitations = async () => {
+      try {
+        const result = await requestApi<{ items: Invitation[] }>('/api/couple-invitations?box=inbox&status=Pending&pageNumber=1&pageSize=10', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        setInvitations(result.items);
+      } catch {
+        // A missing local API must not interrupt the visible registration UI.
+      }
+    };
+
+    void loadInvitations();
+    const pollId = window.setInterval(() => void loadInvitations(), 15000);
+    return () => window.clearInterval(pollId);
+  }, [accessToken, couple.isConnected]);
+
+  const selectMode = (mode: Exclude<AuthMode, 'verify'>) => {
+    setAuthMode(mode);
+    setNotice(null);
+  };
+
+  const persistTokens = (tokens: AuthTokenResponse) => {
+    localStorage.setItem('aura_access_token', tokens.accessToken);
+    localStorage.setItem('aura_refresh_token', tokens.refreshToken);
+    setAccessToken(tokens.accessToken);
+  };
+
+  const completeAuthentication = async (tokens: AuthTokenResponse) => {
+    persistTokens(tokens);
+    const profile = await requestApi<CurrentProfile>('/api/me', {
+      headers: { Authorization: `Bearer ${tokens.accessToken}` },
+    });
+
+    const unpairedCouple: Couple = {
+      name1: profile.displayName,
+      name2: '',
+      startDate: today,
+      avatar1: AVATAR_ONE,
+      avatar2: AVATAR_TWO,
+      id1: profile.auraId,
+      id2: '',
+      isConnected: false,
+    };
+
+    onLoginSuccess(profile.userName, unpairedCouple);
+    setNotice({ tone: 'success', text: 'Email đã được xác nhận. Hãy ghép Aura ID của hai bạn.' });
+    setAuthMode('connect');
+  };
+
+  const handleRegister = async (event: FormEvent) => {
+    event.preventDefault();
+    const email = regEmail.trim();
+
+    if (!regUserName.trim() || !regPassword || !regDisplayName.trim() || !email) {
+      setNotice({ tone: 'error', text: 'Vui lòng điền đầy đủ thông tin đăng ký.' });
+      return;
+    }
+
+    if (!/^\S+@\S+\.\S+$/.test(email)) {
+      setNotice({ tone: 'error', text: 'Gmail chưa đúng định dạng.' });
+      return;
+    }
+
+    setIsSubmitting(true);
+    setNotice(null);
+    try {
+      const dispatch = await requestApi<EmailVerificationDispatchResponse>('/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          email,
+          userName: regUserName.trim(),
+          password: regPassword,
+          displayName: regDisplayName.trim(),
+        }),
+      });
+      setVerificationEmail(dispatch.email);
+      setVerificationExpiresAt(dispatch.verificationCodeExpiresAt);
+      setOtp(['', '', '', '', '', '']);
+      setResendSeconds(60);
+      setAuthMode('verify');
+    } catch (error) {
+      setNotice({ tone: 'error', text: formatApiError(error, 'Không thể tạo tài khoản.') });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleLogin = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!authLogin.trim() || !authPassword) {
+      setNotice({ tone: 'error', text: 'Nhập tên đăng nhập hoặc Gmail và mật khẩu.' });
+      return;
+    }
+
+    setIsSubmitting(true);
+    setNotice(null);
+    try {
+      const tokens = await requestApi<AuthTokenResponse>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ login: authLogin.trim(), password: authPassword }),
+      });
+      await completeAuthentication(tokens);
+    } catch (error) {
+      setNotice({ tone: 'error', text: formatApiError(error, 'Không thể đăng nhập.') });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleOtpChange = (index: number, value: string) => {
+    const digit = value.replace(/\D/g, '').slice(-1);
+    setOtp((current) => current.map((item, itemIndex) => (itemIndex === index ? digit : item)));
+    if (digit && index < otpRefs.current.length - 1) otpRefs.current[index + 1]?.focus();
+  };
+
+  const handleOtpPaste = (event: ClipboardEvent<HTMLInputElement>) => {
+    const digits = event.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
+    if (!digits) return;
+
+    event.preventDefault();
+    setOtp(Array.from({ length: 6 }, (_, index) => digits[index] ?? ''));
+    otpRefs.current[Math.min(digits.length, 6) - 1]?.focus();
+  };
+
+  const handleVerifyEmail = async (event: FormEvent) => {
+    event.preventDefault();
+    const code = otp.join('');
+    if (code.length !== 6) {
+      setNotice({ tone: 'error', text: 'Nhập đủ 6 chữ số trong mã xác nhận.' });
+      return;
+    }
+
+    setIsSubmitting(true);
+    setNotice(null);
+    try {
+      const tokens = await requestApi<AuthTokenResponse>('/api/auth/verify-email', {
+        method: 'POST',
+        body: JSON.stringify({ email: verificationEmail, code }),
+      });
+      await completeAuthentication(tokens);
+    } catch (error) {
+      setNotice({ tone: 'error', text: formatApiError(error, 'Mã xác nhận không hợp lệ.') });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResendCode = async () => {
+    if (resendSeconds > 0 || !verificationEmail) return;
+
+    setIsSubmitting(true);
+    setNotice(null);
+    try {
+      const dispatch = await requestApi<EmailVerificationDispatchResponse>('/api/auth/resend-email-verification', {
+        method: 'POST',
+        body: JSON.stringify({ email: verificationEmail }),
+      });
+      setVerificationExpiresAt(dispatch.verificationCodeExpiresAt);
+      setOtp(['', '', '', '', '', '']);
+      setResendSeconds(60);
+      otpRefs.current[0]?.focus();
+      setNotice({ tone: 'success', text: 'Mã mới đã được gửi đến Gmail của bạn.' });
+    } catch (error) {
+      setNotice({ tone: 'error', text: formatApiError(error, 'Không thể gửi lại mã.') });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSendInvitation = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!accessToken) {
+      setNotice({ tone: 'error', text: 'Hãy đăng nhập và xác nhận email trước khi ghép đôi.' });
+      setAuthMode('login');
+      return;
+    }
+    if (!partnerAuraId.trim()) {
+      setNotice({ tone: 'error', text: 'Nhập Aura ID của người ấy để gửi lời mời.' });
+      return;
+    }
+
+    setIsSubmitting(true);
+    setNotice(null);
+    try {
+      await requestApi('/api/couple-invitations', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ receiverAuraId: partnerAuraId.trim().toUpperCase() }),
+      });
+      setNotice({ tone: 'success', text: 'Lời mời đã được gửi. Aura sẽ cập nhật khi người ấy phản hồi.' });
+      setPartnerAuraId('');
+    } catch (error) {
+      setNotice({ tone: 'error', text: formatApiError(error, 'Không thể gửi lời mời.') });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleInvitationAction = async (invitation: Invitation, action: 'accept' | 'reject') => {
+    if (action === 'accept') {
+      setSelectedInvitation(invitation);
+      setRelationshipDateMode('today');
+      setRelationshipStartDate(today);
+      setIsRelationshipDateOpen(true);
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      await requestApi(`/api/couple-invitations/${invitation.id}/reject`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      setInvitations((current) => current.filter((item) => item.id !== invitation.id));
+    } catch (error) {
+      setNotice({ tone: 'error', text: formatApiError(error, 'Không thể từ chối lời mời.') });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleAcceptInvitation = async () => {
+    if (!selectedInvitation) return;
+    const selectedDate = relationshipDateMode === 'today' ? today : relationshipStartDate;
+    if (!selectedDate || selectedDate > today) {
+      setNotice({ tone: 'error', text: 'Ngày bắt đầu yêu không thể ở tương lai.' });
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      await requestApi(`/api/couple-invitations/${selectedInvitation.id}/accept`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ relationshipStartDate: selectedDate }),
+      });
+      setIsRelationshipDateOpen(false);
+      setInvitations((current) => current.filter((item) => item.id !== selectedInvitation.id));
+      await refreshCoupleState();
+    } catch (error) {
+      setNotice({ tone: 'error', text: formatApiError(error, 'Không thể xác nhận ghép đôi.') });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const copyAuraId = async () => {
+    try {
+      await navigator.clipboard.writeText(couple.id1);
+      setNotice({ tone: 'success', text: 'Aura ID đã được sao chép.' });
+    } catch {
+      setNotice({ tone: 'error', text: 'Không thể sao chép Aura ID trên trình duyệt này.' });
+    }
   };
 
   return (
-    <div className="relative w-full min-h-screen flex flex-col justify-between select-none">
-      {/* Background Image Layer with smooth parallax scale effect */}
-      <div className="absolute inset-0 z-0 overflow-hidden">
-        <div
-          className="w-full h-full bg-cover bg-center opacity-65 scale-105 transition-all duration-1000"
-          style={{
-            backgroundImage: "url('https://lh3.googleusercontent.com/aida-public/AB6AXuBqR8-75l8a04j24pGbOB0jgEMfkKrBavH7kK6TF-nxp4TxxOePHOLN3n3fOkdb36FAW6fMRVy23CbSi8n2TrTRD9c9agTLAXmtdvYegs_HLzzfwxQcg8KSHjlgX9_ZWLaa62CLfzVcbCcNzY7TTdVg4aUINYXzK8tcMitL-zHSiIVyQO8EmcMz6NHSDxA91Ui9cfNfntHSCyPgR6_ZcZfzhmGcIrSUC2p9wkbjSvjAs07IljfUAJwLtUVEKgM8pwle7Oi_kk82jB3H')"
-          }}
-        />
-        <div className="absolute inset-0 bg-gradient-to-b from-background/40 via-background/80 to-background" />
-      </div>
+    <div className="relative min-h-screen overflow-hidden bg-background px-5 py-8 font-body text-on-surface sm:px-8">
+      <div className="pointer-events-none absolute inset-0 opacity-30" style={{ backgroundImage: "url('https://lh3.googleusercontent.com/aida-public/AB6AXuBqR8-75l8a04j24pGbOB0jgEMfkKrBavH7kK6TF-nxp4TxxOePHOLN3n3fOkdb36FAW6fMRVy23CbSi8n2TrTRD9c9agTLAXmtdvYegs_HLzzfwxQcg8KSHjlgX9_ZWLaa62CLfzVcbCcNzY7TTdVg4aUINYXzK8tcMitL-zHSiIVyQO8EmcMz6NHSDxA91Ui9cfNfntHSCyPgR6_ZcZfzhmGcIrSUC2p9wkbjSvjAs07IljfUAJwLtUVEKgM8pwle7Oi_kk82jB3H')", backgroundSize: 'cover', backgroundPosition: 'center' }} />
+      <div className="pointer-events-none absolute inset-0 bg-background/70" />
 
-      {/* Header / Navigation Bar */}
-      <nav className="relative z-20 w-full px-6 md:px-12 py-6 flex justify-between items-center bg-transparent">
-        <div className="flex items-center gap-2">
-          <Heart className="w-8 h-8 text-primary fill-primary/30 heart-pulse" />
-          <span className="font-headline text-2xl font-bold text-primary tracking-tight">Aura of Intimacy</span>
-        </div>
-        <div className="hidden md:flex gap-8 items-center">
-          <button
-            onClick={() => setShowConfig(!showConfig)}
-            className="font-body text-sm font-semibold text-on-surface-variant hover:text-primary transition-colors cursor-pointer"
-          >
-            Thiết lập câu chuyện
-          </button>
-          <a href="#" className="font-body text-sm font-semibold text-on-surface-variant hover:text-primary transition-colors">Tính năng</a>
-          <button
-            onClick={onEnterApp}
-            className="bg-primary text-on-primary px-6 py-2.5 rounded-full font-body text-sm font-bold shadow-md hover:bg-primary/95 hover:scale-[1.02] transition-all cursor-pointer"
-          >
-            Tham gia ngay
-          </button>
-        </div>
-      </nav>
+      <main className="relative mx-auto flex min-h-[calc(100vh-4rem)] max-w-2xl flex-col items-center justify-center">
+        <Heart className="mb-8 h-12 w-12 text-primary" strokeWidth={1.8} />
+        <section className="w-full rounded-[28px] border border-outline-variant/55 bg-white/85 p-6 shadow-[0_20px_60px_rgba(120,85,94,0.16)] backdrop-blur-md sm:p-9">
+          <header className="mx-auto mb-7 max-w-lg text-center">
+            <h1 className="font-headline text-3xl font-bold leading-tight text-primary sm:text-4xl">Cùng nhau viết tiếp câu chuyện tình yêu...</h1>
+            <p className="mt-3 text-sm leading-relaxed text-on-surface-variant">Kết nối với nửa kia qua Mã ghép đôi hoặc tạo Tài khoản riêng để bắt đầu lưu giữ kỷ niệm vĩnh viễn.</p>
+          </header>
 
-      {/* Main Content Area */}
-      <main className="relative z-10 flex-grow flex flex-col items-center justify-center px-6 py-12 text-center max-w-4xl mx-auto">
-        {/* Story Configuration Panel (Hidden by default, overlays nicely) */}
-        {showConfig && (
-          <div className="bg-white/95 backdrop-blur-md p-6 rounded-3xl border border-primary-container/60 shadow-xl max-w-md w-full mb-8 z-30 transition-all text-left">
-            <h3 className="font-headline text-xl font-bold text-primary mb-4">Cấu hình hành trình của bạn</h3>
-            <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-on-surface-variant mb-1">Tên của bạn</label>
-                <input
-                  type="text"
-                  value={name1}
-                  onChange={(e) => setName1(e.target.value)}
-                  className="w-full bg-surface-container-low border border-outline-variant rounded-full px-4 py-2 focus:ring-2 focus:ring-primary/20 outline-none font-body text-sm text-on-surface"
-                />
+          {!isAuthenticated && authMode !== 'verify' && (
+            <div className="mb-7 grid grid-cols-3 rounded-full border border-outline-variant/35 bg-surface-container p-1">
+              <button type="button" onClick={() => selectMode('connect')} className={`flex min-h-10 items-center justify-center gap-0.5 rounded-full px-1 text-[10px] font-bold transition sm:gap-1 sm:px-2 sm:text-xs ${authMode === 'connect' ? 'bg-primary text-on-primary shadow-sm' : 'text-on-surface-variant hover:text-primary'}`}><KeyRound className="h-3.5 w-3.5" />Mã Ghép Đôi</button>
+              <button type="button" onClick={() => selectMode('login')} className={`flex min-h-10 items-center justify-center gap-0.5 rounded-full px-1 text-[10px] font-bold transition sm:gap-1 sm:px-2 sm:text-xs ${authMode === 'login' ? 'bg-primary text-on-primary shadow-sm' : 'text-on-surface-variant hover:text-primary'}`}><LogIn className="h-3.5 w-3.5" />Đăng Nhập</button>
+              <button type="button" onClick={() => selectMode('register')} className={`flex min-h-10 items-center justify-center gap-0.5 rounded-full px-1 text-[10px] font-bold transition sm:gap-1 sm:px-2 sm:text-xs ${authMode === 'register' ? 'bg-primary text-on-primary shadow-sm' : 'text-on-surface-variant hover:text-primary'}`}><UserPlus className="h-3.5 w-3.5" />Đăng Ký</button>
+            </div>
+          )}
+
+          <div className="rounded-2xl border border-outline-variant/35 bg-surface-container-low p-5 sm:p-6">
+            <div key={authMode} className="auth-state-enter">
+            {authMode === 'register' && (
+              <form onSubmit={handleRegister} className="space-y-4" noValidate>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div><FieldLabel>Tên đăng ký</FieldLabel><div className="relative"><User className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" /><input value={regUserName} onChange={(event) => setRegUserName(event.target.value)} placeholder="Chọn tên đăng nhập" className="w-full rounded-full border border-outline-variant bg-white py-3 pl-10 pr-4 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15" /></div></div>
+                  <div><FieldLabel>Mật khẩu</FieldLabel><div className="relative"><Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" /><input type="password" value={regPassword} onChange={(event) => setRegPassword(event.target.value)} placeholder="Tối thiểu 8 ký tự" className="w-full rounded-full border border-outline-variant bg-white py-3 pl-10 pr-4 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15" /></div></div>
+                </div>
+                <div><FieldLabel>Gmail của bạn</FieldLabel><div className="relative"><Mail className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" /><input type="email" value={regEmail} onChange={(event) => setRegEmail(event.target.value)} placeholder="you@gmail.com" className="w-full rounded-full border border-outline-variant bg-white py-3 pl-10 pr-4 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15" /></div></div>
+                <div><FieldLabel>Tên của bạn</FieldLabel><input value={regDisplayName} onChange={(event) => setRegDisplayName(event.target.value)} placeholder="Ví dụ: Minh" className="w-full rounded-full border border-outline-variant bg-white px-4 py-3 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15" /></div>
+                <NoticeMessage notice={notice} />
+                <button disabled={isSubmitting} type="submit" className="flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-primary px-5 py-3 text-sm font-bold text-on-primary shadow-md transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-65"><Mail className="h-4 w-4" />{isSubmitting ? 'Đang gửi mã...' : 'Tiếp tục xác nhận email'}</button>
+              </form>
+            )}
+
+            {authMode === 'verify' && (
+              <form onSubmit={handleVerifyEmail} className="space-y-5 text-center">
+                <div><h2 className="font-headline text-2xl font-bold text-primary">Xác nhận email của bạn</h2><p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-on-surface-variant">Chúng mình đã gửi mã 6 số đến <strong className="font-bold text-primary">{verificationEmail}</strong>.</p></div>
+                <div className="flex justify-center gap-2 sm:gap-3">
+                  {otp.map((digit, index) => <input key={index} ref={(element) => { otpRefs.current[index] = element; }} value={digit} onChange={(event) => handleOtpChange(index, event.target.value)} onPaste={handleOtpPaste} onKeyDown={(event) => { if (event.key === 'Backspace' && !otp[index] && index > 0) otpRefs.current[index - 1]?.focus(); }} inputMode="numeric" maxLength={1} aria-label={`Chữ số ${index + 1} của mã xác nhận`} className="h-12 w-10 rounded-xl border border-outline-variant bg-white text-center text-lg font-bold text-primary outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15 sm:h-14 sm:w-12" />)}
+                </div>
+                <NoticeMessage notice={notice} />
+                <button disabled={isSubmitting} type="submit" className="flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-primary px-5 py-3 text-sm font-bold text-on-primary shadow-md transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-65"><Check className="h-4 w-4" />{isSubmitting ? 'Đang xác nhận...' : 'Xác nhận và vào Aura'}</button>
+                <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs font-bold"><button type="button" disabled={resendSeconds > 0 || isSubmitting} onClick={() => void handleResendCode()} className="text-primary disabled:text-outline">{resendSeconds > 0 ? `Gửi lại mã sau ${resendSeconds}s` : 'Gửi lại mã'}</button><button type="button" onClick={() => { setAuthMode('register'); setNotice(null); }} className="flex items-center gap-1 text-on-surface-variant hover:text-primary"><ChevronLeft className="h-3.5 w-3.5" />Quay lại chỉnh email</button></div>
+              </form>
+            )}
+
+            {authMode === 'login' && (
+              <form onSubmit={handleLogin} className="space-y-4">
+                <div><FieldLabel>Tên đăng nhập hoặc Gmail</FieldLabel><div className="relative"><User className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" /><input value={authLogin} onChange={(event) => setAuthLogin(event.target.value)} placeholder="Nhập tên hoặc Gmail" className="w-full rounded-full border border-outline-variant bg-white py-3 pl-10 pr-4 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15" /></div></div>
+                <div><FieldLabel>Mật khẩu</FieldLabel><div className="relative"><Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" /><input type="password" value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} placeholder="Mật khẩu bảo mật" className="w-full rounded-full border border-outline-variant bg-white py-3 pl-10 pr-4 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15" /></div></div>
+                <NoticeMessage notice={notice} />
+                <button disabled={isSubmitting} type="submit" className="flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-primary px-5 py-3 text-sm font-bold text-on-primary shadow-md transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-65"><LogIn className="h-4 w-4" />{isSubmitting ? 'Đang đăng nhập...' : 'Đăng Nhập'}</button>
+              </form>
+            )}
+
+            {authMode === 'connect' && !isAuthenticated && (
+              <div className="space-y-5">
+                <div className="text-center">
+                  <h2 className="font-headline text-2xl font-bold text-primary">Kết nối hai Aura</h2>
+                  <p className="mt-2 text-sm leading-relaxed text-on-surface-variant">Đăng nhập hoặc xác nhận email để nhận Aura ID riêng và gửi lời mời ghép đôi.</p>
+                </div>
+                <form onSubmit={handleSendInvitation} className="space-y-4">
+                  <div className="flex items-center justify-between gap-4 border-b border-outline-variant/25 pb-4"><div><p className="text-xs font-bold text-secondary">Aura ID của bạn</p><p className="mt-1 font-headline text-lg font-bold text-primary">{accessToken ? couple.id1 : 'Xác nhận email để nhận Aura ID'}</p></div><button type="button" onClick={() => void copyAuraId()} disabled={!accessToken} className="flex h-9 w-9 items-center justify-center rounded-full border border-outline-variant bg-white text-primary transition hover:bg-primary-container disabled:cursor-not-allowed disabled:text-outline" aria-label="Sao chép Aura ID"><Copy className="h-4 w-4" /></button></div>
+                  <div><FieldLabel>Nhập Aura ID của người ấy</FieldLabel><div className="flex flex-col gap-3 sm:flex-row"><div className="relative flex-1"><KeyRound className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" /><input value={partnerAuraId} onChange={(event) => setPartnerAuraId(event.target.value.toUpperCase())} placeholder="Ví dụ: AURA-8829" className="w-full rounded-full border border-outline-variant bg-white py-3 pl-10 pr-4 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15" /></div><button disabled={isSubmitting} type="submit" className="flex min-h-11 items-center justify-center gap-2 rounded-full bg-primary px-5 py-3 text-sm font-bold text-on-primary shadow-md transition hover:bg-primary/90 disabled:opacity-65"><Send className="h-4 w-4" />Gửi lời mời</button></div></div>
+                </form>
+                <NoticeMessage notice={notice} />
+                {invitations.length > 0 && <div className="border-t border-outline-variant/25 pt-4"><p className="mb-3 text-xs font-bold text-secondary">Lời mời đang chờ bạn</p><div className="space-y-3">{invitations.map((invitation) => <article key={invitation.id} className="rounded-xl border border-primary-container bg-white p-4"><p className="text-sm font-bold text-primary">{invitation.senderDisplayName ?? 'Một Aura đang chờ bạn'}</p><p className="mt-1 text-xs text-on-surface-variant">Muốn cùng bạn bắt đầu một không gian chung.</p><div className="mt-3 flex gap-2"><button type="button" onClick={() => void handleInvitationAction(invitation, 'accept')} className="flex-1 rounded-full bg-primary px-3 py-2 text-xs font-bold text-on-primary">Đồng ý</button><button type="button" disabled={isSubmitting} onClick={() => void handleInvitationAction(invitation, 'reject')} className="flex-1 rounded-full border border-outline-variant bg-white px-3 py-2 text-xs font-bold text-on-surface-variant">Từ chối</button></div></article>)}</div></div>}
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-on-surface-variant mb-1">Tên người ấy</label>
-                <input
-                  type="text"
-                  value={name2}
-                  onChange={(e) => setName2(e.target.value)}
-                  className="w-full bg-surface-container-low border border-outline-variant rounded-full px-4 py-2 focus:ring-2 focus:ring-primary/20 outline-none font-body text-sm text-on-surface"
-                />
+            )}
+
+            {authMode === 'connect' && isAuthenticated && !couple.isConnected && (
+              <div className="space-y-5">
+                <div className="text-center">
+                  <h2 className="font-headline text-2xl font-bold text-primary">Chào {currentUser ?? couple.name1}!</h2>
+                  <p className="mt-2 text-sm leading-relaxed text-on-surface-variant">Gửi Aura ID của bạn cho người ấy, hoặc nhập ID của họ để bắt đầu ghép đôi.</p>
+                </div>
+                <form onSubmit={handleSendInvitation} className="space-y-4">
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-primary-container bg-white p-4"><div><p className="text-xs font-bold text-secondary">Mã Ghép Đôi của bạn</p><p className="mt-1 font-headline text-lg font-bold text-primary">{couple.id1}</p></div><button type="button" onClick={() => void copyAuraId()} className="flex h-10 w-10 items-center justify-center rounded-full border border-outline-variant bg-white text-primary transition hover:bg-primary-container" aria-label="Sao chép Aura ID"><Copy className="h-4 w-4" /></button></div>
+                  <div><FieldLabel>ID kết nối của người ấy</FieldLabel><div className="flex flex-col gap-3 sm:flex-row"><div className="relative flex-1"><KeyRound className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" /><input value={partnerAuraId} onChange={(event) => setPartnerAuraId(event.target.value.toUpperCase())} placeholder="Ví dụ: AURA-8829" className="w-full rounded-full border border-outline-variant bg-white py-3 pl-10 pr-4 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15" /></div><button disabled={isSubmitting} type="submit" className="flex min-h-11 items-center justify-center gap-2 rounded-full bg-primary px-5 py-3 text-sm font-bold text-on-primary shadow-md transition hover:bg-primary/90 disabled:opacity-65"><Send className="h-4 w-4" />Gửi lời mời</button></div></div>
+                </form>
+                <NoticeMessage notice={notice} />
+                <div className="border-t border-outline-variant/25 pt-4"><p className="mb-3 text-xs font-bold text-secondary">Lời mời ghép đôi đang chờ</p>{invitations.length === 0 ? <p className="text-sm text-on-surface-variant">Chưa có lời mời mới.</p> : <div className="space-y-3">{invitations.map((invitation) => <article key={invitation.id} className="rounded-xl border border-primary-container bg-white p-4"><p className="text-sm font-bold text-primary">{invitation.senderDisplayName ?? 'Một Aura đang chờ bạn'}</p><p className="mt-1 text-xs text-on-surface-variant">Muốn cùng bạn bắt đầu một không gian chung.</p><div className="mt-3 flex gap-2"><button type="button" disabled={isSubmitting} onClick={() => void handleInvitationAction(invitation, 'accept')} className="flex-1 rounded-full bg-primary px-3 py-2 text-xs font-bold text-on-primary disabled:opacity-65">Đồng ý</button><button type="button" disabled={isSubmitting} onClick={() => void handleInvitationAction(invitation, 'reject')} className="flex-1 rounded-full border border-outline-variant bg-white px-3 py-2 text-xs font-bold text-on-surface-variant disabled:opacity-65">Từ chối</button></div></article>)}</div>}</div>
+                <div className="grid gap-3 sm:grid-cols-2"><button type="button" onClick={onEnterApp} className="flex min-h-11 items-center justify-center rounded-full border border-primary bg-white px-5 py-3 text-sm font-bold text-primary transition hover:bg-primary-container">Tiến vào Dashboard (Chờ ghép đôi)</button><button type="button" onClick={onLogout} className="flex min-h-11 items-center justify-center gap-2 rounded-full border border-outline-variant bg-white px-5 py-3 text-sm font-bold text-on-surface-variant transition hover:text-primary"><LogOut className="h-4 w-4" />Đăng xuất tài khoản</button></div>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-on-surface-variant mb-1">Ngày bắt đầu yêu</label>
-                <input
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="w-full bg-surface-container-low border border-outline-variant rounded-full px-4 py-2 focus:ring-2 focus:ring-primary/20 outline-none font-body text-sm text-on-surface"
-                />
+            )}
+
+            {authMode === 'connect' && isAuthenticated && couple.isConnected && (
+              <div className="space-y-6 text-center">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-primary-container text-primary"><Heart className="h-7 w-7 fill-primary/20" /></div>
+                <div><h2 className="font-headline text-2xl font-bold text-primary">Ghép đôi thành công</h2><p className="mt-2 text-sm leading-relaxed text-on-surface-variant">{couple.name1} và {couple.name2 || 'người ấy'} đã có không gian chung trong Aura.</p></div>
+                <NoticeMessage notice={notice} />
+                <button type="button" onClick={onEnterApp} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-primary px-5 py-3 text-sm font-bold text-on-primary shadow-md transition hover:bg-primary/90"><Heart className="h-4 w-4" />Vào Dashboard của Chúng Mình</button>
+                <button type="button" onClick={onLogout} className="flex min-h-10 w-full items-center justify-center gap-2 text-sm font-bold text-on-surface-variant transition hover:text-primary"><LogOut className="h-4 w-4" />Đăng xuất tài khoản</button>
               </div>
-              <div className="flex gap-2 pt-2">
-                <button
-                  onClick={handleUpdateNamesAndStart}
-                  className="flex-1 bg-primary text-on-primary py-2 px-4 rounded-full font-body text-xs font-bold hover:bg-primary/95 transition-all"
-                >
-                  Lưu thay đổi
-                </button>
-                <button
-                  onClick={() => setShowConfig(false)}
-                  className="flex-1 bg-surface-container text-on-surface-variant py-2 px-4 rounded-full font-body text-xs font-bold hover:bg-surface-container-high transition-all"
-                >
-                  Hủy
-                </button>
-              </div>
+            )}
             </div>
           </div>
-        )}
-
-        {/* STATE 1: Not Connected */}
-        {!couple.isConnected ? (
-          <div className="w-full flex flex-col items-center">
-            <div className="mb-6 opacity-80 animate-bounce" style={{ animationDuration: '3s' }}>
-              <Heart className="w-14 h-14 text-tertiary fill-tertiary-container/40" />
-            </div>
-
-            <div className="bg-white/70 backdrop-blur-md p-8 md:p-10 rounded-3xl border border-tertiary/20 shadow-2xl relative max-w-xl w-full mb-6">
-              <h1 className="font-headline text-2xl md:text-3xl text-primary font-bold mb-3 leading-tight text-center">
-                Cùng nhau viết tiếp câu chuyện tình yêu...
-              </h1>
-              <p className="font-body text-xs md:text-sm text-on-surface-variant/90 mb-6 max-w-md mx-auto text-center">
-                Kết nối với nửa kia qua Mã ghép đôi hoặc tạo Tài khoản riêng để bắt đầu lưu giữ kỷ niệm vĩnh viễn.
-              </p>
-
-              <div className="flex bg-surface-container rounded-full p-1 mb-6 border border-outline-variant/30 max-w-md mx-auto">
-                <button
-                  type="button"
-                  onClick={() => { setAuthMode('connect'); setErrorMessage(''); setSuccessMessage(''); }}
-                  className={`flex-1 py-2 px-3 rounded-full text-xs font-bold font-body transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                    authMode === 'connect' ? 'bg-primary text-on-primary shadow-sm' : 'text-on-surface-variant hover:text-primary'
-                  }`}
-                >
-                  <Key className="w-3.5 h-3.5" /> Mã Ghép Đôi
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setAuthMode('login'); setErrorMessage(''); setSuccessMessage(''); }}
-                  className={`flex-1 py-2 px-3 rounded-full text-xs font-bold font-body transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                    authMode === 'login' ? 'bg-primary text-on-primary shadow-sm' : 'text-on-surface-variant hover:text-primary'
-                  }`}
-                >
-                  <LogIn className="w-3.5 h-3.5" /> Đăng Nhập
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setAuthMode('register'); setErrorMessage(''); setSuccessMessage(''); }}
-                  className={`flex-1 py-2 px-3 rounded-full text-xs font-bold font-body transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                    authMode === 'register' ? 'bg-primary text-on-primary shadow-sm' : 'text-on-surface-variant hover:text-primary'
-                  }`}
-                >
-                  <UserPlus className="w-3.5 h-3.5" /> Đăng Ký
-                </button>
-              </div>
-
-              {authMode === 'connect' && (
-                <form onSubmit={handleConnect} className="bg-surface-container-low p-5 rounded-2xl border border-outline-variant/30 text-left transition-all">
-                  <label className="block font-body text-xs font-bold text-secondary mb-2.5">Nhập mã kết nối của hai bạn</label>
-                  <div className="flex flex-col sm:flex-row gap-3">
-                    <div className="relative flex-grow">
-                      <Key className="absolute left-3.5 top-1/2 -translate-y-1/2 text-outline w-4 h-4" />
-                      <input
-                        type="text"
-                        placeholder="Nhập ID của người ấy (Ví dụ: AURA-8829)"
-                        value={partnerIdInput}
-                        onChange={(e) => setPartnerIdInput(e.target.value)}
-                        className="w-full bg-white border border-outline-variant rounded-full py-2.5 pl-10 pr-4 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-body text-xs"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={isConnecting}
-                      className="bg-primary text-on-primary font-body text-xs font-bold py-2.5 px-6 rounded-full shadow-md hover:bg-primary/95 active:scale-95 transition-all whitespace-nowrap cursor-pointer flex items-center justify-center gap-1.5"
-                    >
-                      {isConnecting && <span className="animate-spin rounded-full h-3 w-3 border-2 border-white border-t-transparent" />}
-                      {isConnecting ? 'Đang kết nối...' : 'Kết nối ngay'}
-                    </button>
-                  </div>
-
-                  {errorMessage && <p className="mt-2 text-xs text-error font-medium">{errorMessage}</p>}
-                  {successMessage && <p className="mt-2 text-xs text-primary font-medium">{successMessage}</p>}
-
-                  <div className="mt-4 flex justify-between items-center text-xs font-medium text-on-surface-variant/75 pt-2 border-t border-outline-variant/10">
-                    <p>ID của bạn: <span className="font-bold text-primary">AURA-8829</span></p>
-                    <button
-                      type="button"
-                      onClick={() => { setPartnerIdInput('AURA-8829'); setErrorMessage(''); }}
-                      className="text-primary hover:underline font-bold"
-                    >
-                      Sử dụng mã mẫu
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              {authMode === 'login' && (
-                <form onSubmit={handleLogin} className="bg-surface-container-low p-5 rounded-2xl border border-outline-variant/30 text-left space-y-3.5 transition-all">
-                  <div>
-                    <label className="block font-body text-xs font-bold text-secondary mb-1">Tên tài khoản</label>
-                    <div className="relative">
-                      <User className="absolute left-3 top-1/2 -translate-y-1/2 text-outline w-4 h-4" />
-                      <input
-                        type="text"
-                        placeholder="Nhập tên tài khoản của bạn"
-                        value={authUsername}
-                        onChange={(e) => setAuthUsername(e.target.value)}
-                        className="w-full bg-white border border-outline-variant rounded-full py-2.5 pl-10 pr-4 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-body text-xs"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block font-body text-xs font-bold text-secondary mb-1">Mật khẩu</label>
-                    <div className="relative">
-                      <Lock className="absolute left-3 top-1/2 -translate-y-1/2 text-outline w-4 h-4" />
-                      <input
-                        type="password"
-                        placeholder="Nhập mật khẩu"
-                        value={authPassword}
-                        onChange={(e) => setAuthPassword(e.target.value)}
-                        className="w-full bg-white border border-outline-variant rounded-full py-2.5 pl-10 pr-4 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-body text-xs"
-                      />
-                    </div>
-                  </div>
-
-                  {errorMessage && <p className="mt-2 text-xs text-error font-medium">{errorMessage}</p>}
-                  {successMessage && <p className="mt-2 text-xs text-green-600 font-medium">{successMessage}</p>}
-
-                  <button type="submit" className="w-full bg-primary text-on-primary font-body text-xs font-bold py-2.5 rounded-full shadow-md hover:bg-primary/95 active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-1.5">
-                    Đăng Nhập
-                  </button>
-                </form>
-              )}
-
-              {authMode === 'register' && (
-                <form onSubmit={handleRegister} className="bg-surface-container-low p-5 rounded-2xl border border-outline-variant/30 text-left space-y-3.5 transition-all">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-body text-xs font-bold text-secondary mb-1">Tên tài khoản</label>
-                      <div className="relative">
-                        <User className="absolute left-3 top-1/2 -translate-y-1/2 text-outline w-4 h-4" />
-                        <input
-                          type="text"
-                          placeholder="Chọn tên đăng nhập"
-                          value={regUsername}
-                          onChange={(e) => setRegUsername(e.target.value)}
-                          className="w-full bg-white border border-outline-variant rounded-full py-2.5 pl-10 pr-4 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-body text-xs"
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block font-body text-xs font-bold text-secondary mb-1">Mật khẩu</label>
-                      <div className="relative">
-                        <Lock className="absolute left-3 top-1/2 -translate-y-1/2 text-outline w-4 h-4" />
-                        <input
-                          type="password"
-                          placeholder="Mật khẩu bảo mật"
-                          value={regPassword}
-                          onChange={(e) => setRegPassword(e.target.value)}
-                          className="w-full bg-white border border-outline-variant rounded-full py-2.5 pl-10 pr-4 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-body text-xs"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-outline-variant/20 pt-3">
-                    <div>
-                      <label className="block font-body text-xs font-bold text-secondary mb-1">Tên của bạn</label>
-                      <input
-                        type="text"
-                        placeholder="Ví dụ: Minh"
-                        value={regName1}
-                        onChange={(e) => setRegName1(e.target.value)}
-                        className="w-full bg-white border border-outline-variant rounded-full py-2.5 px-4 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-body text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-body text-xs font-bold text-secondary mb-1">Tên người ấy</label>
-                      <input
-                        type="text"
-                        placeholder="Ví dụ: Thảo"
-                        value={regName2}
-                        onChange={(e) => setRegName2(e.target.value)}
-                        className="w-full bg-white border border-outline-variant rounded-full py-2.5 px-4 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-body text-xs"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block font-body text-xs font-bold text-secondary mb-1">Ngày bắt đầu yêu</label>
-                    <input
-                      type="date"
-                      value={regStartDate}
-                      onChange={(e) => setRegStartDate(e.target.value)}
-                      className="w-full bg-white border border-outline-variant rounded-full py-2.5 px-4 focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-body text-xs"
-                    />
-                  </div>
-
-                  {errorMessage && <p className="mt-2 text-xs text-error font-medium">{errorMessage}</p>}
-                  {successMessage && <p className="mt-2 text-xs text-green-600 font-medium">{successMessage}</p>}
-
-                  <button type="submit" className="w-full bg-primary text-on-primary font-body text-xs font-bold py-2.5 rounded-full shadow-md hover:bg-primary/95 active:scale-95 transition-all cursor-pointer flex items-center justify-center gap-1.5">
-                    Đăng Ký & Vào Câu Chuyện
-                  </button>
-                </form>
-              )}
-            </div>
-
-            {/* Support Actions */}
-            <div className="flex flex-col sm:flex-row gap-4 w-full max-w-md justify-center">
-              <button
-                onClick={onEnterDemoMode}
-                className="flex-1 bg-white border border-outline-variant text-primary font-body text-sm font-bold py-4 px-8 rounded-full hover:bg-surface-container-high active:scale-95 transition-all shadow-sm cursor-pointer"
-              >
-                Vào thử Dashboard (Chế độ xem)
-              </button>
-              <button
-                onClick={() => {
-                  setCouple({ ...couple, isConnected: true });
-                }}
-                className="flex-1 bg-surface-container border border-outline-variant text-secondary font-body text-sm font-bold py-4 px-8 rounded-full hover:bg-surface-container-high active:scale-95 transition-all shadow-sm cursor-pointer"
-              >
-                Kết nối nhanh
-              </button>
-            </div>
-          </div>
-        ) : (
-          /* STATE 2: Connected */
-          <div className="w-full flex flex-col items-center">
-            <div className="mb-6 opacity-80 animate-bounce" style={{ animationDuration: '4s' }}>
-              <Sparkles className="w-12 h-12 text-tertiary" />
-            </div>
-
-            <div className="bg-white/70 backdrop-blur-md p-8 md:p-12 rounded-3xl border border-tertiary/20 shadow-2xl relative max-w-xl w-full">
-              <div className="absolute -top-4 -right-4 bg-primary-container text-on-primary-container p-3 rounded-full heart-pulse shadow-md">
-                <Heart className="w-6 h-6 text-primary fill-primary" />
-              </div>
-
-              <h2 className="font-headline text-2xl text-secondary font-bold mb-1">
-                {couple.name1} & {couple.name2}
-              </h2>
-
-              <h1 className="font-headline text-4xl md:text-5xl text-primary font-bold mb-2">
-                {daysTogether} ngày bên nhau
-              </h1>
-
-              <p className="font-body text-sm md:text-base text-secondary font-medium italic opacity-85">
-                Kể từ ngày 15/02/2023 đến hôm nay
-              </p>
-
-              {/* Progress Slider (Visual Only for Landing, dynamic calculation) */}
-              <div className="mt-8 w-64 md:w-80 mx-auto h-2 bg-secondary-container rounded-full relative overflow-hidden">
-                <div className="absolute left-0 top-0 h-full bg-primary rounded-full transition-all duration-1000" style={{ width: '75%' }} />
-              </div>
-              <div className="mt-2 flex justify-between w-64 md:w-80 mx-auto text-xs text-on-surface-variant font-semibold">
-                <span>Ngày bắt đầu</span>
-                <span>Mãi mãi</span>
-              </div>
-
-              <div className="mt-10">
-                <button
-                  onClick={onEnterApp}
-                  className="w-full bg-primary hover:bg-primary/95 text-on-primary font-body text-sm font-bold py-4 px-8 rounded-full shadow-lg hover:scale-[1.01] transition-all flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  Vào Dashboard của Chúng Mình
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Value Proposition (Universal bottom text) */}
-        <div className="max-w-2xl mt-12 mb-6">
-          <h2 className="font-headline text-xl md:text-2xl text-on-surface font-bold mb-3">Mỗi giây phút bên nhau đều là một món quà.</h2>
-          <p className="font-body text-sm text-on-surface-variant/90 leading-relaxed">
-            Ghi lại những cột mốc quan trọng, chia sẻ những cảm xúc chân thành và cùng nhau xây dựng một kho tàng kỷ niệm không bao giờ phai nhòa.
-          </p>
-        </div>
-
-        {/* Bottom Accents */}
-        <div className="mt-6 flex gap-12 text-on-surface-variant/40">
-          <Moon className="w-8 h-8" />
-          <PartyPopper className="w-8 h-8" />
-          <ImageIcon className="w-8 h-8" />
-        </div>
+        </section>
+        {!isAuthenticated && <button type="button" onClick={onEnterDemoMode} className="mt-5 text-sm font-bold text-primary underline-offset-4 hover:underline">Vào thử Dashboard (Chế độ xem)</button>}
       </main>
 
-      {/* Footer Decors */}
-      <footer className="relative z-10 w-full py-6 text-center px-6">
-        <p className="font-body text-xs text-on-surface-variant/60 font-semibold">
-          © 2026 Aura of Intimacy. Bảo mật & Riêng tư tuyệt đối cho đôi lứa.
-        </p>
-      </footer>
+      {isRelationshipDateOpen && <div className="fixed inset-0 z-30 flex items-center justify-center bg-primary/25 p-5 backdrop-blur-sm"><section role="dialog" aria-modal="true" aria-labelledby="relationship-date-title" className="w-full max-w-md rounded-2xl border border-outline-variant/55 bg-white p-6 shadow-2xl"><div className="flex items-start justify-between gap-4"><div><h2 id="relationship-date-title" className="font-headline text-2xl font-bold text-primary">Ngày bắt đầu câu chuyện</h2><p className="mt-1 text-sm text-on-surface-variant">Hai bạn có thể bắt đầu từ hôm nay hoặc lưu lại ngày đã yêu từ trước.</p></div><button type="button" onClick={() => setIsRelationshipDateOpen(false)} className="text-outline hover:text-primary" aria-label="Đóng"><X className="h-5 w-5" /></button></div><div className="mt-5 space-y-3"><button type="button" onClick={() => setRelationshipDateMode('today')} className={`flex w-full items-center gap-3 rounded-xl border p-4 text-left text-sm font-bold ${relationshipDateMode === 'today' ? 'border-primary bg-primary-container text-on-primary-container' : 'border-outline-variant text-on-surface-variant'}`}><span className="flex h-5 w-5 items-center justify-center rounded-full border border-current">{relationshipDateMode === 'today' && <span className="h-2.5 w-2.5 rounded-full bg-current" />}</span>Từ hôm nay</button><button type="button" onClick={() => setRelationshipDateMode('custom')} className={`flex w-full items-center gap-3 rounded-xl border p-4 text-left text-sm font-bold ${relationshipDateMode === 'custom' ? 'border-primary bg-primary-container text-on-primary-container' : 'border-outline-variant text-on-surface-variant'}`}><span className="flex h-5 w-5 items-center justify-center rounded-full border border-current">{relationshipDateMode === 'custom' && <span className="h-2.5 w-2.5 rounded-full bg-current" />}</span>Chúng mình đã yêu từ trước</button>{relationshipDateMode === 'custom' && <div><FieldLabel>Ngày bắt đầu yêu</FieldLabel><input type="date" max={today} value={relationshipStartDate} onChange={(event) => setRelationshipStartDate(event.target.value)} className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/15" /></div>}</div><button disabled={isSubmitting} type="button" onClick={() => void handleAcceptInvitation()} className="mt-6 flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-primary px-5 py-3 text-sm font-bold text-on-primary disabled:opacity-65"><Heart className="h-4 w-4" />Xác nhận ghép đôi</button></section></div>}
     </div>
   );
 }

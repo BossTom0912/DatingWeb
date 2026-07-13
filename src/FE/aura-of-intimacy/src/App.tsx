@@ -159,6 +159,18 @@ const DEFAULT_FOODS: FoodOption[] = [
   { id: 'fd-8', name: 'Bánh Mì', color: '#FFDCBE' }
 ];
 
+const viteEnvironment = (import.meta as ImportMeta & { env?: { VITE_API_BASE_URL?: string } }).env;
+const API_BASE_URL = (viteEnvironment?.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
+
+interface ApiEnvelope<T> {
+  success: boolean;
+  data: T;
+}
+
+interface AuthenticatedUser {
+  userName: string;
+}
+
 export default function App() {
   // Auth and Session States
   const [currentUser, setCurrentUser] = useState<string | null>(() => {
@@ -167,6 +179,10 @@ export default function App() {
 
   const [isDemoMode, setIsDemoMode] = useState<boolean>(() => {
     return localStorage.getItem('aura_is_demo') === 'true';
+  });
+
+  const [hasEntered, setHasEntered] = useState<boolean>(() => {
+    return localStorage.getItem('aura_has_entered') === 'true';
   });
   
   // CORE STATES (Loaded persistently from localStorage if available)
@@ -238,6 +254,45 @@ export default function App() {
     { title: 'Bãi Biển', url: 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?q=80&w=600&auto=format&fit=cover' },
     { title: 'Ăn Tối Lãng Mạn', url: 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?q=80&w=600&auto=format&fit=cover' }
   ];
+
+  useEffect(() => {
+    const accessToken = localStorage.getItem('aura_access_token');
+    if (!accessToken) return;
+
+    let isCancelled = false;
+    const restoreSession = async () => {
+      try {
+        const response = await fetch(`${API_BASE_URL}/api/auth/me`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const payload = (await response.json().catch(() => null)) as ApiEnvelope<AuthenticatedUser> | null;
+        if (!response.ok || !payload?.success || !payload.data?.userName) {
+          throw new Error('Session is invalid.');
+        }
+        if (isCancelled) return;
+
+        setCurrentUser(payload.data.userName);
+        setIsDemoMode(false);
+        localStorage.setItem('aura_current_user', payload.data.userName);
+        localStorage.setItem('aura_is_demo', 'false');
+      } catch {
+        if (isCancelled) return;
+
+        localStorage.removeItem('aura_access_token');
+        localStorage.removeItem('aura_refresh_token');
+        localStorage.removeItem('aura_current_user');
+        localStorage.removeItem('aura_has_entered');
+        setCurrentUser(null);
+        setHasEntered(false);
+        setCouple(DEFAULT_COUPLE);
+      }
+    };
+
+    void restoreSession();
+    return () => {
+      isCancelled = true;
+    };
+  }, []);
 
   // PERSIST STATE SYNC EFFECTS
   useEffect(() => {
@@ -346,10 +401,12 @@ export default function App() {
   const handleLoginSuccess = (username: string, coupleData: Couple) => {
     setCurrentUser(username);
     setIsDemoMode(false);
+    setHasEntered(false);
     setCouple(coupleData);
 
     localStorage.setItem('aura_current_user', username);
     localStorage.setItem('aura_is_demo', 'false');
+    localStorage.setItem('aura_has_entered', 'false');
 
     const savedMemories = localStorage.getItem(`aura_memories_${username}`);
     setVisitedMemories(savedMemories ? JSON.parse(savedMemories) : DEFAULT_MEMORIES);
@@ -370,7 +427,9 @@ export default function App() {
   const handleEnterDemoMode = () => {
     setIsDemoMode(true);
     setCurrentUser(null);
+    setHasEntered(true);
     localStorage.setItem('aura_is_demo', 'true');
+    localStorage.setItem('aura_has_entered', 'true');
     localStorage.removeItem('aura_current_user');
 
     setCouple({
@@ -382,6 +441,7 @@ export default function App() {
   const handleLogout = () => {
     setCurrentUser(null);
     setIsDemoMode(false);
+    setHasEntered(false);
     setCouple(DEFAULT_COUPLE);
     setVisitedMemories(DEFAULT_MEMORIES);
     setSavingsGoal(DEFAULT_SAVINGS_GOAL);
@@ -390,7 +450,16 @@ export default function App() {
     setFoodOptions(DEFAULT_FOODS);
 
     localStorage.removeItem('aura_current_user');
+    localStorage.removeItem('aura_access_token');
+    localStorage.removeItem('aura_refresh_token');
+    localStorage.removeItem('aura_has_entered');
     localStorage.setItem('aura_is_demo', 'false');
+  };
+
+  const handleEnterApp = () => {
+    setActiveTab('dashboard');
+    setHasEntered(true);
+    localStorage.setItem('aura_has_entered', 'true');
   };
 
   // ROUTER FOR CENTRAL SCREEN
@@ -441,18 +510,18 @@ export default function App() {
     }
   };
 
-  // RENDER LANDING SPLASH IF UNCONNECTED
-  if (!couple.isConnected) {
+  // Keep authenticated users on the pairing screen until they explicitly enter the dashboard.
+  if (!hasEntered) {
     return (
       <LandingScreen 
         couple={couple}
         setCouple={setCouple}
-        daysTogether={daysTogether}
-        onEnterApp={() => {
-          setCouple({ ...couple, isConnected: true });
-        }}
+        currentUser={currentUser}
+        isAuthenticated={Boolean(currentUser && !isDemoMode && localStorage.getItem('aura_access_token'))}
+        onEnterApp={handleEnterApp}
         onLoginSuccess={handleLoginSuccess}
         onEnterDemoMode={handleEnterDemoMode}
+        onLogout={handleLogout}
       />
     );
   }
