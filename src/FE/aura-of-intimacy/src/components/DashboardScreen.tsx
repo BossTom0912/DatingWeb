@@ -7,6 +7,7 @@ import {
   Sparkles, 
   ArrowRight, 
   Camera, 
+  UserRound,
   Plus, 
   DollarSign, 
   TrendingUp,
@@ -40,6 +41,10 @@ export default function DashboardScreen({
   setActiveTab,
   onAddMemoryClick
 }: DashboardScreenProps) {
+  const soloSince = new Date(couple.soloSince ?? couple.startDate);
+  const soloSinceLabel = Number.isNaN(soloSince.getTime())
+    ? 'hôm nay'
+    : soloSince.toLocaleDateString('vi-VN');
   
   // Savings Deposit Modal State
   const [showSavingsModal, setShowSavingsModal] = useState(false);
@@ -74,6 +79,38 @@ export default function DashboardScreen({
     setDepositNote('');
     setShowSavingsModal(false);
   };
+
+  if (!couple.isConnected) {
+    return (
+      <div className="flex-grow">
+        <header className="flex justify-between items-center w-full py-6 mb-8 max-w-7xl mx-auto border-b border-outline-variant/10">
+          <div>
+            <h2 className="font-headline text-3xl font-bold text-primary">Xin chào, {couple.name1}</h2>
+            <p className="font-body text-sm text-on-surface-variant font-medium">Không gian này đang chờ một câu chuyện mới bắt đầu.</p>
+          </div>
+        </header>
+
+        <section className="max-w-5xl mx-auto">
+          <div className="relative overflow-hidden rounded-3xl border-[10px] border-white bg-gradient-to-br from-primary-container/65 via-surface-container-low to-secondary-container/50 px-6 py-16 text-center shadow-2xl md:px-12 md:py-24">
+            <div className="absolute -top-14 -left-10 h-40 w-40 rounded-full bg-white/45 blur-2xl" />
+            <div className="absolute -bottom-16 -right-10 h-48 w-48 rounded-full bg-primary/15 blur-2xl" />
+            <div className="relative mx-auto max-w-lg">
+              <div className="mx-auto mb-6 flex h-20 w-20 items-center justify-center rounded-full border-4 border-white bg-white/70 text-primary shadow-lg"><UserRound className="h-9 w-9" /></div>
+              <span className="font-body text-xs font-bold uppercase tracking-[0.2em] text-secondary">Góc riêng của bạn</span>
+              <h3 className="mt-3 font-headline text-4xl font-bold text-primary md:text-5xl">Bạn vẫn đang một mình</h3>
+              <p className="mx-auto mt-4 max-w-md font-body text-base leading-relaxed text-on-surface-variant">Từ ngày {soloSinceLabel}, Aura là nơi để bạn hoàn thiện bản thân trước khi cùng ai đó lưu giữ những điều đẹp đẽ.</p>
+              {!couple.profileCompleted && <button type="button" onClick={() => setActiveTab('profile')} className="mt-8 inline-flex items-center justify-center gap-2 rounded-full bg-primary px-6 py-3 font-body text-sm font-bold text-on-primary shadow-md transition hover:bg-primary/90">Hoàn thiện hồ sơ cá nhân <ArrowRight className="h-4 w-4" /></button>}
+            </div>
+          </div>
+        </section>
+
+        <section className="mx-auto mt-8 max-w-5xl rounded-3xl border border-primary-container/50 bg-white p-7 shadow-sm md:p-8">
+          <h4 className="font-headline text-xl font-bold text-tertiary">Khi nào bạn sẵn sàng</h4>
+          <p className="mt-2 font-body text-sm leading-relaxed text-on-surface-variant">Chỉnh sửa tên và ảnh đại diện để Aura phản ánh đúng bạn. Khi muốn kết nối, bạn có thể quay lại trang ghép đôi từ hồ sơ.</p>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="flex-grow">

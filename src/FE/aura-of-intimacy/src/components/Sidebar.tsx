@@ -18,6 +18,7 @@ interface SidebarProps {
   daysTogether: number;
   onAddMemoryClick: () => void;
   onDisconnect: () => void;
+  onProfileClick: () => void;
 }
 
 export default function Sidebar({ 
@@ -26,7 +27,8 @@ export default function Sidebar({
   couple, 
   daysTogether,
   onAddMemoryClick,
-  onDisconnect
+  onDisconnect,
+  onProfileClick
 }: SidebarProps) {
   
   const navItems = [
@@ -45,7 +47,7 @@ export default function Sidebar({
           <h1 className="font-headline text-2xl font-bold text-primary">Aura of Intimacy</h1>
         </div>
         <p className="font-body text-xs text-on-surface-variant/80 font-medium">
-          Hành trình {daysTogether} ngày yêu
+          {couple.isConnected ? `Hành trình ${daysTogether} ngày yêu` : 'Không gian riêng của bạn'}
         </p>
       </div>
 
@@ -84,7 +86,17 @@ export default function Sidebar({
           <span className="font-body text-sm">Add New Memory</span>
         </button>
 
-        {/* Back to landing screen button */}
+        {/* Personal profile button */}
+        <button
+          id="btn-sidebar-profile"
+          onClick={onProfileClick}
+          className="w-full bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-primary font-bold py-2.5 px-4 rounded-full border border-outline-variant/20 transition-all active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <Heart className="w-4 h-4" />
+          <span className="font-body text-xs">Chỉnh sửa hồ sơ cá nhân</span>
+        </button>
+
+        {/* Return to pairing screen button */}
         <button
           id="btn-sidebar-disconnect"
           onClick={onDisconnect}
@@ -94,26 +106,26 @@ export default function Sidebar({
           <span className="font-body text-xs">Quay lại Trang ghép</span>
         </button>
 
-        {/* Couple Profile Widget */}
+        {/* Profile Widget */}
         <div className="p-3 bg-surface-container rounded-2xl border border-outline-variant/20 flex items-center gap-3">
           <div className="relative flex shrink-0">
-            <img 
+            <img
               className="w-10 h-10 rounded-full object-cover border-2 border-white shadow-sm z-10" 
               src={couple.avatar1} 
               alt={couple.name1} 
             />
-            <img 
+            {couple.isConnected && <img
               className="w-10 h-10 rounded-full object-cover border-2 border-white shadow-sm -ml-4" 
               src={couple.avatar2} 
               alt={couple.name2} 
-            />
+            />}
           </div>
           <div className="overflow-hidden">
             <p className="text-sm font-bold text-on-surface truncate">
-              {couple.name1} & {couple.name2}
+              {couple.isConnected ? `${couple.name1} & ${couple.name2}` : couple.name1}
             </p>
             <p className="text-xs text-on-surface-variant/70 font-medium truncate">
-              Couple Profile
+              {couple.isConnected ? 'Couple Profile' : 'Hồ sơ cá nhân'}
             </p>
           </div>
         </div>

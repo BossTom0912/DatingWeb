@@ -53,6 +53,21 @@ interface CurrentCouple {
   }>;
 }
 
+interface CoupleDisconnectionRequest {
+  id: string;
+  requestedByUserId: string;
+  requestedByDisplayName: string;
+  requestReason: string;
+  respondedByUserId?: string | null;
+  partnerReason?: string | null;
+  adminReviewedByUserId?: string | null;
+  adminDecisionReason?: string | null;
+  status: string;
+  createdAt: string;
+  respondedAt?: string | null;
+  adminReviewedAt?: string | null;
+}
+
 interface Invitation {
   id: string;
   senderDisplayName?: string | null;
@@ -75,6 +90,18 @@ const viteEnvironment = (import.meta as ImportMeta & { env?: { VITE_API_BASE_URL
 const API_BASE_URL = (viteEnvironment?.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
 const AVATAR_ONE = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?q=80&w=200&auto=format&fit=cover';
 const AVATAR_TWO = 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?q=80&w=200&auto=format&fit=cover';
+const DISCONNECTION_REQUEST_STATUS = {
+  pendingPartnerApproval: 'PendingPartnerApproval',
+  partnerRejected: 'PartnerRejected',
+} as const;
+const DISCONNECTION_STATUS_LABELS: Record<string, string> = {
+  PendingPartnerApproval: 'Đang chờ người ấy phản hồi',
+  PartnerApproved: 'Đã đồng ý hủy ghép đôi',
+  PartnerRejected: 'Người ấy chưa đồng ý hủy ghép đôi',
+  PendingAdminReview: 'Đang chờ Admin xem xét',
+  AdminApproved: 'Admin đã xác nhận hủy ghép đôi',
+  AdminRejected: 'Admin chưa chấp thuận yêu cầu',
+};
 
 class ApiRequestError extends Error {
   constructor(
@@ -167,6 +194,11 @@ export default function LandingScreen({
   const [isRelationshipDateOpen, setIsRelationshipDateOpen] = useState(false);
   const [relationshipDateMode, setRelationshipDateMode] = useState<'today' | 'custom'>('today');
   const [relationshipStartDate, setRelationshipStartDate] = useState('');
+  const [authenticatedUserId, setAuthenticatedUserId] = useState<string | null>(null);
+  const [disconnectionRequest, setDisconnectionRequest] = useState<CoupleDisconnectionRequest | null>(null);
+  const [disconnectionReason, setDisconnectionReason] = useState('');
+  const [partnerResponseReason, setPartnerResponseReason] = useState('');
+  const [isDisconnectionSubmitting, setIsDisconnectionSubmitting] = useState(false);
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   const today = new Date().toISOString().slice(0, 10);
@@ -203,6 +235,7 @@ export default function LandingScreen({
     const profile = await requestApi<CurrentProfile>('/api/me', {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
+    setAuthenticatedUserId(profile.id);
     const baseCouple: Couple = {
       name1: profile.displayName,
       name2: '',
@@ -212,6 +245,7 @@ export default function LandingScreen({
       id1: profile.auraId,
       id2: '',
       isConnected: false,
+      soloSince: couple.soloSince ?? today,
     };
 
     try {
@@ -262,6 +296,30 @@ export default function LandingScreen({
     return () => window.clearInterval(pollId);
   }, [accessToken, couple.isConnected]);
 
+  useEffect(() => {
+    if (!accessToken || !couple.isConnected) {
+      setDisconnectionRequest(null);
+      return;
+    }
+
+    const loadDisconnectionRequest = async () => {
+      try {
+        const request = await requestApi<CoupleDisconnectionRequest>('/api/couples/current/disconnection-request', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        setDisconnectionRequest(request);
+      } catch (error) {
+        if (error instanceof ApiRequestError && error.status === 404) {
+          setDisconnectionRequest(null);
+        }
+      }
+    };
+
+    void loadDisconnectionRequest();
+    const pollId = window.setInterval(() => void loadDisconnectionRequest(), 15000);
+    return () => window.clearInterval(pollId);
+  }, [accessToken, couple.isConnected]);
+
   const selectMode = (mode: Exclude<AuthMode, 'verify'>) => {
     setAuthMode(mode);
     setNotice(null);
@@ -273,11 +331,19 @@ export default function LandingScreen({
     setAccessToken(tokens.accessToken);
   };
 
+  const handleLogoutClick = () => {
+    setAccessToken('');
+    setPartnerAuraId('');
+    setInvitations([]);
+    onLogout();
+  };
+
   const completeAuthentication = async (tokens: AuthTokenResponse) => {
     persistTokens(tokens);
     const profile = await requestApi<CurrentProfile>('/api/me', {
       headers: { Authorization: `Bearer ${tokens.accessToken}` },
     });
+    setAuthenticatedUserId(profile.id);
 
     const unpairedCouple: Couple = {
       name1: profile.displayName,
@@ -288,11 +354,79 @@ export default function LandingScreen({
       id1: profile.auraId,
       id2: '',
       isConnected: false,
+      soloSince: couple.soloSince ?? today,
     };
 
     onLoginSuccess(profile.userName, unpairedCouple);
     setNotice({ tone: 'success', text: 'Email đã được xác nhận. Hãy ghép Aura ID của hai bạn.' });
     setAuthMode('connect');
+  };
+
+  const handleCreateDisconnectionRequest = async () => {
+    if (!accessToken) return;
+
+    setIsDisconnectionSubmitting(true);
+    setNotice(null);
+    try {
+      const request = await requestApi<CoupleDisconnectionRequest>('/api/couples/current/disconnection-requests', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ reason: disconnectionReason }),
+      });
+      setDisconnectionRequest(request);
+      setDisconnectionReason('');
+      setNotice({ tone: 'success', text: 'Đã gửi yêu cầu hủy ghép đôi. Người ấy sẽ nhận được yêu cầu phản hồi.' });
+    } catch (error) {
+      setNotice({ tone: 'error', text: formatApiError(error, 'Chưa thể gửi yêu cầu hủy ghép đôi.') });
+    } finally {
+      setIsDisconnectionSubmitting(false);
+    }
+  };
+
+  const handleRespondToDisconnectionRequest = async (approve: boolean) => {
+    if (!accessToken || !disconnectionRequest) return;
+
+    setIsDisconnectionSubmitting(true);
+    setNotice(null);
+    try {
+      const request = await requestApi<CoupleDisconnectionRequest>(`/api/couples/current/disconnection-requests/${disconnectionRequest.id}/respond`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ approve, reason: partnerResponseReason }),
+      });
+      setDisconnectionRequest(request);
+      setPartnerResponseReason('');
+      if (approve) {
+        await refreshCoupleState();
+        setNotice({ tone: 'success', text: 'Hai bạn đã xác nhận hủy ghép đôi.' });
+        return;
+      }
+
+      setNotice({ tone: 'success', text: 'Bạn đã gửi phản hồi. Couple vẫn đang hoạt động.' });
+    } catch (error) {
+      setNotice({ tone: 'error', text: formatApiError(error, 'Chưa thể gửi phản hồi hủy ghép đôi.') });
+    } finally {
+      setIsDisconnectionSubmitting(false);
+    }
+  };
+
+  const handleEscalateDisconnectionRequest = async () => {
+    if (!accessToken || !disconnectionRequest) return;
+
+    setIsDisconnectionSubmitting(true);
+    setNotice(null);
+    try {
+      const request = await requestApi<CoupleDisconnectionRequest>(`/api/couples/current/disconnection-requests/${disconnectionRequest.id}/escalate`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      setDisconnectionRequest(request);
+      setNotice({ tone: 'success', text: 'Đã chuyển yêu cầu cùng hai lý do sang Admin xem xét.' });
+    } catch (error) {
+      setNotice({ tone: 'error', text: formatApiError(error, 'Chưa thể chuyển yêu cầu sang Admin.') });
+    } finally {
+      setIsDisconnectionSubmitting(false);
+    }
   };
 
   const handleRegister = async (event: FormEvent) => {
@@ -565,7 +699,7 @@ export default function LandingScreen({
                   <p className="mt-2 text-sm leading-relaxed text-on-surface-variant">Đăng nhập hoặc xác nhận email để nhận Aura ID riêng và gửi lời mời ghép đôi.</p>
                 </div>
                 <form onSubmit={handleSendInvitation} className="space-y-4">
-                  <div className="flex items-center justify-between gap-4 border-b border-outline-variant/25 pb-4"><div><p className="text-xs font-bold text-secondary">Aura ID của bạn</p><p className="mt-1 font-headline text-lg font-bold text-primary">{accessToken ? couple.id1 : 'Xác nhận email để nhận Aura ID'}</p></div><button type="button" onClick={() => void copyAuraId()} disabled={!accessToken} className="flex h-9 w-9 items-center justify-center rounded-full border border-outline-variant bg-white text-primary transition hover:bg-primary-container disabled:cursor-not-allowed disabled:text-outline" aria-label="Sao chép Aura ID"><Copy className="h-4 w-4" /></button></div>
+                  <div className="flex items-center justify-between gap-4 border-b border-outline-variant/25 pb-4"><div><p className="text-xs font-bold text-secondary">Aura ID của bạn</p><p className="mt-1 font-headline text-lg font-bold text-primary">Xác nhận email để nhận Aura ID</p></div><button type="button" onClick={() => void copyAuraId()} disabled className="flex h-9 w-9 items-center justify-center rounded-full border border-outline-variant bg-white text-primary transition hover:bg-primary-container disabled:cursor-not-allowed disabled:text-outline" aria-label="Sao chép Aura ID"><Copy className="h-4 w-4" /></button></div>
                   <div><FieldLabel>Nhập Aura ID của người ấy</FieldLabel><div className="flex flex-col gap-3 sm:flex-row"><div className="relative flex-1"><KeyRound className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" /><input value={partnerAuraId} onChange={(event) => setPartnerAuraId(event.target.value.toUpperCase())} placeholder="Ví dụ: AURA-8829" className="w-full rounded-full border border-outline-variant bg-white py-3 pl-10 pr-4 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15" /></div><button disabled={isSubmitting} type="submit" className="flex min-h-11 items-center justify-center gap-2 rounded-full bg-primary px-5 py-3 text-sm font-bold text-on-primary shadow-md transition hover:bg-primary/90 disabled:opacity-65"><Send className="h-4 w-4" />Gửi lời mời</button></div></div>
                 </form>
                 <NoticeMessage notice={notice} />
@@ -585,17 +719,50 @@ export default function LandingScreen({
                 </form>
                 <NoticeMessage notice={notice} />
                 <div className="border-t border-outline-variant/25 pt-4"><p className="mb-3 text-xs font-bold text-secondary">Lời mời ghép đôi đang chờ</p>{invitations.length === 0 ? <p className="text-sm text-on-surface-variant">Chưa có lời mời mới.</p> : <div className="space-y-3">{invitations.map((invitation) => <article key={invitation.id} className="rounded-xl border border-primary-container bg-white p-4"><p className="text-sm font-bold text-primary">{invitation.senderDisplayName ?? 'Một Aura đang chờ bạn'}</p><p className="mt-1 text-xs text-on-surface-variant">Muốn cùng bạn bắt đầu một không gian chung.</p><div className="mt-3 flex gap-2"><button type="button" disabled={isSubmitting} onClick={() => void handleInvitationAction(invitation, 'accept')} className="flex-1 rounded-full bg-primary px-3 py-2 text-xs font-bold text-on-primary disabled:opacity-65">Đồng ý</button><button type="button" disabled={isSubmitting} onClick={() => void handleInvitationAction(invitation, 'reject')} className="flex-1 rounded-full border border-outline-variant bg-white px-3 py-2 text-xs font-bold text-on-surface-variant disabled:opacity-65">Từ chối</button></div></article>)}</div>}</div>
-                <div className="grid gap-3 sm:grid-cols-2"><button type="button" onClick={onEnterApp} className="flex min-h-11 items-center justify-center rounded-full border border-primary bg-white px-5 py-3 text-sm font-bold text-primary transition hover:bg-primary-container">Tiến vào Dashboard (Chờ ghép đôi)</button><button type="button" onClick={onLogout} className="flex min-h-11 items-center justify-center gap-2 rounded-full border border-outline-variant bg-white px-5 py-3 text-sm font-bold text-on-surface-variant transition hover:text-primary"><LogOut className="h-4 w-4" />Đăng xuất tài khoản</button></div>
+                <div className="grid gap-3 sm:grid-cols-2"><button type="button" onClick={onEnterApp} className="flex min-h-11 items-center justify-center rounded-full border border-primary bg-white px-5 py-3 text-sm font-bold text-primary transition hover:bg-primary-container">Tiến vào Dashboard (Chờ ghép đôi)</button><button type="button" onClick={handleLogoutClick} className="flex min-h-11 items-center justify-center gap-2 rounded-full border border-outline-variant bg-white px-5 py-3 text-sm font-bold text-on-surface-variant transition hover:text-primary"><LogOut className="h-4 w-4" />Đăng xuất tài khoản</button></div>
               </div>
             )}
 
             {authMode === 'connect' && isAuthenticated && couple.isConnected && (
-              <div className="space-y-6 text-center">
+              <div className="space-y-6">
                 <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-primary-container text-primary"><Heart className="h-7 w-7 fill-primary/20" /></div>
-                <div><h2 className="font-headline text-2xl font-bold text-primary">Ghép đôi thành công</h2><p className="mt-2 text-sm leading-relaxed text-on-surface-variant">{couple.name1} và {couple.name2 || 'người ấy'} đã có không gian chung trong Aura.</p></div>
+                <div className="text-center"><h2 className="font-headline text-2xl font-bold text-primary">Không gian của hai bạn đang hoạt động</h2><p className="mt-2 text-sm leading-relaxed text-on-surface-variant">{couple.name1} và {couple.name2 || 'người ấy'} vẫn đang kết nối. Việc quay về trang này không tự hủy ghép đôi.</p></div>
                 <NoticeMessage notice={notice} />
                 <button type="button" onClick={onEnterApp} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-primary px-5 py-3 text-sm font-bold text-on-primary shadow-md transition hover:bg-primary/90"><Heart className="h-4 w-4" />Vào Dashboard của Chúng Mình</button>
-                <button type="button" onClick={onLogout} className="flex min-h-10 w-full items-center justify-center gap-2 text-sm font-bold text-on-surface-variant transition hover:text-primary"><LogOut className="h-4 w-4" />Đăng xuất tài khoản</button>
+                <section className="rounded-2xl border border-error/25 bg-error-container/20 p-4 text-left">
+                  <h3 className="font-headline text-lg font-bold text-primary">Hủy ghép đôi</h3>
+                  <p className="mt-1 text-xs leading-relaxed text-on-surface-variant">Yêu cầu chỉ có hiệu lực khi người ấy đồng ý. Cả hai bên đều cần nêu lý do.</p>
+                  {!disconnectionRequest && (
+                    <div className="mt-4 space-y-3">
+                      <label className="block text-xs font-bold text-secondary" htmlFor="disconnection-request-reason">Lý do yêu cầu</label>
+                      <textarea id="disconnection-request-reason" value={disconnectionReason} onChange={(event) => setDisconnectionReason(event.target.value)} rows={4} className="w-full rounded-xl border border-outline-variant bg-white px-3 py-2 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15" placeholder="Hãy nói rõ lý do để người ấy xem xét." />
+                      <button type="button" disabled={isDisconnectionSubmitting} onClick={() => void handleCreateDisconnectionRequest()} className="flex min-h-11 w-full items-center justify-center rounded-full border border-primary bg-white px-5 py-3 text-sm font-bold text-primary transition hover:bg-primary-container disabled:opacity-65">Gửi yêu cầu hủy ghép đôi</button>
+                    </div>
+                  )}
+                  {disconnectionRequest && (
+                    <div className="mt-4 space-y-3 rounded-xl border border-outline-variant/35 bg-white p-3">
+                      <p className="text-xs font-bold text-secondary">{DISCONNECTION_STATUS_LABELS[disconnectionRequest.status] ?? disconnectionRequest.status}</p>
+                      <p className="text-sm text-on-surface"><strong>{disconnectionRequest.requestedByDisplayName}</strong>: {disconnectionRequest.requestReason}</p>
+                      {authenticatedUserId === disconnectionRequest.requestedByUserId && <p className="text-xs text-on-surface-variant">Đã gửi yêu cầu. Bạn sẽ nhận được phản hồi từ người ấy tại đây.</p>}
+                      {authenticatedUserId === disconnectionRequest.requestedByUserId && (disconnectionRequest.status === DISCONNECTION_REQUEST_STATUS.partnerRejected || disconnectionRequest.status === DISCONNECTION_REQUEST_STATUS.pendingPartnerApproval) && (
+                        <button type="button" disabled={isDisconnectionSubmitting} onClick={() => void handleEscalateDisconnectionRequest()} className="min-h-11 w-full rounded-full border border-primary bg-white px-4 py-2 text-sm font-bold text-primary disabled:opacity-65">Gửi Admin xem xét nếu quá hạn phản hồi</button>
+                      )}
+                      {authenticatedUserId !== disconnectionRequest.requestedByUserId && disconnectionRequest.status === DISCONNECTION_REQUEST_STATUS.pendingPartnerApproval && (
+                        <div className="space-y-3">
+                          <label className="block text-xs font-bold text-secondary" htmlFor="disconnection-response-reason">Lý do phản hồi</label>
+                          <textarea id="disconnection-response-reason" value={partnerResponseReason} onChange={(event) => setPartnerResponseReason(event.target.value)} rows={3} className="w-full rounded-xl border border-outline-variant bg-white px-3 py-2 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15" placeholder="Hãy nêu lý do đồng ý hoặc không đồng ý." />
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            <button type="button" disabled={isDisconnectionSubmitting} onClick={() => void handleRespondToDisconnectionRequest(true)} className="min-h-11 rounded-full bg-primary px-4 py-2 text-sm font-bold text-on-primary disabled:opacity-65">Đồng ý hủy ghép đôi</button>
+                            <button type="button" disabled={isDisconnectionSubmitting} onClick={() => void handleRespondToDisconnectionRequest(false)} className="min-h-11 rounded-full border border-outline-variant bg-white px-4 py-2 text-sm font-bold text-on-surface-variant disabled:opacity-65">Không đồng ý</button>
+                          </div>
+                        </div>
+                      )}
+                      {disconnectionRequest.partnerReason && <p className="text-sm text-on-surface-variant">Phản hồi: {disconnectionRequest.partnerReason}</p>}
+                      {disconnectionRequest.adminDecisionReason && <p className="text-sm text-on-surface-variant">Quyết định của Admin: {disconnectionRequest.adminDecisionReason}</p>}
+                    </div>
+                  )}
+                </section>
+                <button type="button" onClick={handleLogoutClick} className="flex min-h-10 w-full items-center justify-center gap-2 text-sm font-bold text-on-surface-variant transition hover:text-primary"><LogOut className="h-4 w-4" />Đăng xuất tài khoản</button>
               </div>
             )}
             </div>

@@ -22,4 +22,16 @@ public sealed class Couple : AuditableEntity
             IsDeleted = false
         };
     }
+
+    public void Disconnect(DateTime disconnectedAt)
+    {
+        if (Status != CoupleStatus.Active)
+        {
+            throw new InvalidOperationException("Only an active couple can be disconnected.");
+        }
+
+        Status = CoupleStatus.Disconnected;
+        DisconnectedAt = disconnectedAt;
+        UpdatedAt = disconnectedAt;
+    }
 }

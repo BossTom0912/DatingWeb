@@ -21,6 +21,7 @@ public sealed class DatingWebDbContext : DbContext
     public DbSet<PendingRegistration> PendingRegistrations => Set<PendingRegistration>();
     public DbSet<Couple> Couples => Set<Couple>();
     public DbSet<CoupleMember> CoupleMembers => Set<CoupleMember>();
+    public DbSet<CoupleDisconnectionRequest> CoupleDisconnectionRequests => Set<CoupleDisconnectionRequest>();
     public DbSet<CoupleInvitation> CoupleInvitations => Set<CoupleInvitation>();
     public DbSet<CoupleSetting> CoupleSettings => Set<CoupleSetting>();
     public DbSet<MilestoneTemplate> MilestoneTemplates => Set<MilestoneTemplate>();

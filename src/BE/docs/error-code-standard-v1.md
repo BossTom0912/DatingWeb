@@ -160,6 +160,13 @@ Preferred rule:
 | `COUPLE_NOT_ACTIVE` | 409 | Couple is not active. |
 | `COUPLE_DISCONNECTED_READONLY` | 409 | Cannot write to disconnected couple data. |
 | `COUPLE_MEMBER_NOT_FOUND` | 404 | Current user is not a member. |
+| `COUPLE_DISCONNECTION_REQUEST_NOT_FOUND` | 404 | No visible current couple cancellation request exists. |
+| `COUPLE_DISCONNECTION_REQUEST_ALREADY_PENDING` | 409 | An open cancellation request already exists for this couple. |
+| `COUPLE_DISCONNECTION_REQUEST_RESPONDER_ONLY` | 403 | Only the other active member can respond to this request. |
+| `COUPLE_DISCONNECTION_REQUEST_REQUESTER_ONLY` | 403 | Only the request creator can escalate it to Admin review. |
+| `COUPLE_DISCONNECTION_REQUEST_NOT_PENDING` | 409 | This cancellation request can no longer be responded to. |
+| `COUPLE_DISCONNECTION_REQUEST_NOT_ESCALATABLE` | 409 | Only a partner-rejected or overdue pending request can be escalated. |
+| `COUPLE_DISCONNECTION_REQUEST_NOT_UNDER_ADMIN_REVIEW` | 409 | The request is not awaiting an Admin decision. |
 | `COUPLE_CANNOT_INVITE_SELF` | 422 | User cannot invite their own Aura ID. |
 | `INVITATION_NOT_FOUND` | 404 | Invitation not found or not visible. |
 | `INVITATION_ALREADY_PENDING` | 409 | Pending invitation already exists. |

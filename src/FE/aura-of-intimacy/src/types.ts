@@ -7,6 +7,10 @@ export interface Couple {
   id1: string;
   id2: string;
   isConnected: boolean;
+  /** The first day this user entered Aura before pairing with someone. */
+  soloSince?: string;
+  /** Set after the user saves their personal profile at least once. */
+  profileCompleted?: boolean;
 }
 
 export interface MemoryLocation {

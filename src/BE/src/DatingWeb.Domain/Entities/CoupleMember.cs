@@ -29,4 +29,15 @@ public sealed class CoupleMember : Entity
             JoinedAt = joinedAt
         };
     }
+
+    public void Leave(DateTime leftAt)
+    {
+        if (Status != CoupleMemberStatus.Active)
+        {
+            return;
+        }
+
+        Status = CoupleMemberStatus.Left;
+        LeftAt = leftAt;
+    }
 }

@@ -39,8 +39,8 @@ Use it to answer:
 | REQ-INV-02 | Receiver can accept invitation. | UC-08 | Couple Invitation | CoupleInvitations, Couples, CoupleMembers, CoupleSettings | AC-INV-05, AC-INV-06, AC-INV-07, AC-INV-08 | Draft |
 | REQ-INV-03 | Receiver can reject invitation. | UC-08 | Couple Invitation | CoupleInvitations | AC-INV-09 | Draft |
 | REQ-INV-04 | Sender can cancel invitation. | UC-08 | Couple Invitation | CoupleInvitations | AC-INV-10 | Draft |
-| REQ-COUPLE-01 | User can disconnect active couple. | UC-09 | Couple | Couples, CoupleMembers, AuditLogs, Notifications | AC-COUPLE-01, AC-COUPLE-02 | Draft |
-| REQ-COUPLE-02 | User can create new couple after disconnect. | UC-09 | Couple Invitation | Couples, CoupleMembers | AC-COUPLE-03, AC-COUPLE-04 | Draft |
+| REQ-COUPLE-01 | User can request cancellation of an active couple; partner consent is required to disconnect, with Admin review after rejection. | UC-09 | Couple | Couples, CoupleMembers, CoupleDisconnectionRequests, AuditLogs, Notifications | AC-COUPLE-01, AC-COUPLE-02, AC-COUPLE-03, AC-COUPLE-04, AC-COUPLE-05, AC-COUPLE-06 | Draft |
+| REQ-COUPLE-02 | User can create new couple after disconnect. | UC-09 | Couple Invitation | Couples, CoupleMembers | AC-COUPLE-07, AC-COUPLE-08 | Draft |
 | REQ-DASH-01 | User can view couple dashboard. | UC-10 | Dashboard | Couples, CoupleMembers, Memories, DatePlans, FoodItems, PiggyBankGoals | AC-DASH-01, AC-DASH-02 | Draft |
 | REQ-MEM-01 | User can create/update/delete/list memories. | UC-11 | Memory | Memories, MemoryFiles, Files | AC-MEM-01, AC-MEM-02, AC-MEM-03, AC-MEM-05 | Draft |
 | REQ-MEM-02 | Memory can use images within limit. | UC-11 | Memory/File | Files, MemoryFiles, AppSettings | AC-MEM-04, AC-FILE-01, AC-FILE-02, AC-FILE-03 | Draft |
@@ -64,9 +64,9 @@ Use it to answer:
 | BR-INV-01 | No duplicate pending invitation from same sender to same Aura ID. | backend-business-rules-v1.md | REQ-INV-01 | AC-INV-03 |
 | BR-INV-02 | Reverse pending invitation must not create duplicate connection flow. | backend-business-rules-v1.md | REQ-INV-01 | AC-INV-04 |
 | BR-INV-03 | Invitation acceptance must be transactional and race-safe. | backend-business-rules-v1.md | REQ-INV-02 | AC-INV-05, AC-INV-08 |
-| BR-COUPLE-01 | One user can have only one active couple. | backend-business-rules-v1.md | REQ-INV-02, REQ-COUPLE-02 | AC-INV-07, AC-COUPLE-03 |
-| BR-COUPLE-02 | Disconnected couple data becomes read-only. | backend-business-rules-v1.md | REQ-COUPLE-01, REQ-MEM-01, REQ-DATE-01, REQ-PIGGY-01 | AC-COUPLE-02 |
-| BR-COUPLE-03 | Reconnecting same two users creates new couple row. | backend-business-rules-v1.md | REQ-COUPLE-02 | AC-COUPLE-04 |
+| BR-COUPLE-01 | One user can have only one active couple. | backend-business-rules-v1.md | REQ-INV-02, REQ-COUPLE-02 | AC-INV-07, AC-COUPLE-07 |
+| BR-COUPLE-02 | Disconnected couple data becomes read-only. | backend-business-rules-v1.md | REQ-COUPLE-01, REQ-MEM-01, REQ-DATE-01, REQ-PIGGY-01 | AC-COUPLE-06 |
+| BR-COUPLE-03 | Reconnecting same two users creates new couple row. | backend-business-rules-v1.md | REQ-COUPLE-02 | AC-COUPLE-08 |
 | BR-FILE-01 | Upload validates extension, MIME, and size. | backend-business-rules-v1.md | REQ-MEM-02 | AC-FILE-01, AC-FILE-02, AC-FILE-03 |
 | BR-LIST-01 | List APIs use pagination, sorting whitelist, filters. | backend-business-rules-v1.md | REQ-MEM-01, REQ-DATE-01, REQ-PIGGY-01, REQ-NOTI-01 | AC-MEM-02 |
 | BR-NOTI-01 | V1 notification delivery is database-only. | backend-business-rules-v1.md | REQ-NOTI-01 | AC-NOTI-01, AC-NOTI-02 |
@@ -94,7 +94,12 @@ Use it to answer:
 | `POST /api/couple-invitations/{id}/reject` | REQ-INV-03 | UC-08 | Yes |
 | `POST /api/couple-invitations/{id}/cancel` | REQ-INV-04 | UC-08 | Yes |
 | `GET /api/couples/current` | REQ-COUPLE-01 | UC-09, UC-10 | Yes |
-| `POST /api/couples/current/disconnect` | REQ-COUPLE-01 | UC-09 | Yes |
+| `GET /api/couples/current/disconnection-request` | REQ-COUPLE-01 | UC-09 | Yes |
+| `POST /api/couples/current/disconnection-requests` | REQ-COUPLE-01 | UC-09 | Yes |
+| `POST /api/couples/current/disconnection-requests/{requestId}/respond` | REQ-COUPLE-01 | UC-09 | Yes |
+| `POST /api/couples/current/disconnection-requests/{requestId}/escalate` | REQ-COUPLE-01 | UC-09 | Yes |
+| `GET /api/admin/couple-disconnection-requests/pending` | REQ-COUPLE-01 | UC-09 | Yes |
+| `POST /api/admin/couple-disconnection-requests/{requestId}/decision` | REQ-COUPLE-01 | UC-09 | Yes |
 | `GET /api/couples/history` | REQ-COUPLE-02 | UC-09 | Yes |
 | `GET /api/dashboard` | REQ-DASH-01 | UC-10 | Yes |
 | `GET /api/memories` | REQ-MEM-01 | UC-11 | Yes |
@@ -126,7 +131,7 @@ Use it to answer:
 | REQ-PROFILE-02 | UserProfiles, CoupleInvitations |
 | REQ-INV-01 | CoupleInvitations, UserProfiles, CoupleMembers, Notifications |
 | REQ-INV-02 | CoupleInvitations, Couples, CoupleMembers, CoupleSettings, Notifications |
-| REQ-COUPLE-01 | Couples, CoupleMembers, Notifications, AuditLogs |
+| REQ-COUPLE-01 | Couples, CoupleMembers, CoupleDisconnectionRequests, Notifications, AuditLogs |
 | REQ-DASH-01 | Couples, CoupleMembers, Memories, DatePlans, FoodItems, PiggyBankGoals |
 | REQ-MEM-01 | Memories, MemoryFiles, Files |
 | REQ-FOOD-01 | FoodItems |

@@ -478,25 +478,40 @@ Response:
 
 The endpoint is the source of truth after login, refresh, or pairing. A client with no active couple receives `404 COUPLE_NOT_FOUND` and should continue to show the Aura pairing flow.
 
-### POST /api/couples/current/disconnect
+### GET /api/couples/current/disconnection-request
 
-Role: USER
+Role: USER, active couple member
+
+Returns the active cancellation request visible to the current couple. If no pending or partner-rejected request exists, returns `404 COUPLE_DISCONNECTION_REQUEST_NOT_FOUND`.
+
+### POST /api/couples/current/disconnection-requests
+
+Role: USER, active couple member
+
+Creates a cancellation request; it does not disconnect the couple immediately.
 
 Request:
 
 ```json
 {
-  "reason": "optional note"
+  "reason": "Lý do xin hủy ghép đôi của người gửi"
 }
 ```
 
-Response:
+Response: `201 Created` with the request below.
 
 ```json
 {
+  "id": "guid",
   "coupleId": "guid",
-  "status": "Disconnected",
-  "disconnectedAt": "2026-07-12T00:00:00Z"
+  "requestedByUserId": "guid",
+  "requestedByDisplayName": "Tom",
+  "requestReason": "Lý do xin hủy ghép đôi của người gửi",
+  "respondedByUserId": null,
+  "partnerReason": null,
+  "status": "PendingPartnerApproval",
+  "createdAt": "2026-07-15T00:00:00Z",
+  "respondedAt": null
 }
 ```
 
@@ -505,6 +520,62 @@ Errors:
 - `COUPLE_NOT_FOUND`
 - `COUPLE_NOT_ACTIVE`
 - `COUPLE_MEMBER_NOT_FOUND`
+- `COUPLE_DISCONNECTION_REQUEST_ALREADY_PENDING`
+
+### POST /api/couples/current/disconnection-requests/{requestId}/respond
+
+Role: USER, the other active member of the request's couple
+
+The partner must provide a reason for either decision. `approve: true` disconnects the couple atomically; `approve: false` keeps it active and records the partner's reason for later admin review.
+
+Request:
+
+```json
+{
+  "approve": true,
+  "reason": "Tôi đồng ý hủy ghép đôi."
+}
+```
+
+Response: `200 OK` with the cancellation-request response; status is `PartnerApproved` or `PartnerRejected`.
+
+Errors:
+
+- `COUPLE_DISCONNECTION_REQUEST_NOT_FOUND`
+- `COUPLE_DISCONNECTION_REQUEST_RESPONDER_ONLY`
+- `COUPLE_DISCONNECTION_REQUEST_NOT_PENDING`
+
+### POST /api/couples/current/disconnection-requests/{requestId}/escalate
+
+Role: USER, the active member who created a `PartnerRejected` request, or an overdue `PendingPartnerApproval` request
+
+Moves the request, its original reason, and the partner's response into `PendingAdminReview`. The endpoint accepts no replacement reason, preserving the recorded statements for review.
+
+Errors:
+
+- `COUPLE_DISCONNECTION_REQUEST_REQUESTER_ONLY`
+- `COUPLE_DISCONNECTION_REQUEST_NOT_ESCALATABLE`
+
+### GET /api/admin/couple-disconnection-requests/pending
+
+Role: ADMIN (`CanManageUsers` permission)
+
+Lists requests awaiting Admin review, including the requester reason and partner reason.
+
+### POST /api/admin/couple-disconnection-requests/{requestId}/decision
+
+Role: ADMIN (`CanManageUsers` permission)
+
+Request:
+
+```json
+{
+  "approve": true,
+  "reason": "The submitted reasons meet the review policy."
+}
+```
+
+An approved decision disconnects the couple atomically; a rejected decision retains the active couple and records the Admin decision reason.
 
 ### GET /api/couples/history
 

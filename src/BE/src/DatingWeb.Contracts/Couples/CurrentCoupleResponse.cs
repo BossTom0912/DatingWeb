@@ -13,3 +13,8 @@ public sealed record CurrentCoupleMemberResponse(
     string DisplayName,
     string? AvatarUrl,
     string MemberRole);
+
+public sealed record DisconnectCoupleResponse(
+    Guid CoupleId,
+    string Status,
+    DateTime DisconnectedAt);
