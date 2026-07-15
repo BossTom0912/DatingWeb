@@ -27,6 +27,7 @@ import DashboardScreen from './components/DashboardScreen';
 import MemoryMapScreen from './components/MemoryMapScreen';
 import FoodRouletteScreen from './components/FoodRouletteScreen';
 import DatePlannerScreen from './components/DatePlannerScreen';
+import PersonalProfileScreen from './components/PersonalProfileScreen';
 
 // PRESET MOCK DATA
 const DEFAULT_COUPLE: Couple = {
@@ -462,6 +463,12 @@ export default function App() {
     localStorage.setItem('aura_has_entered', 'true');
   };
 
+  const handleReturnToPairing = () => {
+    setActiveTab('dashboard');
+    setHasEntered(false);
+    localStorage.setItem('aura_has_entered', 'false');
+  };
+
   // ROUTER FOR CENTRAL SCREEN
   const renderTabContent = () => {
     switch (activeTab) {
@@ -505,6 +512,8 @@ export default function App() {
             setPlannerData={setPlannerData}
           />
         );
+      case 'profile':
+        return <PersonalProfileScreen couple={couple} setCouple={setCouple} setActiveTab={setActiveTab} />;
       default:
         return null;
     }
@@ -539,9 +548,8 @@ export default function App() {
         couple={couple}
         daysTogether={daysTogether}
         onAddMemoryClick={() => setShowAddMemoryModal(true)}
-        onDisconnect={() => {
-          setCouple({ ...couple, isConnected: false });
-        }}
+        onDisconnect={handleReturnToPairing}
+        onProfileClick={() => setActiveTab('profile')}
       />
 
       {/* 2. MAIN HUB CANVAS CONTENT AREA */}
@@ -646,7 +654,17 @@ export default function App() {
                 <button
                   onClick={() => {
                     setIsMobileMenuOpen(false);
-                    setCouple({ ...couple, isConnected: false });
+                    setActiveTab('profile');
+                  }}
+                  className="w-full bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-primary font-bold py-2.5 px-4 rounded-full border border-outline-variant/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Heart className="w-4 h-4" />
+                  <span>Chỉnh sửa hồ sơ cá nhân</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    handleReturnToPairing();
                   }}
                   className="w-full bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-primary font-bold py-2.5 px-4 rounded-full border border-outline-variant/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
                 >
@@ -654,7 +672,7 @@ export default function App() {
                   <span>Quay lại Trang ghép</span>
                 </button>
                 <div className="text-center font-body text-xs text-on-surface-variant font-semibold">
-                  Hành trình {daysTogether} ngày yêu 💖
+                  {couple.isConnected ? `Hành trình ${daysTogether} ngày yêu 💖` : 'Không gian riêng của bạn'}
                 </div>
               </div>
             </div>

@@ -33,6 +33,19 @@ Role baseline must exist from the beginning. Full Manager/Admin workflows can be
 - `Expired = 4`: invitation passed configured expiry time.
 - `Cancelled = 5`: sender cancelled before receiver accepted.
 
+### CoupleDisconnectionRequest
+
+This is a separate workflow record. It does not change `Couples.Status` until a final approval is recorded.
+
+- `PendingPartnerApproval = 1`: one member requested cancellation and the other member has not responded.
+- `PartnerApproved = 2`: the other member agreed; the couple is ready to be disconnected.
+- `PartnerRejected = 3`: the other member declined; the requester may escalate only through the admin-review path.
+- `PendingAdminReview = 4`: the request was escalated after rejection or after the configured partner-response deadline passed.
+- `AdminApproved = 5`: ADMIN approved the justified request; the couple is ready to be disconnected.
+- `AdminRejected = 6`: ADMIN rejected the request; the couple remains active.
+- `Withdrawn = 7`: the requester withdrew an unresolved request.
+- `Expired = 8`: the request passed its configured validity period without escalation.
+
 ### DatePlan
 
 - `Draft = 1`: plan is being prepared and may not have a planned date.
@@ -61,11 +74,44 @@ Role baseline must exist from the beginning. Full Manager/Admin workflows can be
 - `Resolved = 3`: answer or fix was provided.
 - `Closed = 4`: ticket is finished and locked from normal replies.
 
-## 3. Couple Disconnect And Reconnect
+## 3. Couple Disconnection, Consent, And Reconnect
 
 A user can have only one active couple at a time.
 
-When a couple is disconnected:
+### 3.1 Navigation To Pairing Is Not A Disconnection
+
+- Returning from the dashboard to the pairing screen is only navigation. It must not change `Couples.Status`, `CoupleMembers.Status`, relationship history, or shared-data permissions.
+- A member of an active couple may view the pairing screen, but cannot send or accept a new invitation while the active couple remains in place.
+- The pairing screen must show the active-couple state and expose a distinct **Request couple cancellation** action. It must not label this action as an immediate disconnect.
+
+### 3.2 Partner-Consent Cancellation Flow
+
+- Either active member may submit one open `CoupleDisconnectionRequest` for the active couple. The request must include a reason.
+- The system creates the request as `PendingPartnerApproval`, records the requester, reason, UTC timestamps, and sends a private notification to the other member.
+- The other member may approve or reject the request. Only the other active member can take this decision.
+- If the other member approves, the system changes the request to `PartnerApproved` and performs the final disconnect in the same transaction.
+- If the other member rejects, the system changes the request to `PartnerRejected`; the couple stays `Active` and all existing shared-data access stays unchanged.
+- Only one request in `PendingPartnerApproval`, `PartnerRejected`, or `PendingAdminReview` may exist for one active couple. A new request must be rejected until the existing request reaches a terminal outcome, is withdrawn, or expires.
+- The requester may withdraw a request while it is unresolved. A withdrawn or expired request never disconnects the couple.
+
+### 3.3 Admin Review When Consent Is Not Obtained
+
+- A requester may escalate a `PartnerRejected` request, or a `PendingPartnerApproval` request after the configured response deadline, to `PendingAdminReview`.
+- Escalation must retain the original reason and may include additional evidence or explanation. It must not automatically disconnect the couple merely because the partner did not respond.
+- Only `ADMIN` may approve or reject an escalated request. `MANAGER` may not confirm a couple cancellation unless a later rule explicitly delegates that authority.
+- ADMIN must record a decision note and an audit event. The decision must be visible to both members, while any private evidence is visible only to authorized reviewers.
+- ADMIN approval changes the request to `AdminApproved` and performs the final disconnect in the same transaction. ADMIN rejection changes the request to `AdminRejected`; the couple remains `Active`.
+- A configurable cooldown applies after an admin rejection to prevent repeated or abusive requests. Safety, abuse, fraud, or prolonged non-response are examples of reasons that warrant review; ADMIN remains responsible for the final decision.
+
+Suggested configuration keys:
+
+- `CoupleDisconnection.MinReasonLength`
+- `CoupleDisconnection.MaxReasonLength`
+- `CoupleDisconnection.PartnerResponseHours`
+
+### 3.4 Final Disconnect Effects
+
+The following effects occur only after partner approval or ADMIN approval:
 
 - Set `Couples.Status = Disconnected`.
 - Set active `CoupleMembers.Status = Left` and `LeftAt = current UTC time`.
@@ -76,7 +122,11 @@ When a couple is disconnected:
 - Reconnecting the same two users must create a new `Couples` row, not reactivate the old one.
 - The old couple remains available only through history/export/admin views.
 
-Reason: a new relationship period needs a clean timeline, clean permissions, and clean audit history. Reusing the old couple would make date counters, piggy bank totals, and permissions ambiguous.
+Reason: ending a shared relationship can materially affect both users' shared data and history. Mutual consent is the normal path; the ADMIN review path provides a controlled, auditable exception when consent cannot be obtained. A new relationship period still needs a clean timeline, clean permissions, and clean audit history, so reconnecting must create a new row rather than reactivate the old couple.
+
+### 3.5 Implementation Boundary
+
+The former direct `POST /api/couples/current/disconnect` behavior does not conform to this rule and is replaced by the request, partner-response, escalation, and Admin-decision endpoints. Returning to the pairing screen is navigation only and must never initiate a disconnect.
 
 ## 4. Aura ID Rules
 

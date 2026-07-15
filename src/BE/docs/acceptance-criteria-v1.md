@@ -199,25 +199,49 @@ Then invitation status becomes Cancelled.
 
 ## 6. Couple Disconnect Acceptance Criteria
 
-### AC-COUPLE-01 Disconnect success
+### AC-COUPLE-01 Submit cancellation request
 
-Given USER is active member of active couple  
-When USER disconnects couple  
-Then couple status becomes Disconnected and active members become Left.
+Given USER is an active member of an active couple
+When USER submits a cancellation reason
+Then the system creates one `PendingPartnerApproval` request and keeps the couple active.
 
-### AC-COUPLE-02 Data becomes read-only
+### AC-COUPLE-02 Partner approves cancellation
+
+Given the other active member has a `PendingPartnerApproval` request
+When that member submits a reason and approves it
+Then the system disconnects the couple and changes both active memberships to Left atomically.
+
+### AC-COUPLE-03 Partner rejects cancellation
+
+Given the other active member has a `PendingPartnerApproval` request
+When that member submits a reason and rejects it
+Then the couple stays active and the request status becomes `PartnerRejected`.
+
+### AC-COUPLE-04 Escalate a rejected request to Admin
+
+Given USER created a request that the partner rejected
+When USER escalates that request
+Then the request status becomes `PendingAdminReview` without changing either submitted reason.
+
+### AC-COUPLE-05 Admin approves a justified request
+
+Given ADMIN has a `PendingAdminReview` request
+When ADMIN records a decision reason and approves it
+Then the couple is disconnected and both active memberships become Left atomically.
+
+### AC-COUPLE-06 Data becomes read-only
 
 Given couple is Disconnected  
 When former member tries to create/update shared memory/date/food/piggy data  
 Then the system returns corresponding read-only error code.
 
-### AC-COUPLE-03 Create new couple after disconnect
+### AC-COUPLE-07 Create new couple after disconnect
 
 Given USER has only disconnected couple history  
 When USER sends or accepts a new valid invitation  
 Then USER can create a new active couple.
 
-### AC-COUPLE-04 Reconnect same two users creates new row
+### AC-COUPLE-08 Reconnect same two users creates new row
 
 Given A and B disconnected an old couple  
 When A and B connect again  

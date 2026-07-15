@@ -52,6 +52,13 @@ public static class ErrorCodes
     public const string CoupleDisconnectedReadonly = "COUPLE_DISCONNECTED_READONLY";
     public const string CoupleMemberNotFound = "COUPLE_MEMBER_NOT_FOUND";
     public const string CoupleCannotInviteSelf = "COUPLE_CANNOT_INVITE_SELF";
+    public const string CoupleDisconnectionRequestNotFound = "COUPLE_DISCONNECTION_REQUEST_NOT_FOUND";
+    public const string CoupleDisconnectionRequestAlreadyPending = "COUPLE_DISCONNECTION_REQUEST_ALREADY_PENDING";
+    public const string CoupleDisconnectionRequestResponderOnly = "COUPLE_DISCONNECTION_REQUEST_RESPONDER_ONLY";
+    public const string CoupleDisconnectionRequestRequesterOnly = "COUPLE_DISCONNECTION_REQUEST_REQUESTER_ONLY";
+    public const string CoupleDisconnectionRequestNotPending = "COUPLE_DISCONNECTION_REQUEST_NOT_PENDING";
+    public const string CoupleDisconnectionRequestNotEscalatable = "COUPLE_DISCONNECTION_REQUEST_NOT_ESCALATABLE";
+    public const string CoupleDisconnectionRequestNotUnderAdminReview = "COUPLE_DISCONNECTION_REQUEST_NOT_UNDER_ADMIN_REVIEW";
 
     public const string InvitationNotFound = "INVITATION_NOT_FOUND";
     public const string InvitationAlreadyPending = "INVITATION_ALREADY_PENDING";

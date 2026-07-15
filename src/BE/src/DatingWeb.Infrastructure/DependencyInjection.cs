@@ -24,6 +24,12 @@ public static class DependencyInjection
         services.Configure<JwtOptions>(configuration.GetSection(JwtOptions.SectionName));
         services.Configure<AuthOptions>(configuration.GetSection(AuthOptions.SectionName));
         services.Configure<EmailVerificationOptions>(configuration.GetSection(EmailVerificationOptions.SectionName));
+        services.AddOptions<CoupleDisconnectionOptions>()
+            .Bind(configuration.GetSection(CoupleDisconnectionOptions.SectionName))
+            .Validate(options => options.MinReasonLength > 0, "CoupleDisconnection:MinReasonLength must be positive.")
+            .Validate(options => options.MaxReasonLength >= options.MinReasonLength, "CoupleDisconnection:MaxReasonLength must not be smaller than MinReasonLength.")
+            .Validate(options => options.PartnerResponseHours > 0, "CoupleDisconnection:PartnerResponseHours must be positive.")
+            .ValidateOnStart();
 
         var connectionString = configuration.GetConnectionString("DefaultConnection");
 

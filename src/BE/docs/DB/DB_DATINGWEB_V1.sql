@@ -207,6 +207,31 @@ CREATE UNIQUE INDEX UX_CoupleMembers_User_Active ON app.CoupleMembers(UserId) WH
 CREATE INDEX IX_CoupleMembers_User_Status ON app.CoupleMembers(UserId, Status);
 GO
 
+CREATE TABLE app.CoupleDisconnectionRequests (
+    Id UNIQUEIDENTIFIER NOT NULL CONSTRAINT PK_CoupleDisconnectionRequests PRIMARY KEY DEFAULT NEWSEQUENTIALID(),
+    CoupleId UNIQUEIDENTIFIER NOT NULL,
+    RequestedByUserId UNIQUEIDENTIFIER NOT NULL,
+    RequestReason NVARCHAR(1000) NOT NULL,
+    RespondedByUserId UNIQUEIDENTIFIER NULL,
+    PartnerReason NVARCHAR(1000) NULL,
+    AdminReviewedByUserId UNIQUEIDENTIFIER NULL,
+    AdminDecisionReason NVARCHAR(1000) NULL,
+    Status TINYINT NOT NULL CONSTRAINT DF_CoupleDisconnectionRequests_Status DEFAULT 1, -- PendingPartnerApproval=1
+    CreatedAt DATETIME2 NOT NULL CONSTRAINT DF_CoupleDisconnectionRequests_CreatedAt DEFAULT SYSUTCDATETIME(),
+    RespondedAt DATETIME2 NULL,
+    AdminReviewedAt DATETIME2 NULL,
+    RowVersion ROWVERSION NOT NULL,
+    CONSTRAINT FK_CoupleDisconnectionRequests_Couples FOREIGN KEY (CoupleId) REFERENCES app.Couples(Id),
+    CONSTRAINT FK_CoupleDisconnectionRequests_Requester FOREIGN KEY (RequestedByUserId) REFERENCES app.Users(Id),
+    CONSTRAINT FK_CoupleDisconnectionRequests_Responder FOREIGN KEY (RespondedByUserId) REFERENCES app.Users(Id),
+    CONSTRAINT FK_CoupleDisconnectionRequests_AdminReviewer FOREIGN KEY (AdminReviewedByUserId) REFERENCES app.Users(Id)
+);
+GO
+
+CREATE UNIQUE INDEX UX_CoupleDisconnectionRequests_Couple_Pending ON app.CoupleDisconnectionRequests(CoupleId) WHERE Status = 1;
+CREATE INDEX IX_CoupleDisconnectionRequests_Couple_CreatedAt ON app.CoupleDisconnectionRequests(CoupleId, CreatedAt DESC);
+GO
+
 CREATE TABLE app.CoupleInvitations (
     Id UNIQUEIDENTIFIER NOT NULL CONSTRAINT PK_CoupleInvitations PRIMARY KEY DEFAULT NEWSEQUENTIALID(),
     SenderUserId UNIQUEIDENTIFIER NOT NULL,

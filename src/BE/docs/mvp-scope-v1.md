@@ -141,7 +141,7 @@ Must include:
 - Reject invitation.
 - Cancel sent invitation.
 - Expire invitation by rule.
-- Disconnect active couple.
+- Request cancellation of an active couple with a reason and partner consent; only an approved request disconnects the couple.
 - View couple history after disconnect.
 
 Important V1 rule:
@@ -325,7 +325,7 @@ These are intentionally not part of V1:
 - Profile.
 - Aura ID.
 - Couple invitation.
-- Couple disconnect.
+- Couple cancellation request and consent.
 - Dashboard basic.
 
 ### Phase 2: Couple Features
@@ -359,7 +359,7 @@ These are intentionally not part of V1:
 | Register/login/refresh/logout | P0 | Include | Required for all user-owned data. |
 | Aura ID | P0 | Include | Core connection mechanism. |
 | Couple invitation | P0 | Include | Core product activation. |
-| Disconnect | P0 | Include | Required for data safety and lifecycle. |
+| Couple cancellation request | P0 | Include | Requires requester and partner reasons; partner approval disconnects the couple. |
 | Dashboard days together | P0 | Include | First emotional value after connection. |
 | Memory Map | P1 | Include | Core romantic archive. |
 | Food Roulette | P1 | Include | Lightweight daily utility. |
