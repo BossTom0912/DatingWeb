@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { 
   Heart, 
   MapPin, 
-  Calendar, 
   LayoutDashboard, 
   Map, 
   Utensils, 
@@ -19,7 +18,8 @@ import {
   SavingsGoal, 
   SavingsTransaction, 
   DatePlanner, 
-  FoodOption 
+  FoodOption,
+  LastEaten
 } from './types';
 import Sidebar from './components/Sidebar';
 import LandingScreen from './components/LandingScreen';
@@ -29,7 +29,7 @@ import FoodRouletteScreen from './components/FoodRouletteScreen';
 import DatePlannerScreen from './components/DatePlannerScreen';
 import PersonalProfileScreen from './components/PersonalProfileScreen';
 
-// PRESET MOCK DATA
+// PRESET MOCK DATA (couple, savings only)
 const DEFAULT_COUPLE: Couple = {
   name1: 'Minh',
   name2: 'Thảo',
@@ -40,53 +40,6 @@ const DEFAULT_COUPLE: Couple = {
   id2: 'AURA-5201',
   isConnected: false // Starts as unconnected so users can view the romantic onboarding process first
 };
-
-const DEFAULT_MEMORIES: MemoryLocation[] = [
-  {
-    id: 'mem-1',
-    name: 'Tiệm Cà Phê Túi Mơ To',
-    location: 'Đà Lạt',
-    date: '12/05/2023',
-    image: 'https://lh3.googleusercontent.com/aida-public/AB6AXuAZ1CN86KWUrV3UP5tgEtaY1gkCszw7aixYhn_KUx-4LITRLk3ZucZKIqKtzn3zrA1b6XardANzslhXKiXuWZ3eq4f4csdPXZ2TCwZGGrJFRtIIcUyTmWCCUUr1o72mg8KL5Oo0c6JtotY9yIvbulVKBIrbJxxk2nTGlR4gx-CNSWQuMmNSu-MOYZ9_G8edINLh7s2hztQY8jLZ1CG8ajv-37q0NbdnutvdgxfO-5Eiel-aiHifYqL0wi_PbBZilZly8HAwtGdPrRke',
-    type: 'visited',
-    description: 'Một buổi chiều hoàng hôn tuyệt vời ngắm mây mờ che phủ thung lũng Đà Lạt bên tách cà phê ấm áp cùng người ấy.',
-    coordinates: { x: 40, y: 35 },
-    isFavorite: true
-  },
-  {
-    id: 'mem-2',
-    name: 'Bãi Sao',
-    location: 'Phú Quốc',
-    date: '28/03/2023',
-    image: 'https://lh3.googleusercontent.com/aida-public/AB6AXuCcZptVjVpNOWiCcXJmMlxgOEFlh0F4CmdNj82mA1cCawltBOqnhcE-vwFzoIWpa9bkwFQNTrXGJ0lnAmNAZHxqX98BdMxYbe62Tjpjw4St_TsfA21gL3vGacD8rRbK63wWHqMLNjf5Zbfpi-buJR7IfaV-XW9Ko6SQmCDeuCiiOTF5d6lqAUIn0pfzO21ESlwCpUo7KWN6KGNOT47PYwNdps6x8aUlq_ujDuYeK1jAcl1-G1SxRX6q5x-UeRkoZwMu2FobFNYUE_ZI',
-    type: 'wishlist',
-    description: 'Hẹn nhau một chiều nắng ấm cùng dạo bước trên bãi cát trắng mịn của Bãi Sao, nhìn ngắm sóng biển xanh ngọc vỗ bờ.',
-    coordinates: { x: 55, y: 25 },
-    isFavorite: true
-  },
-  {
-    id: 'mem-3',
-    name: "Pizza 4P's",
-    location: 'TP. Hồ Chí Minh',
-    date: '14/02/2023',
-    image: 'https://lh3.googleusercontent.com/aida-public/AB6AXuBH6RNEvg4sD2AfhLIAp0tnpIPv_IobBKWrdsRpytLkc8lhlWVfBHbVoZNwe5K38CpG-pjMmEwtpzRJf48C87E9pWJ2oDsUUvnZZHpEe6Dp1rWSms4QR3tMF9Iy2MiiZImB8N6qzWjlkd7U4Qy8izbZwd9VjiDC_5FQeXeMziDT4y8_XJfqyzlZwFBIWhdOP_TDjM4Ggm3u97duoQ58aJBjTyz3tyZfMJLv0fTuafQEVaBAcg6EzJvLkRhshLmXbKpDFsb7X361zK0f',
-    type: 'visited',
-    description: 'Buổi tối Lễ Tình Nhân lãng mạn bên ánh nến lung linh và những chiếc pizza hình trái tim ấm áp tại Pizza 4Ps Sài Gòn.',
-    coordinates: { x: 28, y: 58 },
-    isFavorite: true
-  },
-  {
-    id: 'mem-4',
-    name: 'Cà phê trứng Hà Nội',
-    location: 'Hoàn Kiếm, Hà Nội',
-    date: '08/03/2023',
-    image: 'https://lh3.googleusercontent.com/aida-public/AB6AXuAZQag1aEwBaHEq0Lz87xujnAJp5ZtGGXeQ7RL1AAgESBLJpuvRkdgOt2vkfOdG3ramqBlDxdquqjnQ7fwkSid_YeqpXC6x_yrw6V37mTSZuPt5CVgyKySkS3kAxvJPf1M4_8j38xlOPBEllJD8SVqdMhucnGtA6qxU-j9hWdd1k78MTQQCVJKY87TAcfPWTFeURpGo0Hl-iJEZNs1gnjOc-0ZwN5ULWnis5tPBcDjmsjqoXAtK3TOkPt5QI_Mmkj9WA-6RS4TO5zao',
-    type: 'visited',
-    description: 'Hai đứa rúc vào một góc nhỏ ở quán Giảng cổ kính, nhấp vị béo ngậy nồng ấm của cà phê trứng giữa chiều Hà Nội trở gió.',
-    coordinates: { x: 68, y: 45 },
-    isFavorite: false
-  }
-];
 
 const DEFAULT_SAVINGS_GOAL: SavingsGoal = {
   name: 'Du lịch Đà Lạt',
@@ -111,54 +64,59 @@ const DEFAULT_TRANSACTIONS: SavingsTransaction[] = [
   }
 ];
 
-const DEFAULT_PLANNER: DatePlanner = {
-  title: 'Sunset Picnic & Stargazing',
-  date: 'Saturday, October 14th • 4:30 PM',
-  image: 'https://lh3.googleusercontent.com/aida-public/AB6AXuD_A3spyEPGSwgne6dU9bjbko3RC394_8hKOFo0rblmI0VHDhzXKUiLUnm5zUj4ppjKQto3kgVFvJyeSQMPxu4pjOJLhFLWlEiUOsaIsCdIjWZex1vXdlbSJ443gXgU82AS7gBrkKR9ltEXUlos6lldjdfpRUSDuo0JvpdWobjVHbyCgjwQBn2zXsijIIngPpkZ0ZcpAkIGpblq5u3R_bv72GEfKoTadR9UtXzDZcVxJy28r-TTgZ_RWaccEgF47unKlLX9N1_y3yH6',
-  progress: 75,
-  itinerary: [
-    {
-      id: 'it-1',
-      time: '16:30 - 17:00',
-      title: 'Meet at the Flower Market',
-      description: 'Ghé chợ hoa sớm mua một bó hoa mẫu đơn tươi tắn và hoa hồng trắng dịu dàng tặng Thảo.',
-      icon: 'local_florist',
-      location: 'Central Flower District'
-    },
-    {
-      id: 'it-2',
-      time: '17:30 - 19:00',
-      title: 'The Picnic Feast',
-      description: 'Sự kiện chính của ngày. Cùng nhau trải thảm picnic ăn uống và ngắm hoàng hôn buông xuống mặt hồ Tây thơ mộng.',
-      icon: 'restaurant',
-      location: 'West Lake Park, Hilltop Side'
-    },
-    {
-      id: 'it-3',
-      time: '19:30 - 21:00',
-      title: 'Stargazing & Hot Cocoa',
-      description: 'Ngắm nhìn các chòm sao lấp lánh trong đêm lạnh Hà Nội. Minh sẽ đem theo kính thiên văn và sưởi ấm bằng cacao nóng.',
-      icon: 'auto_awesome'
-    }
-  ],
-  checklist: [
-    { id: 'chk-1', text: 'Pack the picnic basket', completed: true },
-    { id: 'chk-2', text: 'Charge the Polaroid camera', completed: true },
-    { id: 'chk-3', text: 'Download the \'Sky Guide\' app', completed: false },
-    { id: 'chk-4', text: 'Buy premium hot cocoa mix', completed: false }
-  ]
+// SEED MIGRATION HELPERS (Strip old seed records while preserving user data)
+const SEED_MEMORY_IDS = new Set(['mem-1', 'mem-2', 'mem-3', 'mem-4']);
+const SEED_FOOD_IDS = new Set([
+  'fd-1',
+  'fd-2',
+  'fd-3',
+  'fd-4',
+  'fd-5',
+  'fd-6',
+  'fd-7',
+  'fd-8'
+]);
+
+export const sanitizeMemories = (raw: unknown): MemoryLocation[] => {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is MemoryLocation => {
+    return (
+      Boolean(item) &&
+      typeof item === 'object' &&
+      typeof (item as MemoryLocation).id === 'string' &&
+      !SEED_MEMORY_IDS.has((item as MemoryLocation).id)
+    );
+  });
 };
 
-const DEFAULT_FOODS: FoodOption[] = [
-  { id: 'fd-1', name: 'Phở', color: '#FFD1DC' },
-  { id: 'fd-2', name: 'Pizza', color: '#FFB2BC' },
-  { id: 'fd-3', name: 'Bún Đậu', color: '#FFD2D7' },
-  { id: 'fd-4', name: 'Sushi', color: '#F2F0C4' },
-  { id: 'fd-5', name: 'Lẩu Thái', color: '#E7BBC6' },
-  { id: 'fd-6', name: 'Mì Ý', color: '#FED9B8' },
-  { id: 'fd-7', name: 'Cơm Tấm', color: '#E3C0A0' },
-  { id: 'fd-8', name: 'Bánh Mì', color: '#FFDCBE' }
-];
+export const sanitizeFoods = (raw: unknown): FoodOption[] => {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is FoodOption => {
+    return (
+      Boolean(item) &&
+      typeof item === 'object' &&
+      typeof (item as FoodOption).id === 'string' &&
+      !SEED_FOOD_IDS.has((item as FoodOption).id)
+    );
+  });
+};
+
+export const isSeedPlanner = (raw: unknown): boolean => {
+  if (!raw || typeof raw !== 'object') return false;
+  const p = raw as DatePlanner;
+  return (
+    p.title === 'Sunset Picnic & Stargazing' &&
+    p.date === 'Saturday, October 14th • 4:30 PM' &&
+    Array.isArray(p.itinerary) &&
+    p.itinerary.some(item => item.id === 'it-1' && item.title === 'Meet at the Flower Market')
+  );
+};
+
+export const sanitizePlanner = (raw: unknown): DatePlanner | null => {
+  if (!raw || typeof raw !== 'object') return null;
+  if (isSeedPlanner(raw)) return null;
+  return raw as DatePlanner;
+};
 
 const viteEnvironment = (import.meta as ImportMeta & { env?: { VITE_API_BASE_URL?: string } }).env;
 const API_BASE_URL = (viteEnvironment?.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
@@ -186,7 +144,7 @@ export default function App() {
     return localStorage.getItem('aura_has_entered') === 'true';
   });
   
-  // CORE STATES (Loaded persistently from localStorage if available)
+  // CORE STATES (Loaded persistently from localStorage if available; empty array/null fallback)
   const [couple, setCouple] = useState<Couple>(() => {
     const user = localStorage.getItem('aura_current_user');
     const saved = user
@@ -196,11 +154,15 @@ export default function App() {
   });
 
   const [visitedMemories, setVisitedMemories] = useState<MemoryLocation[]>(() => {
-    const user = localStorage.getItem('aura_current_user');
-    const saved = user
-      ? localStorage.getItem(`aura_memories_${user}`)
-      : localStorage.getItem('aura_memories');
-    return saved ? JSON.parse(saved) : DEFAULT_MEMORIES;
+    try {
+      const user = localStorage.getItem('aura_current_user');
+      const saved = user
+        ? localStorage.getItem(`aura_memories_${user}`)
+        : localStorage.getItem('aura_memories');
+      return saved ? sanitizeMemories(JSON.parse(saved)) : [];
+    } catch {
+      return [];
+    }
   });
 
   const [savingsGoal, setSavingsGoal] = useState<SavingsGoal>(() => {
@@ -219,20 +181,40 @@ export default function App() {
     return saved ? JSON.parse(saved) : DEFAULT_TRANSACTIONS;
   });
 
-  const [plannerData, setPlannerData] = useState<DatePlanner>(() => {
-    const user = localStorage.getItem('aura_current_user');
-    const saved = user
-      ? localStorage.getItem(`aura_planner_${user}`)
-      : localStorage.getItem('aura_planner');
-    return saved ? JSON.parse(saved) : DEFAULT_PLANNER;
+  const [plannerData, setPlannerData] = useState<DatePlanner | null>(() => {
+    try {
+      const user = localStorage.getItem('aura_current_user');
+      const saved = user
+        ? localStorage.getItem(`aura_planner_${user}`)
+        : localStorage.getItem('aura_planner');
+      return saved ? sanitizePlanner(JSON.parse(saved)) : null;
+    } catch {
+      return null;
+    }
   });
 
   const [foodOptions, setFoodOptions] = useState<FoodOption[]>(() => {
-    const user = localStorage.getItem('aura_current_user');
-    const saved = user
-      ? localStorage.getItem(`aura_foods_${user}`)
-      : localStorage.getItem('aura_foods');
-    return saved ? JSON.parse(saved) : DEFAULT_FOODS;
+    try {
+      const user = localStorage.getItem('aura_current_user');
+      const saved = user
+        ? localStorage.getItem(`aura_foods_${user}`)
+        : localStorage.getItem('aura_foods');
+      return saved ? sanitizeFoods(JSON.parse(saved)) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [lastEaten, setLastEaten] = useState<LastEaten | null>(() => {
+    try {
+      const user = localStorage.getItem('aura_current_user');
+      const saved = user
+        ? localStorage.getItem(`aura_last_eaten_${user}`)
+        : localStorage.getItem('aura_last_eaten');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
   });
 
   // UI Flow States
@@ -255,6 +237,56 @@ export default function App() {
     { title: 'Bãi Biển', url: 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?q=80&w=600&auto=format&fit=cover' },
     { title: 'Ăn Tối Lãng Mạn', url: 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?q=80&w=600&auto=format&fit=cover' }
   ];
+
+  // One-time safe migration of legacy seed records in localStorage
+  useEffect(() => {
+    try {
+      const storageKeys = Array.from(
+        { length: localStorage.length },
+        (_, index) => localStorage.key(index)
+      ).filter((key): key is string => key !== null);
+
+      for (const key of storageKeys) {
+        if (key.startsWith('aura_memories')) {
+          const raw = localStorage.getItem(key);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              const sanitized = sanitizeMemories(parsed);
+              if (sanitized.length !== parsed.length) {
+                localStorage.setItem(key, JSON.stringify(sanitized));
+              }
+            }
+          }
+        } else if (key.startsWith('aura_foods')) {
+          const raw = localStorage.getItem(key);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              const sanitized = sanitizeFoods(parsed);
+              if (sanitized.length !== parsed.length) {
+                localStorage.setItem(key, JSON.stringify(sanitized));
+              }
+            }
+          }
+        } else if (key.startsWith('aura_planner')) {
+          const raw = localStorage.getItem(key);
+          if (raw) {
+            try {
+              const parsed = JSON.parse(raw);
+              if (isSeedPlanner(parsed)) {
+                localStorage.removeItem(key);
+              }
+            } catch {
+              // Ignore
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore storage errors in restrictive environments
+    }
+  }, []);
 
   useEffect(() => {
     const accessToken = localStorage.getItem('aura_access_token');
@@ -329,10 +361,11 @@ export default function App() {
   }, [savingsTransactions, currentUser]);
 
   useEffect(() => {
-    if (currentUser) {
-      localStorage.setItem(`aura_planner_${currentUser}`, JSON.stringify(plannerData));
+    const key = currentUser ? `aura_planner_${currentUser}` : 'aura_planner';
+    if (plannerData) {
+      localStorage.setItem(key, JSON.stringify(plannerData));
     } else {
-      localStorage.setItem('aura_planner', JSON.stringify(plannerData));
+      localStorage.removeItem(key);
     }
   }, [plannerData, currentUser]);
 
@@ -344,6 +377,15 @@ export default function App() {
     }
   }, [foodOptions, currentUser]);
 
+  useEffect(() => {
+    const key = currentUser ? `aura_last_eaten_${currentUser}` : 'aura_last_eaten';
+    if (lastEaten) {
+      localStorage.setItem(key, JSON.stringify(lastEaten));
+    } else {
+      localStorage.removeItem(key);
+    }
+  }, [lastEaten, currentUser]);
+
   // DYNAMIC DAYS TOGETHER CALCULATION
   const calculateDaysTogether = () => {
     const start = new Date(couple.startDate);
@@ -351,7 +393,7 @@ export default function App() {
     const diffTime = Math.abs(today.getTime() - start.getTime());
     const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
     
-    // Fallback to beautiful 452 if starting on the default date
+    // Fallback to 452 if starting on the default date
     if (couple.startDate === '2023-02-15') {
       return 452;
     }
@@ -395,7 +437,7 @@ export default function App() {
     setNewMemDesc('');
     setShowAddMemoryModal(false);
 
-    // Swap tab to map or stay, let's swap to relevant view
+    // Swap tab to map
     setActiveTab('map');
   };
 
@@ -410,7 +452,15 @@ export default function App() {
     localStorage.setItem('aura_has_entered', 'false');
 
     const savedMemories = localStorage.getItem(`aura_memories_${username}`);
-    setVisitedMemories(savedMemories ? JSON.parse(savedMemories) : DEFAULT_MEMORIES);
+    let userMemories: MemoryLocation[] = [];
+    if (savedMemories) {
+      try {
+        userMemories = sanitizeMemories(JSON.parse(savedMemories));
+      } catch {
+        userMemories = [];
+      }
+    }
+    setVisitedMemories(userMemories);
 
     const savedSavingsGoal = localStorage.getItem(`aura_savings_goal_${username}`);
     setSavingsGoal(savedSavingsGoal ? JSON.parse(savedSavingsGoal) : DEFAULT_SAVINGS_GOAL);
@@ -419,10 +469,37 @@ export default function App() {
     setSavingsTransactions(savedTransactions ? JSON.parse(savedTransactions) : DEFAULT_TRANSACTIONS);
 
     const savedPlanner = localStorage.getItem(`aura_planner_${username}`);
-    setPlannerData(savedPlanner ? JSON.parse(savedPlanner) : DEFAULT_PLANNER);
+    let userPlanner: DatePlanner | null = null;
+    if (savedPlanner) {
+      try {
+        userPlanner = sanitizePlanner(JSON.parse(savedPlanner));
+      } catch {
+        userPlanner = null;
+      }
+    }
+    setPlannerData(userPlanner);
 
     const savedFoods = localStorage.getItem(`aura_foods_${username}`);
-    setFoodOptions(savedFoods ? JSON.parse(savedFoods) : DEFAULT_FOODS);
+    let userFoods: FoodOption[] = [];
+    if (savedFoods) {
+      try {
+        userFoods = sanitizeFoods(JSON.parse(savedFoods));
+      } catch {
+        userFoods = [];
+      }
+    }
+    setFoodOptions(userFoods);
+
+    const savedLastEaten = localStorage.getItem(`aura_last_eaten_${username}`);
+    let userLastEaten: LastEaten | null = null;
+    if (savedLastEaten) {
+      try {
+        userLastEaten = JSON.parse(savedLastEaten);
+      } catch {
+        userLastEaten = null;
+      }
+    }
+    setLastEaten(userLastEaten);
   };
 
   const handleEnterDemoMode = () => {
@@ -444,11 +521,12 @@ export default function App() {
     setIsDemoMode(false);
     setHasEntered(false);
     setCouple(DEFAULT_COUPLE);
-    setVisitedMemories(DEFAULT_MEMORIES);
+    setVisitedMemories([]);
     setSavingsGoal(DEFAULT_SAVINGS_GOAL);
     setSavingsTransactions(DEFAULT_TRANSACTIONS);
-    setPlannerData(DEFAULT_PLANNER);
-    setFoodOptions(DEFAULT_FOODS);
+    setPlannerData(null);
+    setFoodOptions([]);
+    setLastEaten(null);
 
     localStorage.removeItem('aura_current_user');
     localStorage.removeItem('aura_access_token');
@@ -502,6 +580,8 @@ export default function App() {
             couple={couple}
             foodOptions={foodOptions}
             setFoodOptions={setFoodOptions}
+            lastEaten={lastEaten}
+            setLastEaten={setLastEaten}
           />
         );
       case 'planner':
