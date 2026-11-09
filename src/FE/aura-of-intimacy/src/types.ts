@@ -51,7 +51,7 @@ export interface DateActivity {
 export interface DatePlanner {
   title: string;
   date: string;
-  image: string;
+  image?: string;
   progress: number;
   itinerary: DateActivity[];
   checklist: { id: string; text: string; completed: boolean }[];
@@ -66,4 +66,9 @@ export interface FoodOption {
   id: string;
   name: string;
   color: string;
+}
+
+export interface LastEaten {
+  foodName: string;
+  date: string;
 }
