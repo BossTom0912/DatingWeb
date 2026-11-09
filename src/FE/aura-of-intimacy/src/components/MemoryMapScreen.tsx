@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Heart, 
   MapPin, 
@@ -7,9 +7,7 @@ import {
   Minus, 
   MapPinPlus, 
   Calendar, 
-  BookOpen, 
-  Compass, 
-  Maximize2 
+  Compass
 } from 'lucide-react';
 import { MemoryLocation, Couple } from '../types';
 
@@ -21,7 +19,6 @@ interface MemoryMapScreenProps {
 }
 
 export default function MemoryMapScreen({
-  couple,
   visitedMemories,
   setVisitedMemories,
   onAddMemoryClick
@@ -32,14 +29,34 @@ export default function MemoryMapScreen({
   const [searchQuery, setSearchQuery] = useState('');
   const [zoomLevel, setZoomLevel] = useState(1);
 
-  // Filter memories by current subtab & search
-  const filteredMemories = visitedMemories.filter(memory => {
-    const matchesTab = memory.type === activeSubTab;
-    const matchesQuery = searchQuery === '' || 
-      memory.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      memory.location.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesTab && matchesQuery;
+  // All memories in the current subtab
+  const currentTabMemories = visitedMemories.filter(memory => memory.type === activeSubTab);
+  const isTabEmpty = currentTabMemories.length === 0;
+
+  // Filter memories by search query within current subtab
+  const filteredMemories = currentTabMemories.filter(memory => {
+    const trimmed = searchQuery.trim().toLowerCase();
+    if (!trimmed) return true;
+    return (
+      memory.name.toLowerCase().includes(trimmed) ||
+      memory.location.toLowerCase().includes(trimmed)
+    );
   });
+
+  const isSearchEmpty = !isTabEmpty && filteredMemories.length === 0;
+
+  // Reset selectedMemory when changing tabs
+  const handleTabChange = (tab: 'visited' | 'wishlist') => {
+    setActiveSubTab(tab);
+    setSelectedMemory(null);
+  };
+
+  // Close popup if selectedMemory is filtered out
+  useEffect(() => {
+    if (selectedMemory && !filteredMemories.some(m => m.id === selectedMemory.id)) {
+      setSelectedMemory(null);
+    }
+  }, [filteredMemories, selectedMemory]);
 
   const handleToggleFavorite = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -53,6 +70,8 @@ export default function MemoryMapScreen({
 
   const handleZoomIn = () => setZoomLevel(prev => Math.min(prev + 0.2, 1.8));
   const handleZoomOut = () => setZoomLevel(prev => Math.max(prev - 0.2, 0.8));
+
+  const isSelectedVisible = Boolean(selectedMemory && filteredMemories.some(m => m.id === selectedMemory.id));
 
   return (
     <div className="flex-grow">
@@ -74,7 +93,7 @@ export default function MemoryMapScreen({
           <div className="absolute top-4 left-4 z-20 flex bg-white/70 backdrop-blur-md p-1.5 rounded-full shadow-md border border-white/40">
             <button 
               id="tab-visited"
-              onClick={() => setActiveSubTab('visited')}
+              onClick={() => handleTabChange('visited')}
               className={`px-6 py-2 rounded-full font-body text-xs font-bold transition-all duration-300 cursor-pointer ${
                 activeSubTab === 'visited' 
                   ? 'bg-primary text-on-primary shadow-sm' 
@@ -85,7 +104,7 @@ export default function MemoryMapScreen({
             </button>
             <button 
               id="tab-wishlist"
-              onClick={() => setActiveSubTab('wishlist')}
+              onClick={() => handleTabChange('wishlist')}
               className={`px-6 py-2 rounded-full font-body text-xs font-bold transition-all duration-300 cursor-pointer ${
                 activeSubTab === 'wishlist' 
                   ? 'bg-secondary text-on-secondary shadow-sm' 
@@ -130,6 +149,18 @@ export default function MemoryMapScreen({
               </svg>
             </div>
 
+            {/* Empty Map State Indicator */}
+            {isTabEmpty && (
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10 p-4">
+                <div className="bg-white/85 backdrop-blur-md px-6 py-4 rounded-2xl shadow-md border border-primary-container/30 text-center max-w-xs">
+                  <MapPin className="w-8 h-8 text-primary/40 mx-auto mb-2" />
+                  <p className="font-body text-xs font-semibold text-on-surface-variant">
+                    Hãy thêm địa điểm vào hành trình của bạn nhé.
+                  </p>
+                </div>
+              </div>
+            )}
+
             {/* INTERACTIVE MARKERS LAYER */}
             <div 
               className="absolute inset-0 z-10 transition-all duration-500"
@@ -170,7 +201,7 @@ export default function MemoryMapScreen({
             </div>
 
             {/* PIN MEMORY DETAIL OVERLAY WINDOW */}
-            {selectedMemory && (
+            {isSelectedVisible && selectedMemory && (
               <div className="absolute bottom-20 left-4 right-4 md:left-6 md:right-6 bg-white/95 backdrop-blur-md p-5 rounded-2xl shadow-2xl z-30 border border-primary-container/40 flex flex-col md:flex-row gap-4 max-w-2xl mx-auto transform animate-in fade-in slide-in-from-bottom-5">
                 <div className="w-full md:w-40 h-28 rounded-xl overflow-hidden bg-surface-container shrink-0">
                   <img 
@@ -251,7 +282,6 @@ export default function MemoryMapScreen({
                   key={spot.id}
                   onClick={() => {
                     setSelectedMemory(spot);
-                    // Center roughly on selected map pin
                   }}
                   className={`bg-white p-3.5 rounded-2xl shadow-sm border transition-all cursor-pointer group flex gap-3 ${
                     selectedMemory?.id === spot.id 
@@ -292,15 +322,23 @@ export default function MemoryMapScreen({
                   </div>
                 </div>
               ))
-            ) : (
-              /* Empty state matching the mockup */
+            ) : isTabEmpty ? (
+              /* Tab thật sự chưa có dữ liệu */
               <div className="border-2 border-dashed border-primary/20 rounded-2xl p-8 flex flex-col items-center justify-center text-center opacity-70 bg-white/30">
                 <MapPinPlus className="w-10 h-10 text-primary/30 mb-3" />
                 <p className="font-body text-xs font-semibold text-on-surface-variant">
-                  Thêm nhiều nơi {activeSubTab === 'visited' ? 'đã đi' : 'muốn đi'} để bản đồ tụi mình thêm rực rỡ nhé!
+                  Hãy thêm địa điểm vào hành trình của bạn nhé.
                 </p>
               </div>
-            )}
+            ) : isSearchEmpty ? (
+              /* Có dữ liệu nhưng tìm kiếm không ra */
+              <div className="border-2 border-dashed border-outline-variant/30 rounded-2xl p-8 flex flex-col items-center justify-center text-center bg-white/30">
+                <Search className="w-10 h-10 text-on-surface-variant/30 mb-3" />
+                <p className="font-body text-xs font-semibold text-on-surface-variant">
+                  Không tìm thấy địa điểm nào phù hợp với từ khóa "{searchQuery}".
+                </p>
+              </div>
+            ) : null}
           </div>
 
           {/* ADD NEW MEMORY BUTTON AT BOTTOM */}
