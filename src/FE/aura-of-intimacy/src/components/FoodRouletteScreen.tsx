@@ -311,7 +311,7 @@ export default function FoodRouletteScreen({
               <form onSubmit={handleAddNewFood} className="p-4 bg-surface-container-low rounded-2xl border border-outline-variant/30 animate-in fade-in slide-in-from-top-3">
                 <h4 className="font-headline text-sm font-bold text-primary mb-3">Thêm món ăn mới</h4>
                 <div className="flex flex-col sm:flex-row gap-3">
-                  <inpu
+                  <input
                     type="text"
                     required
                     placeholder="Tên món ăn (Ví dụ: Gà Rán)"

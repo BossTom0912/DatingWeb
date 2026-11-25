@@ -38,6 +38,7 @@ public sealed class DatingWebDbContext : DbContext
     public DbSet<DatePlanDiaryNote> DatePlanDiaryNotes => Set<DatePlanDiaryNote>();
     public DbSet<PiggyBankGoal> PiggyBankGoals => Set<PiggyBankGoal>();
     public DbSet<PiggyBankTransaction> PiggyBankTransactions => Set<PiggyBankTransaction>();
+    public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
     public DbSet<Notification> Notifications => Set<Notification>();
     public DbSet<NotificationSetting> NotificationSettings => Set<NotificationSetting>();
     public DbSet<Report> Reports => Set<Report>();

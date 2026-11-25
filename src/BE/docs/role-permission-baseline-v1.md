@@ -1,5 +1,7 @@
 # DatingWeb Role And Permission Baseline V1
 
+> Delivery update 17/11/2026: apply [approved data-access decisions](implementation/approved-decisions-phase12.md). Permissions do not replace couple membership, visibility or parent-child authorization; staff do not receive unrestricted private-content access. Full Report/Support operations remain Phase 3. [Gemini delivery](../AgentReport/README.md).
+
 Created date: 2026-07-12
 Owner: Tom
 Status: Draft for review

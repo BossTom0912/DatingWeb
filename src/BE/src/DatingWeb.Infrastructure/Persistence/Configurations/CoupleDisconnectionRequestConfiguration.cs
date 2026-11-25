@@ -9,7 +9,12 @@ public sealed class CoupleDisconnectionRequestConfiguration : IEntityTypeConfigu
 {
     public void Configure(EntityTypeBuilder<CoupleDisconnectionRequest> builder)
     {
-        builder.ToTable("CoupleDisconnectionRequests", "app");
+        builder.ToTable("CoupleDisconnectionRequests", "app", t =>
+        {
+            t.HasCheckConstraint(
+                "CK_CoupleDisconnectionRequests_IsOpen",
+                "([IsOpen] = 1 AND [Status] IN (1, 3, 4)) OR ([IsOpen] = 0 AND [Status] NOT IN (1, 3, 4))");
+        });
         builder.ConfigureSequentialGuidKey("PK_CoupleDisconnectionRequests");
 
         builder.Property(request => request.RequestReason).HasMaxLength(1000).IsRequired();
@@ -19,15 +24,20 @@ public sealed class CoupleDisconnectionRequestConfiguration : IEntityTypeConfigu
             .HasConversion<byte>()
             .HasDefaultValue(CoupleDisconnectionRequestStatus.PendingPartnerApproval)
             .HasSentinel((CoupleDisconnectionRequestStatus)0);
+        builder.Property(request => request.IsOpen)
+            .IsRequired()
+            .HasDefaultValue(false);
         builder.Property(request => request.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
         builder.Property(request => request.RespondedAt).HasColumnType("datetime2");
         builder.Property(request => request.AdminReviewedAt).HasColumnType("datetime2");
+        builder.Property(request => request.PartnerDeadlineAt).HasColumnType("datetime2");
+        builder.Property(request => request.ExpiresAt).HasColumnType("datetime2");
         builder.Property(request => request.RowVersion).IsRowVersion().IsConcurrencyToken();
 
         builder.HasIndex(request => request.CoupleId)
-            .HasFilter("[Status] = 1")
+            .HasFilter("[IsOpen] = 1")
             .IsUnique()
-            .HasDatabaseName("UX_CoupleDisconnectionRequests_Couple_Pending");
+            .HasDatabaseName("UX_CoupleDisconnectionRequests_Couple_IsOpen");
         builder.HasIndex(request => new { request.CoupleId, request.CreatedAt })
             .IsDescending(false, true)
             .HasDatabaseName("IX_CoupleDisconnectionRequests_Couple_CreatedAt");

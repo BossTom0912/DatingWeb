@@ -40,6 +40,62 @@ public sealed class CouplesController : ApiControllerBase
         return ToActionResult(await _coupleService.GetCurrentAsync(userId, cancellationToken));
     }
 
+    [HttpGet("history")]
+    [ProducesResponseType(typeof(ApiResponse<PagedResult<CoupleHistorySummaryResponse>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<PagedResult<CoupleHistorySummaryResponse>>), StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<ApiResponse<PagedResult<CoupleHistorySummaryResponse>>>> GetHistory(
+        [FromQuery] int pageNumber = 1,
+        [FromQuery] int pageSize = 20,
+        CancellationToken cancellationToken = default)
+    {
+        if (_currentUserService.UserId is not { } userId)
+        {
+            return UnauthorizedFailure<PagedResult<CoupleHistorySummaryResponse>>(
+                ErrorCodes.AuthAccessTokenInvalid,
+                "Access token is invalid.");
+        }
+
+        return ToActionResult(await _coupleService.GetHistoryAsync(userId, pageNumber, pageSize, cancellationToken));
+    }
+
+    [HttpGet("{coupleId:guid}")]
+    [ProducesResponseType(typeof(ApiResponse<CoupleDetailResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<CoupleDetailResponse>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<CoupleDetailResponse>), StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<ApiResponse<CoupleDetailResponse>>> GetById(
+        Guid coupleId,
+        CancellationToken cancellationToken)
+    {
+        if (_currentUserService.UserId is not { } userId)
+        {
+            return UnauthorizedFailure<CoupleDetailResponse>(
+                ErrorCodes.AuthAccessTokenInvalid,
+                "Access token is invalid.");
+        }
+
+        return ToActionResult(await _coupleService.GetByIdAsync(userId, coupleId, cancellationToken));
+    }
+
+    [HttpGet("{coupleId:guid}/disconnection-requests")]
+    [ProducesResponseType(typeof(ApiResponse<PagedResult<CoupleDisconnectionRequestResponse>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<PagedResult<CoupleDisconnectionRequestResponse>>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<PagedResult<CoupleDisconnectionRequestResponse>>), StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<ApiResponse<PagedResult<CoupleDisconnectionRequestResponse>>>> GetDisconnectionRequests(
+        Guid coupleId,
+        [FromQuery] int pageNumber = 1,
+        [FromQuery] int pageSize = 20,
+        CancellationToken cancellationToken = default)
+    {
+        if (_currentUserService.UserId is not { } userId)
+        {
+            return UnauthorizedFailure<PagedResult<CoupleDisconnectionRequestResponse>>(
+                ErrorCodes.AuthAccessTokenInvalid,
+                "Access token is invalid.");
+        }
+
+        return ToActionResult(await _coupleService.GetDisconnectionRequestsAsync(userId, coupleId, pageNumber, pageSize, cancellationToken));
+    }
+
     [HttpGet("current/disconnection-request")]
     [ProducesResponseType(typeof(ApiResponse<CoupleDisconnectionRequestResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<CoupleDisconnectionRequestResponse>), StatusCodes.Status404NotFound)]
@@ -107,5 +163,23 @@ public sealed class CouplesController : ApiControllerBase
         }
 
         return ToActionResult(await _coupleService.EscalateDisconnectionRequestAsync(userId, requestId, cancellationToken));
+    }
+
+    [HttpPost("current/disconnection-requests/{requestId:guid}/withdraw")]
+    [ProducesResponseType(typeof(ApiResponse<CoupleDisconnectionRequestResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<CoupleDisconnectionRequestResponse>), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiResponse<CoupleDisconnectionRequestResponse>), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<ApiResponse<CoupleDisconnectionRequestResponse>>> WithdrawDisconnectionRequest(
+        Guid requestId,
+        CancellationToken cancellationToken)
+    {
+        if (_currentUserService.UserId is not { } userId)
+        {
+            return UnauthorizedFailure<CoupleDisconnectionRequestResponse>(
+                ErrorCodes.AuthAccessTokenInvalid,
+                "Access token is invalid.");
+        }
+
+        return ToActionResult(await _coupleService.WithdrawDisconnectionRequestAsync(userId, requestId, cancellationToken));
     }
 }
