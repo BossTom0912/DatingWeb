@@ -1,5 +1,7 @@
 # DatingWeb MVP Scope V1
 
+> Delivery update 17/11/2026: [approved Phase 1/2 decisions](implementation/approved-decisions-phase12.md) define this delivery as BE plus existing FE integration for Phase 1/2. Report/Support and full staff management remain Phase 3. Approval does not imply completed implementation. [Gemini delivery](../AgentReport/README.md).
+
 Created date: 2026-07-12
 Owner: Tom
 Status: Draft for review

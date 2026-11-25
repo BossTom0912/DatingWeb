@@ -1,4 +1,5 @@
 using DatingWeb.Application.Common;
+using DatingWeb.Contracts.Common;
 using DatingWeb.Contracts.Couples;
 
 namespace DatingWeb.Application.Couples;
@@ -7,6 +8,24 @@ public interface ICoupleService
 {
     Task<ApplicationResult<CurrentCoupleResponse>> GetCurrentAsync(
         Guid userId,
+        CancellationToken cancellationToken);
+
+    Task<ApplicationResult<PagedResult<CoupleHistorySummaryResponse>>> GetHistoryAsync(
+        Guid userId,
+        int pageNumber,
+        int pageSize,
+        CancellationToken cancellationToken);
+
+    Task<ApplicationResult<CoupleDetailResponse>> GetByIdAsync(
+        Guid userId,
+        Guid coupleId,
+        CancellationToken cancellationToken);
+
+    Task<ApplicationResult<PagedResult<CoupleDisconnectionRequestResponse>>> GetDisconnectionRequestsAsync(
+        Guid userId,
+        Guid coupleId,
+        int pageNumber,
+        int pageSize,
         CancellationToken cancellationToken);
 
     Task<ApplicationResult<CoupleDisconnectionRequestResponse>> GetCurrentDisconnectionRequestAsync(
@@ -25,6 +44,11 @@ public interface ICoupleService
         CancellationToken cancellationToken);
 
     Task<ApplicationResult<CoupleDisconnectionRequestResponse>> EscalateDisconnectionRequestAsync(
+        Guid userId,
+        Guid requestId,
+        CancellationToken cancellationToken);
+
+    Task<ApplicationResult<CoupleDisconnectionRequestResponse>> WithdrawDisconnectionRequestAsync(
         Guid userId,
         Guid requestId,
         CancellationToken cancellationToken);

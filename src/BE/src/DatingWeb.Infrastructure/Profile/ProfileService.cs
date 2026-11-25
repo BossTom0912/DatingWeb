@@ -15,15 +15,18 @@ public sealed class ProfileService : IProfileService
     private readonly DatingWebDbContext _dbContext;
     private readonly IAuraIdGenerator _auraIdGenerator;
     private readonly AuthOptions _authOptions;
+    private readonly TimeProvider _timeProvider;
 
     public ProfileService(
         DatingWebDbContext dbContext,
         IAuraIdGenerator auraIdGenerator,
-        IOptions<AuthOptions> authOptions)
+        IOptions<AuthOptions> authOptions,
+        TimeProvider? timeProvider = null)
     {
         _dbContext = dbContext;
         _auraIdGenerator = auraIdGenerator;
         _authOptions = authOptions.Value;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public async Task<ApplicationResult<CurrentProfileResponse>> GetCurrentProfileAsync(
@@ -124,8 +127,10 @@ public sealed class ProfileService : IProfileService
         }
 
         var profile = profileResult.Value;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         var hasPendingInvitation = await _dbContext.CoupleInvitations.AnyAsync(
             invitation => invitation.Status == CoupleInvitationStatus.Pending
+                && invitation.ExpiresAt > now
                 && (invitation.SenderUserId == userId
                     || invitation.ReceiverUserId == userId
                     || invitation.ReceiverAuraId == profile.AuraId),

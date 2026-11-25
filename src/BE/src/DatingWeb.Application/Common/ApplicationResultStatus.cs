@@ -9,5 +9,6 @@ public enum ApplicationResultStatus
     Forbidden,
     NotFound,
     Conflict,
-    ServiceUnavailable
+    ServiceUnavailable,
+    InternalServerError
 }
