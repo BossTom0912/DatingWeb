@@ -1,4 +1,12 @@
-# DatingWeb API Contract V1
+﻿# DatingWeb API Contract V1
+
+> **THỨ TỰ ƯU TIÊN TÀI LIỆU (DOCUMENTATION PRECEDENCE RULE - G00 BASELINE):**
+> 1. docs/implementation/approved-decisions-phase12.md (Các quyết định kiến trúc và nghiệp vụ đã duyệt D01–D11).
+> 2. docs/implementation/delivery-contract-phase12.md (Hợp đồng chuyển giao chi tiết Phase 1/2, wire contracts hiện hữu, planned changes, ma trận phân quyền và DTOs).
+> 3. Mã nguồn implementation thực tế trong src/BE (Controllers, DTOs, Services, EntityConfigurations).
+> 4. docs/api-contract-v1.md, docs/backend-business-rules-v1.md, docs/acceptance-criteria-v1.md: Tài liệu đặc tả nền tảng. Khi có bất kỳ điểm khác biệt nào với delivery-contract-phase12.md, tài liệu delivery-contract-phase12.md giữ vai trò căn cứ pháp lý cao nhất để nghiệm thu và kiểm thử.
+
+> Delivery update 17/11/2026: [approved Phase 1/2 decisions](implementation/approved-decisions-phase12.md) supersede corresponding draft rules here, including activity startTime/endTime, history/withdraw, ledger direction and notification settings. G00 must reconcile detailed DTOs/errors/AC before implementation. These decisions do not mark endpoints as implemented. [Gemini delivery](../AgentReport/README.md).
 
 Created date: 2026-07-12
 Owner: Tom

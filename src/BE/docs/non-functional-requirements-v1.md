@@ -1,5 +1,7 @@
 # DatingWeb Non-Functional Requirements V1
 
+> Delivery update 17/11/2026: [approved decisions](implementation/approved-decisions-phase12.md) and the [review checklist](implementation/review-checklist-phase12.md) require SQL Server integration/race tests, atomic audit/notification, authorized private-file reads and isolated test databases. Build success is not business/E2E evidence. [Gemini delivery](../AgentReport/README.md).
+
 Created date: 2026-07-12
 Owner: Tom
 Status: Draft for review

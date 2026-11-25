@@ -7,6 +7,7 @@ public static class ErrorCodes
     public const string CommonNotFound = "COMMON_NOT_FOUND";
     public const string CommonForbidden = "COMMON_FORBIDDEN";
     public const string CommonConflict = "COMMON_CONFLICT";
+    public const string CommonIdempotencyKeyReusePayloadMismatch = "COMMON_IDEMPOTENCY_KEY_REUSE_PAYLOAD_MISMATCH";
     public const string CommonRateLimited = "COMMON_RATE_LIMITED";
 
     public const string ValidationRequired = "VALIDATION_REQUIRED";
@@ -59,6 +60,13 @@ public static class ErrorCodes
     public const string CoupleDisconnectionRequestNotPending = "COUPLE_DISCONNECTION_REQUEST_NOT_PENDING";
     public const string CoupleDisconnectionRequestNotEscalatable = "COUPLE_DISCONNECTION_REQUEST_NOT_ESCALATABLE";
     public const string CoupleDisconnectionRequestNotUnderAdminReview = "COUPLE_DISCONNECTION_REQUEST_NOT_UNDER_ADMIN_REVIEW";
+    public const string CoupleDisconnectionWithdrawNotAllowed = "COUPLE_DISCONNECTION_WITHDRAW_NOT_ALLOWED";
+    public const string CoupleDisconnectionCooldownActive = "COUPLE_DISCONNECTION_COOLDOWN_ACTIVE";
+
+    public const string FileNotFound = "FILE_NOT_FOUND";
+    public const string FileAccessDenied = "FILE_ACCESS_DENIED";
+    public const string FileInvalidFormat = "FILE_INVALID_FORMAT";
+    public const string FileSizeExceeded = "FILE_SIZE_EXCEEDED";
 
     public const string InvitationNotFound = "INVITATION_NOT_FOUND";
     public const string InvitationAlreadyPending = "INVITATION_ALREADY_PENDING";

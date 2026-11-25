@@ -262,7 +262,7 @@ export default function DatePlannerScreen({
                       key={item.id}
                       className="flex items-center gap-3 cursor-pointer group select-none"
                     >
-                      <inpu
+                      <input
                         type="checkbox"
                         checked={item.completed}
                         onChange={() => handleToggleChecklist(item.id)}

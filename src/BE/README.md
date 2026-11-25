@@ -58,6 +58,8 @@ The committed `appsettings.json` and `appsettings.Development.json` intentionall
 
 ## Documentation Reading Order
 
+The approved 17/11/2026 Phase 1/2 decisions are recorded in [approved decisions](docs/implementation/approved-decisions-phase12.md). They supersede the corresponding draft V1 rules below; approval does not imply implementation or test completion. Start Gemini delivery with [AgentReport/README.md](AgentReport/README.md), then G00 to reconcile the detailed contract before coding.
+
 Read backend documents in this order before implementation:
 
 1. `docs/mvp-scope-v1.md`

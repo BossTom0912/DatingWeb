@@ -1,4 +1,12 @@
-# DatingWeb Use Cases Detail V1
+﻿# DatingWeb Use Cases Detail V1
+
+> **THỨ TỰ ƯU TIÊN TÀI LIỆU (DOCUMENTATION PRECEDENCE RULE - G00 BASELINE):**
+> 1. docs/implementation/approved-decisions-phase12.md (Các quyết định kiến trúc và nghiệp vụ đã duyệt D01–D11).
+> 2. docs/implementation/delivery-contract-phase12.md (Hợp đồng chuyển giao chi tiết Phase 1/2, wire contracts hiện hữu, planned changes, ma trận phân quyền và DTOs).
+> 3. Mã nguồn implementation thực tế trong src/BE (Controllers, DTOs, Services, EntityConfigurations).
+> 4. docs/api-contract-v1.md, docs/backend-business-rules-v1.md, docs/acceptance-criteria-v1.md, docs/use-cases-detail-v1.md: Tài liệu đặc tả nền tảng. Khi có bất kỳ điểm khác biệt nào với delivery-contract-phase12.md, tài liệu delivery-contract-phase12.md giữ vai trò căn cứ pháp lý cao nhất để nghiệm thu và kiểm thử.
+
+> Delivery update 17/11/2026: apply [approved Phase 1/2 decisions](implementation/approved-decisions-phase12.md) where these draft flows differ, especially UC-09 consent/Admin disconnect, history/read-only, Date and Piggy. G00 must map Word UC IDs to Markdown IDs explicitly before code; matching numbers are not matching use cases. [Gemini delivery](../AgentReport/README.md).
 
 Created date: 2026-07-12
 Owner: Tom

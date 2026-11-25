@@ -19,4 +19,9 @@ public sealed record CoupleDisconnectionRequestResponse(
     string Status,
     DateTime CreatedAt,
     DateTime? RespondedAt,
-    DateTime? AdminReviewedAt);
+    DateTime? AdminReviewedAt,
+    DateTime? PartnerDeadlineAt = null,
+    DateTime? ExpiresAt = null,
+    bool CanWithdraw = false,
+    bool CanEscalate = false,
+    string? RowVersion = null);
