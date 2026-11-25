@@ -708,12 +708,18 @@ public sealed class NotificationConfiguration : IEntityTypeConfiguration<Notific
         builder.Property(notification => notification.Title).HasMaxLength(200).IsRequired();
         builder.Property(notification => notification.Message).HasMaxLength(1000).IsRequired();
         builder.Property(notification => notification.DataJson).HasColumnType("nvarchar(max)");
+        builder.Property(notification => notification.EventId).HasColumnType("uniqueidentifier");
         builder.Property(notification => notification.ReadAt).HasColumnType("datetime2");
         builder.Property(notification => notification.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
 
         builder.HasIndex(notification => new { notification.UserId, notification.CreatedAt })
             .IsDescending(false, true)
             .HasDatabaseName("IX_Notifications_User_CreatedAt");
+
+        builder.HasIndex(notification => new { notification.EventId, notification.UserId })
+            .IsUnique()
+            .HasFilter("[EventId] IS NOT NULL")
+            .HasDatabaseName("UX_Notifications_Event_Recipient");
 
         builder.HasOne<User>()
             .WithMany()
@@ -730,6 +736,8 @@ public sealed class NotificationSettingConfiguration : IEntityTypeConfiguration<
         builder.ToTable("NotificationSettings", "app");
         builder.ConfigureSequentialGuidKey("PK_NotificationSettings");
 
+        builder.Property(setting => setting.EnableCoupleInvitations).HasDefaultValue(true).HasSentinel(true);
+        builder.Property(setting => setting.EnableCoupleDisconnection).HasDefaultValue(true).HasSentinel(true);
         builder.Property(setting => setting.EnableAnniversaryReminder).HasDefaultValue(true).HasSentinel(true);
         builder.Property(setting => setting.EnableDatePlanReminder).HasDefaultValue(true).HasSentinel(true);
         builder.Property(setting => setting.EnablePiggyBankReminder).HasDefaultValue(true).HasSentinel(true);
@@ -945,7 +953,12 @@ public sealed class AuditLogConfiguration : IEntityTypeConfiguration<AuditLog>
         builder.Property(log => log.EntityName).HasMaxLength(150).IsRequired();
         builder.Property(log => log.OldValueJson).HasColumnType("nvarchar(max)");
         builder.Property(log => log.NewValueJson).HasColumnType("nvarchar(max)");
+        builder.Property(log => log.EventId).HasColumnType("uniqueidentifier");
+        builder.Property(log => log.CorrelationId).HasColumnType("uniqueidentifier");
+        builder.Property(log => log.RequestPath).HasMaxLength(500);
+        builder.Property(log => log.HttpMethod).HasMaxLength(10);
         builder.Property(log => log.IpAddress).HasMaxLength(64);
+        builder.Property(log => log.UserAgent).HasMaxLength(500);
         builder.Property(log => log.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
 
         builder.HasIndex(log => log.CreatedAt)
@@ -1009,5 +1022,30 @@ public sealed class UserSubscriptionConfiguration : IEntityTypeConfiguration<Use
             .HasForeignKey(subscription => subscription.PlanId)
             .OnDelete(DeleteBehavior.NoAction)
             .HasConstraintName("FK_UserSubscriptions_Plans");
+    }
+}
+
+public sealed class IdempotencyRecordConfiguration : IEntityTypeConfiguration<IdempotencyRecord>
+{
+    public void Configure(EntityTypeBuilder<IdempotencyRecord> builder)
+    {
+        builder.ToTable("IdempotencyRecords", "app");
+        builder.ConfigureSequentialGuidKey("PK_IdempotencyRecords");
+
+        builder.Property(record => record.KeyScope).HasMaxLength(450).IsRequired();
+        builder.Property(record => record.OperationName).HasMaxLength(100).IsRequired();
+        builder.Property(record => record.ResourceId).HasMaxLength(100);
+        builder.Property(record => record.RequestPayloadHash).HasMaxLength(64).IsRequired();
+        builder.Property(record => record.ResponseBodyJson).HasColumnType("nvarchar(max)").IsRequired();
+        builder.Property(record => record.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
+        builder.Property(record => record.ExpiresAt).HasColumnType("datetime2");
+
+        builder.HasIndex(record => record.KeyScope)
+            .IsUnique()
+            .HasDatabaseName("UX_IdempotencyRecords_KeyScope");
+
+        builder.HasIndex(record => record.CreatedAt)
+            .IsDescending()
+            .HasDatabaseName("IX_IdempotencyRecords_CreatedAt");
     }
 }

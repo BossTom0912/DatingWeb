@@ -13,12 +13,25 @@ public sealed class CoupleDisconnectionRequest : Entity
     public Guid? AdminReviewedByUserId { get; private set; }
     public string? AdminDecisionReason { get; private set; }
     public CoupleDisconnectionRequestStatus Status { get; private set; } = CoupleDisconnectionRequestStatus.PendingPartnerApproval;
+    public bool IsOpen { get; private set; } = true;
     public DateTime CreatedAt { get; private set; }
     public DateTime? RespondedAt { get; private set; }
     public DateTime? AdminReviewedAt { get; private set; }
+    public DateTime? PartnerDeadlineAt { get; private set; }
+    public DateTime? ExpiresAt { get; private set; }
     public byte[] RowVersion { get; private set; } = [];
 
-    public static CoupleDisconnectionRequest Create(Guid coupleId, Guid requestedByUserId, string requestReason, DateTime createdAt)
+    public bool IsUnresolved => Status is CoupleDisconnectionRequestStatus.PendingPartnerApproval
+        or CoupleDisconnectionRequestStatus.PartnerRejected
+        or CoupleDisconnectionRequestStatus.PendingAdminReview;
+
+    public static CoupleDisconnectionRequest Create(
+        Guid coupleId,
+        Guid requestedByUserId,
+        string requestReason,
+        DateTime createdAt,
+        DateTime partnerDeadlineAt,
+        DateTime expiresAt)
     {
         return new CoupleDisconnectionRequest
         {
@@ -27,8 +40,16 @@ public sealed class CoupleDisconnectionRequest : Entity
             RequestedByUserId = requestedByUserId,
             RequestReason = requestReason,
             Status = CoupleDisconnectionRequestStatus.PendingPartnerApproval,
-            CreatedAt = createdAt
+            IsOpen = true,
+            CreatedAt = createdAt,
+            PartnerDeadlineAt = partnerDeadlineAt,
+            ExpiresAt = expiresAt
         };
+    }
+
+    public static CoupleDisconnectionRequest Create(Guid coupleId, Guid requestedByUserId, string requestReason, DateTime createdAt)
+    {
+        return Create(coupleId, requestedByUserId, requestReason, createdAt, createdAt.AddHours(72), createdAt.AddDays(7));
     }
 
     public void Respond(Guid respondedByUserId, string reason, bool approve, DateTime respondedAt)
@@ -41,9 +62,17 @@ public sealed class CoupleDisconnectionRequest : Entity
         RespondedByUserId = respondedByUserId;
         PartnerReason = reason;
         RespondedAt = respondedAt;
-        Status = approve
-            ? CoupleDisconnectionRequestStatus.PartnerApproved
-            : CoupleDisconnectionRequestStatus.PartnerRejected;
+        if (approve)
+        {
+            Status = CoupleDisconnectionRequestStatus.PartnerApproved;
+            IsOpen = false;
+        }
+        else
+        {
+            Status = CoupleDisconnectionRequestStatus.PartnerRejected;
+            IsOpen = true;
+            // ExpiresAt remains the original 7-day snapshot
+        }
     }
 
     public void EscalateToAdmin()
@@ -54,6 +83,32 @@ public sealed class CoupleDisconnectionRequest : Entity
         }
 
         Status = CoupleDisconnectionRequestStatus.PendingAdminReview;
+        IsOpen = true;
+        ExpiresAt = null; // Admin reviews do not expire
+    }
+
+    public void Withdraw(DateTime withdrawnAt)
+    {
+        if (!IsUnresolved)
+        {
+            throw new InvalidOperationException("Only an unresolved couple disconnection request can be withdrawn.");
+        }
+
+        Status = CoupleDisconnectionRequestStatus.Withdrawn;
+        IsOpen = false;
+        RespondedAt ??= withdrawnAt;
+    }
+
+    public void Expire(DateTime expiredAt)
+    {
+        if (Status is not CoupleDisconnectionRequestStatus.PendingPartnerApproval and not CoupleDisconnectionRequestStatus.PartnerRejected)
+        {
+            throw new InvalidOperationException("Only a pending partner approval or partner rejected request can expire.");
+        }
+
+        Status = CoupleDisconnectionRequestStatus.Expired;
+        IsOpen = false;
+        RespondedAt ??= expiredAt;
     }
 
     public void ReviewByAdmin(Guid adminUserId, string reason, bool approve, DateTime reviewedAt)
@@ -66,6 +121,7 @@ public sealed class CoupleDisconnectionRequest : Entity
         AdminReviewedByUserId = adminUserId;
         AdminDecisionReason = reason;
         AdminReviewedAt = reviewedAt;
+        IsOpen = false;
         Status = approve
             ? CoupleDisconnectionRequestStatus.AdminApproved
             : CoupleDisconnectionRequestStatus.AdminRejected;
