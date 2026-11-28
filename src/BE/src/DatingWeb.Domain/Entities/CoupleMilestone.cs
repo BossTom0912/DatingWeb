@@ -10,4 +10,27 @@ public sealed class CoupleMilestone : Entity
     public DateOnly TargetDate { get; private set; }
     public DateTime? CompletedAt { get; private set; }
     public DateTime CreatedAt { get; private set; }
+
+    public static CoupleMilestone Create(
+        Guid coupleId,
+        string title,
+        DateOnly targetDate,
+        Guid? templateId,
+        DateTime createdAt)
+    {
+        return new CoupleMilestone
+        {
+            Id = Guid.NewGuid(),
+            CoupleId = coupleId,
+            Title = title,
+            TargetDate = targetDate,
+            TemplateId = templateId,
+            CreatedAt = createdAt
+        };
+    }
+
+    public void MarkCompleted(DateTime completedAt)
+    {
+        CompletedAt ??= completedAt;
+    }
 }
