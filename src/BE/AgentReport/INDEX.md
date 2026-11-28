@@ -13,7 +13,7 @@ Cập nhật gói giao việc: 23/11/2026. Đây là trạng thái điều phố
 | G06 Piggy | 3 | READY FOR REVIEW | Chưa review | G06-piggy-bank.md |
 | G09 lượt A tích hợp BE | 4 | NOT STARTED | Chưa review | G09-integration.md |
 | G07 Dashboard/Notification | 4 | READY FOR REVIEW | Chưa review | G07-dashboard-notifications.md |
-| G08 FE | 5 | NOT STARTED | Chưa review | G08-frontend-integration.md |
+| G08 FE | 5 | READY FOR REVIEW | Chưa review | G08-frontend-integration.md |
 | G09 lượt B QA | 6 | NOT STARTED | Chưa review | G09-final-qa.md |
 
 Mỗi agent chỉ cập nhật dòng của mình cùng baseline/branch/diff, report/evidence và blocker tương ứng. Dùng IN PROGRESS, READY FOR REVIEW, BLOCKED hoặc NEEDS FIX khi thích hợp; không ghi DONE/PASS cho task chỉ từ build thành công.
