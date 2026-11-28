@@ -12,7 +12,7 @@ Cập nhật gói giao việc: 23/11/2026. Đây là trạng thái điều phố
 | G05 Date (Lượt 2) | 3 | READY FOR REVIEW | CẦN SỬA (Codex L1) ➔ Chờ re-review (L2) | G05-date-planner.md |
 | G06 Piggy | 3 | READY FOR REVIEW | Chưa review | G06-piggy-bank.md |
 | G09 lượt A tích hợp BE | 4 | NOT STARTED | Chưa review | G09-integration.md |
-| G07 Dashboard/Notification | 4 | NOT STARTED | Chưa review | G07-dashboard-notifications.md |
+| G07 Dashboard/Notification | 4 | READY FOR REVIEW | Chưa review | G07-dashboard-notifications.md |
 | G08 FE | 5 | NOT STARTED | Chưa review | G08-frontend-integration.md |
 | G09 lượt B QA | 6 | NOT STARTED | Chưa review | G09-final-qa.md |
 

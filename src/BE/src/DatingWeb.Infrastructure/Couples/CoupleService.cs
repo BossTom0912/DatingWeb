@@ -67,8 +67,7 @@ public sealed class CoupleService : ICoupleService
                 member.MemberRole.ToString()))
             .ToArrayAsync(cancellationToken);
 
-        var today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
-        var daysTogether = Math.Max(1, today.DayNumber - currentCouple.RelationshipStartDate.DayNumber + 1);
+        var daysTogether = DaysTogetherCalculator.Calculate(currentCouple.RelationshipStartDate, _timeProvider);
         return ApplicationResult<CurrentCoupleResponse>.Success(new CurrentCoupleResponse(currentCouple.Id, currentCouple.DisplayName, currentCouple.RelationshipStartDate, daysTogether, currentCouple.Status.ToString(), members));
     }
 
@@ -123,7 +122,7 @@ public sealed class CoupleService : ICoupleService
             var endDate = couple.DisconnectedAt.HasValue
                 ? DateOnly.FromDateTime(couple.DisconnectedAt.Value)
                 : DateOnly.FromDateTime(couple.UpdatedAt ?? couple.CreatedAt);
-            var daysTogether = Math.Max(1, endDate.DayNumber - couple.RelationshipStartDate.DayNumber + 1);
+            var daysTogether = DaysTogetherCalculator.Calculate(couple.RelationshipStartDate, endDate);
 
             membersByCouple.TryGetValue(couple.Id, out var coupleMembers);
             items.Add(new CoupleHistorySummaryResponse(
@@ -193,7 +192,7 @@ public sealed class CoupleService : ICoupleService
             endDate = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
         }
 
-        var daysTogether = Math.Max(1, endDate.DayNumber - couple.RelationshipStartDate.DayNumber + 1);
+        var daysTogether = DaysTogetherCalculator.Calculate(couple.RelationshipStartDate, endDate);
 
         return ApplicationResult<CoupleDetailResponse>.Success(new CoupleDetailResponse(
             couple.Id,
