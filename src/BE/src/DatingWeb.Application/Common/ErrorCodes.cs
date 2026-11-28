@@ -121,4 +121,7 @@ public static class ErrorCodes
     public const string PiggyGoalConcurrencyConflict = "PIGGY_GOAL_CONCURRENCY_CONFLICT";
     public const string PiggyTransactionNotFound = "PIGGY_TRANSACTION_NOT_FOUND";
     public const string PiggyCoupleReadonly = "PIGGY_COUPLE_READONLY";
+
+    public const string NotificationNotFound = "NOTIFICATION_NOT_FOUND";
+    public const string NotificationNotOwner = "NOTIFICATION_NOT_OWNER";
 }
