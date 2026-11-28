@@ -126,12 +126,14 @@ public class SqlServerDatabaseFixtureCleanupTests : IAsyncLifetime
             Directory.CreateDirectory(migrationsDir);
             var realScriptsDir = SqlServerDatabaseFixture.FindScriptsRootPath();
 
-            // Copy baseline and pre-patches
+            // Copy baseline, pre-patches, and all existing versioned migrations
             File.Copy(Path.Combine(realScriptsDir, "DB_DATINGWEB_V1.sql"), Path.Combine(tempDir, "DB_DATINGWEB_V1.sql"));
             File.Copy(Path.Combine(realScriptsDir, "2026-07-13-add-pending-registrations.sql"), Path.Combine(tempDir, "2026-07-13-add-pending-registrations.sql"));
             File.Copy(Path.Combine(realScriptsDir, "2026-07-15-add-couple-disconnection-requests.sql"), Path.Combine(tempDir, "2026-07-15-add-couple-disconnection-requests.sql"));
-            File.Copy(Path.Combine(realScriptsDir, "migrations", "2026-11-20-01-g01-core-idempotency-audit-settings.sql"), Path.Combine(migrationsDir, "2026-11-20-01-g01-core-idempotency-audit-settings.sql"));
-            File.Copy(Path.Combine(realScriptsDir, "migrations", "2026-11-20-02-g02-couple-lifecycle.sql"), Path.Combine(migrationsDir, "2026-11-20-02-g02-couple-lifecycle.sql"));
+            foreach (var migrationFile in Directory.GetFiles(Path.Combine(realScriptsDir, "migrations"), "*.sql"))
+            {
+                File.Copy(migrationFile, Path.Combine(migrationsDir, Path.GetFileName(migrationFile)));
+            }
 
             // Add faulty migration that causes SQL error during migration execution (AFTER database creation)
             File.WriteAllText(Path.Combine(migrationsDir, "9999-99-99-faulty-script.sql"), "SYNTAX_ERROR_CAUSING_MIGRATION_FAILURE_ON_PURPOSE;");

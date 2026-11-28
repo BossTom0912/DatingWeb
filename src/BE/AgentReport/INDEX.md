@@ -7,9 +7,9 @@ Cập nhật gói giao việc: 23/11/2026. Đây là trạng thái điều phố
 | G00 Contract/BA (Lượt 6 - R5) | 0 | READY FOR REVIEW | CẦN SỬA (L5) ➔ Chờ re-review (L6) | G00-contract-baseline.md |
 | G01 Foundation (Lượt 5) | 1 | READY FOR REVIEW | CẦN SỬA (L4) ➔ Chờ re-review (L5) | G01-foundation.md |
 | G02 Couple (Lượt 4) | 2 | READY FOR REVIEW | CẦN SỬA (L3) ➔ Chờ re-review (L4) | G02-couple-lifecycle.md |
-| G03 Memory/File | 3 | NOT STARTED | Chưa review | G03-memory-files.md |
-| G04 Food | 3 | NOT STARTED | Chưa review | G04-food-roulette.md |
-| G05 Date | 3 | NOT STARTED | Chưa review | G05-date-planner.md |
+| G03 Memory/File (Lượt 2) | 3 | READY FOR REVIEW | CẦN SỬA (Codex L1) ➔ Chờ re-review (L2) | G03-memory-files.md |
+| G04 Food (Lượt 3) | 3 | READY FOR REVIEW | CẦN SỬA (Codex L2) ➔ Chờ re-review (L3) | G04-food-roulette.md |
+| G05 Date (Lượt 2) | 3 | READY FOR REVIEW | CẦN SỬA (Codex L1) ➔ Chờ re-review (L2) | G05-date-planner.md |
 | G06 Piggy | 3 | NOT STARTED | Chưa review | G06-piggy-bank.md |
 | G09 lượt A tích hợp BE | 4 | NOT STARTED | Chưa review | G09-integration.md |
 | G07 Dashboard/Notification | 4 | NOT STARTED | Chưa review | G07-dashboard-notifications.md |

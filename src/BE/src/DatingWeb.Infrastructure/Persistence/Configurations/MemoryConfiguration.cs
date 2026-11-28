@@ -9,7 +9,12 @@ public sealed class MemoryConfiguration : IEntityTypeConfiguration<Memory>
 {
     public void Configure(EntityTypeBuilder<Memory> builder)
     {
-        builder.ToTable("Memories", "app");
+        builder.ToTable("Memories", "app", tableBuilder =>
+        {
+            tableBuilder.HasCheckConstraint(
+                "CK_Memories_Coordinates",
+                "CASE WHEN Latitude IS NULL AND Longitude IS NULL THEN 1 WHEN Latitude IS NOT NULL AND Longitude IS NOT NULL AND Latitude >= -90.000000 AND Latitude <= 90.000000 AND Longitude >= -180.000000 AND Longitude <= 180.000000 THEN 1 ELSE 0 END = 1");
+        });
 
         builder.HasKey(memory => memory.Id)
             .HasName("PK_Memories");
@@ -27,7 +32,7 @@ public sealed class MemoryConfiguration : IEntityTypeConfiguration<Memory>
 
         builder.Property(memory => memory.LocationName)
             .HasMaxLength(250)
-            .IsRequired();
+            .IsRequired(false);
 
         builder.Property(memory => memory.Latitude)
             .HasPrecision(9, 6);
