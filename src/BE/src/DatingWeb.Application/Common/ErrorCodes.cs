@@ -113,9 +113,12 @@ public static class ErrorCodes
     public const string PiggyGoalNotFound = "PIGGY_GOAL_NOT_FOUND";
     public const string PiggyGoalArchived = "PIGGY_GOAL_ARCHIVED";
     public const string PiggyGoalCompletedTransactionBlocked = "PIGGY_GOAL_COMPLETED_TRANSACTION_BLOCKED";
+    public const string PiggyGoalCurrencyLocked = "PIGGY_GOAL_CURRENCY_LOCKED";
+    public const string PiggyAmountExceedsTarget = "PIGGY_AMOUNT_EXCEEDS_TARGET";
     public const string PiggyTransactionTypeInvalid = "PIGGY_TRANSACTION_TYPE_INVALID";
     public const string PiggyAmountInvalid = "PIGGY_AMOUNT_INVALID";
     public const string PiggyCurrentAmountNegative = "PIGGY_CURRENT_AMOUNT_NEGATIVE";
     public const string PiggyGoalConcurrencyConflict = "PIGGY_GOAL_CONCURRENCY_CONFLICT";
     public const string PiggyTransactionNotFound = "PIGGY_TRANSACTION_NOT_FOUND";
+    public const string PiggyCoupleReadonly = "PIGGY_COUPLE_READONLY";
 }
