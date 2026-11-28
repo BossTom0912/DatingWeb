@@ -4,7 +4,7 @@
 
 Created date: 2026-07-12
 Owner: Tom
-Status: Draft for review
+Status: G09 Reconciled (28/11/2026) — Verified via SQL/concurrency/E2E (2 QA20_21 fails & CORS Expose-Header open)
 
 ## 1. Purpose
 

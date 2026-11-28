@@ -11,10 +11,10 @@ Cập nhật gói giao việc: 23/11/2026. Đây là trạng thái điều phố
 | G04 Food (Lượt 3) | 3 | READY FOR REVIEW | CẦN SỬA (Codex L2) ➔ Chờ re-review (L3) | G04-food-roulette.md |
 | G05 Date (Lượt 2) | 3 | READY FOR REVIEW | CẦN SỬA (Codex L1) ➔ Chờ re-review (L2) | G05-date-planner.md |
 | G06 Piggy | 3 | READY FOR REVIEW | Chưa review | G06-piggy-bank.md |
-| G09 lượt A tích hợp BE | 4 | NOT STARTED | Chưa review | G09-integration.md |
+| G09 lượt A tích hợp BE | 4 | READY FOR REVIEW (CẦN SỬA - 5 open integration findings) | Chưa review | G09-integration.md |
 | G07 Dashboard/Notification | 4 | READY FOR REVIEW | Chưa review | G07-dashboard-notifications.md |
 | G08 FE | 5 | READY FOR REVIEW | Chưa review | G08-frontend-integration.md |
-| G09 lượt B QA | 6 | NOT STARTED | Chưa review | G09-final-qa.md |
+| G09 lượt B QA | 6 | READY FOR REVIEW (CẦN SỬA - QA20_21 FAIL, CORS Expose-Headers, SMTP/Word-render BLOCKED) | Chưa review | G09-final-qa.md |
 
 Mỗi agent chỉ cập nhật dòng của mình cùng baseline/branch/diff, report/evidence và blocker tương ứng. Dùng IN PROGRESS, READY FOR REVIEW, BLOCKED hoặc NEEDS FIX khi thích hợp; không ghi DONE/PASS cho task chỉ từ build thành công.
 

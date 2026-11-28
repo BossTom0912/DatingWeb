@@ -13,8 +13,8 @@ from docx.shared import Inches, Pt, RGBColor
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_DIR = ROOT / "docs" / "requirement"
 OUTPUT_PATH = OUTPUT_DIR / "DatingWeb_Requirement_Document_V1.docx"
-REVIEW_DATE = "17/11/2026"
-REVIEW_COMMIT = "d4593de"
+REVIEW_DATE = "28/11/2026"
+REVIEW_COMMIT = "4c5865d"
 
 
 def set_cell_shading(cell, fill: str) -> None:
@@ -167,8 +167,12 @@ def add_title_page(doc: Document) -> None:
     run.font.size = Pt(16)
     run.font.color.rgb = RGBColor(0, 0, 0)
 
-    add_paragraph(doc, "Tiến độ backend và các luồng cần hoàn thiện")
-    add_paragraph(doc, "Phần lớn Auth, Profile và Couple core đã có API/service. Luồng USER chưa hoàn thiện toàn bộ; các tính năng couple và kiểm thử tích hợp còn cần triển khai.")
+    add_paragraph(doc, "Tiến độ backend/frontend Phase 1/2 và đối chiếu kiểm thử độc lập (G09)")
+    add_paragraph(
+        doc,
+        "Mã nguồn Phase 1/2 BE (G01–G07) và tích hợp FE (G08) đã có mặt trên nhánh g08-frontend-integration-tom; Phase 3 (Report/Support/Full Staff) vẫn là backlog. "
+        "Các đợt G00–G08 hiện ở trạng thái READY FOR REVIEW trên INDEX.md (chưa ghi nhận Codex Đạt) và còn 2 SQL test fail ở QA20_21 cùng finding CORS X-Cache-Lookup."
+    )
 
     doc.add_paragraph()
     add_table(
@@ -179,11 +183,11 @@ def add_title_page(doc: Document) -> None:
             ["Tác giả", "Tom"],
             ["Ngày tạo", "12/07/2026"],
             ["Ngày cập nhật", REVIEW_DATE],
-            ["Commit đối chiếu", REVIEW_COMMIT + " trên nhánh main"],
-            ["Vai trò thực hiện", "Solo project: FE, BE, PM, BA, Tester"],
+            ["Commit đối chiếu", REVIEW_COMMIT + " trên nhánh g08-frontend-integration-tom"],
+            ["Vai trò thực hiện", "Solo project (Tom) + Codex/Gemini G00–G09"],
             ["Backend", ".NET 8, ASP.NET Core, SQL Server, Clean Architecture"],
-            ["Frontend", "React/Vite prototype tại src/FE/aura-of-intimacy"],
-            ["Trạng thái", "Cuối Phase 1; Phase 2 chưa có API nghiệp vụ đầy đủ. Tiến độ được đánh giá riêng cho backend."],
+            ["Frontend", "React/Vite tích hợp API thật tại src/FE/aura-of-intimacy (Demo tách biệt)"],
+            ["Trạng thái", "Phase 1/2 BE+FE đã tích hợp code (chờ owner fix QA findings & Codex review Đạt). Phase 3 giữ nguyên backlog."],
         ],
         [1.9, 4.4],
     )
@@ -267,7 +271,7 @@ def add_domain_and_status(doc: Document) -> None:
             ["Disconnect request", "PartnerRejected", "Đã có flow: partner từ chối; requester có thể escalate."],
             ["Disconnect request", "PendingAdminReview", "Đã có flow: chờ Admin xét duyệt; couple vẫn Active."],
             ["Disconnect request", "AdminApproved / AdminRejected", "Đã có flow: Admin đồng ý thì disconnect; từ chối thì couple vẫn Active."],
-            ["Disconnect request", "Withdrawn / Expired", "Enum đã có; chưa có flow/API rút yêu cầu hoặc hết hạn."],
+            ["Disconnect request", "Withdrawn / Expired", "Đã có flow/API withdraw và background expiry worker 5 phút (D01)."],
             ["DatePlan", "Draft / Planned / Done / Cancelled / Archived", "Vòng đời kế hoạch hẹn hò."],
             ["PiggyBankGoal", "Active / Completed / Archived", "Vòng đời mục tiêu tiết kiệm."],
             ["Report", "Pending / Reviewing / Resolved / Rejected", "Vòng đời xử lý báo cáo."],
@@ -345,8 +349,8 @@ def add_flows(doc: Document) -> None:
     }
     for title, steps in flows.items():
         add_heading(doc, title, 2)
-        if title in ("7.4 Piggy Bank", "7.5 Report và support"):
-            add_paragraph(doc, "Flow mục tiêu; chưa có controller/service nghiệp vụ tương ứng trong backend hiện tại.")
+        if title == "7.5 Report và support":
+            add_paragraph(doc, "Flow mục tiêu Phase 3 (Backlog); chưa có controller/service nghiệp vụ tương ứng trong backend V1.")
         add_numbered(doc, steps)
 
 
@@ -536,31 +540,36 @@ def add_testing_and_approval(doc: Document) -> None:
 def add_implementation_progress(doc: Document) -> None:
     add_heading(doc, "14. Trạng Thái Triển Khai Ngày 17 11 2026")
     add_paragraph(doc, f"Mốc đối chiếu: {REVIEW_DATE}, nhánh main, commit {REVIEW_COMMIT} ngày 09/11/2026. Phần đánh giá tiến độ chỉ xét backend; giao diện hoặc dữ liệu localStorage không được dùng làm bằng chứng backend đã hoàn thiện.")
-    add_labeled_paragraph(doc, "Đánh giá", "Phần lớn Auth, Profile, Aura ID và Couple core đã có API/service. Dự án đang cuối Phase 1; chưa thể đánh dấu toàn bộ luồng USER hoặc MVP đã hoàn thiện. Dashboard tổng hợp, các feature couple và bằng chứng E2E còn thiếu.")
+    add_labeled_paragraph(
+        doc,
+        "Đánh giá đối chiếu (28/11/2026 - G09)",
+        "BE Phase 1/2 (G01–G07) và FE integration (G08) đã có implementation và test tại 4c5865d: build 0 warning/0 error, UnitTests 179/179 PASS, IntegrationTests 75/77 PASS (2 FAIL tại QA20_21 do hardcoded DateTime.UtcNow vs FakeTime=2026-11-24), "
+        "FE lint/build PASS, G09 E2E (18 API/SQL + 11 2-session Edge browser checks) PASS trừ finding CORS missing Expose-Headers X-Cache-Lookup. SMTP Gmail thật giữ NOT RUN / BLOCKED (đã test bằng loopback fake SMTP). INDEX G00–G08 chưa ghi nhận Codex Đạt. Phase 3 giữ nguyên backlog."
+    )
     add_paragraph(doc, "Trạng thái triển khai gồm Đã có API/service, Một phần và Chỉ có nền tảng dữ liệu. Trạng thái kiểm chứng được ghi độc lập: build đạt không thay thế test nghiệp vụ, SQL Server, SMTP, phân quyền hoặc concurrency.")
-    add_table(doc, ["Nhóm", "Triển khai BE", "Phần còn thiếu", "Kiểm chứng"], [
-        ["Nền tảng", "Một phần", "Có 5 layer, DbContext, mappings, JWT, policy, Swagger và SQL scripts. Chưa có EF migrations được lưu.", "Build đạt; chưa xác minh khởi tạo DB mới."],
-        ["Auth và OTP", "Đã có API/service", "Register, verify, resend, login, refresh, logout, logout-all đã có. Chưa có Admin force logout.", "Chưa xác minh SMTP/SQL và E2E hiện tại."],
-        ["Profile và Aura ID", "Đã có API/service", "Get/update profile, lookup/regenerate Aura ID đã có; cần test ownership, pending invitation và avatar file.", "Chưa có kết quả test nghiệp vụ hiện tại."],
-        ["Invitation", "Đã có API/service", "Send/list/accept/reject/cancel đã có. Cần kiểm thử duplicate, expiry và concurrent accept.", "Chưa chạy lại E2E/concurrency."],
-        ["Couple và disconnect", "Một phần", "Current couple và request/respond/escalate/Admin decision đã có. Thiếu history, withdraw, expiry/cooldown, notification và audit đầy đủ.", "Có script E2E; chưa chạy trong đợt này."],
-        ["Dashboard tổng hợp", "Một phần", "Current couple trả members, ngày bắt đầu và days together. Chưa có GET /api/dashboard, feature summaries và milestone tổng hợp.", "Chưa có API tổng hợp để nghiệm thu."],
-        ["Memory Map", "Chỉ có nền tảng dữ liệu", "Có entity/mapping; thiếu CRUD, favorite, list/filter và upload/ownership service.", "Chưa kiểm thử API nghiệp vụ."],
-        ["Food Roulette", "Chỉ có nền tảng dữ liệu", "Có entity/mapping; thiếu CRUD, quay món và đọc lịch sử spin.", "Chưa kiểm thử API nghiệp vụ."],
-        ["Date Planner", "Chỉ có nền tảng dữ liệu", "Có entity/mapping; thiếu plan, activity, checklist, diary và status APIs.", "Chưa kiểm thử API nghiệp vụ."],
-        ["Piggy Bank", "Chỉ có nền tảng dữ liệu", "Có entity/mapping và RowVersion goal; thiếu goal/ledger service và transaction/concurrency handling.", "Chưa kiểm thử API nghiệp vụ."],
-        ["Notification", "Chỉ có nền tảng dữ liệu", "Có entity/mapping, tạo NotificationSetting khi verify; chưa có list/read API và sinh event notification.", "Chưa kiểm thử luồng notification."],
-        ["Report và Support", "Chỉ có nền tảng dữ liệu", "Chưa có API/service cho USER hoặc queue/decision/reply của Manager. Giữ ở Phase 3.", "Chưa có flow nghiệp vụ để nghiệm thu."],
-        ["Admin và Manager", "Một phần", "Có role/policy và Admin disconnect decision; thiếu quản trị user/setting/report/support/audit đầy đủ.", "Chưa kiểm thử quyền vận hành hiện tại."],
-    ], [1.15, 1.15, 2.8, 1.4])
+    add_table(doc, ["Nhóm", "Triển khai BE/FE", "Phạm vi đã có / Còn mở", "Kiểm chứng (G09)"], [
+        ["Nền tảng", "Đã có API/service & Runner", "5 layer, DbContext, JWT, policy, Swagger, SqlMigrationRunner (V1 + 2 pre-patches + 01..06), IdempotencyService, AuditWriter, TransactionLockHelper.", "Build đạt; QA-23 fresh/upgrade/rerun PASS. Finding: AuthService UtcNow & CORS Expose-Headers."],
+        ["Auth và OTP", "Đã có API/service & FE", "Register, verify, resend, login, refresh, logout, logout-all. Admin force logout giữ Phase 3.", "QA-01 HTTP/SQL/Fake-SMTP PASS; real Gmail SMTP NOT RUN / BLOCKED."],
+        ["Profile và Aura ID", "Đã có API/service & FE", "Get/update profile, lookup/regenerate Aura ID, Avatar Upload + AuthImage blob.", "QA-12 avatar isolation/ownership PASS."],
+        ["Invitation", "Đã có API/service & FE", "Send/list/accept/reject/cancel, NotificationWriter. Lazy expiry khi đọc/phản hồi.", "Unit + QA02/QA03 concurrency SQL + G09 2-session E2E PASS."],
+        ["Couple và disconnect", "Đã có API/service & FE", "Request/respond/escalate/withdraw/Admin decision, worker 5 phút, 7d cooldown, history read-only.", "QA04..08 SQL (FakeTimeProvider) + RBAC + G09 History/Reconnect PASS."],
+        ["Dashboard tổng hợp", "Đã có API/service & FE", "GET /api/dashboard (hasActiveCouple, couple, partner, daysTogether, summaries, milestones 90 ngày).", "Unit PASS; QA20_21 SQL test FAIL 2/3 (UtcNow vs FakeTime=2026-11-24, owner G07)."],
+        ["Memory Map", "Đã có API/service & FE", "MemoriesController + FilesController + LocalFileContentStore (CoupleOnly/Private, optional GPS, G03↔G05 wiring).", "Unit + QA09/12/18/19 SQL + G09 2-session E2E PASS."],
+        ["Food Roulette", "Đã có API/service & FE", "FoodCategories/FoodItems/FoodRoulette + CryptoRandomizer + Idempotency-Key.", "Unit + QA13/14/18/19 SQL + G09 E2E PASS. Finding: CORS thiếu Expose X-Cache-Lookup."],
+        ["Date Planner", "Đã có API/service & FE", "DatePlans/Activities (HH:mm:ss local)/Checklist freeze/Diary visibility/Cover file.", "Unit + QA09/11/15/18/19 SQL + G09 2-session E2E PASS."],
+        ["Piggy Bank", "Đã có API/service & FE", "PiggyBankGoals/Transactions + RowVersion concurrency + Idempotency-Key + options.", "Unit + QA14/16/17/18/19 SQL + G09 409 confirm E2E PASS (cần CORS header expose)."],
+        ["Notification", "Đã có API/service & FE", "Notifications list/read/read-all, Settings GET/PUT, UX_Notifications_Event_Recipient dedupe.", "QA21 AtomicRollback (6/6) + G09 E2E PASS; QA20_21 FAIL 2/3 cùng lỗi FakeTime G07."],
+        ["Report và Support", "Phase 3 Backlog", "Chưa có API/service cho USER hoặc queue/decision/reply của Manager. Giữ nguyên ở Phase 3.", "QA-24 xác nhận endpoint trả 404 ngoài phạm vi V1."],
+        ["Admin và Manager", "Chỉ phần Disconnect & RBAC", "Role/policy, Admin disconnect decision có code; Admin user/setting/report/support/audit CRUD giữ Phase 3.", "RBAC 403 USER/MANAGER, 404 outsider PASS."],
+    ], [1.15, 1.15, 2.6, 1.6])
     add_heading(doc, "14.1 Bằng chứng và giới hạn kiểm chứng", 2)
     add_bullets(doc, [
-        "Build backend đã được chạy trong lần review ngày 17/11/2026: dotnet build DatingWeb.sln --no-restore --nologo; thành công, 0 warning, 0 error. Kết quả này chỉ chứng minh biên dịch.",
-        "tests/e2e/couple-disconnect-e2e.ps1 có kịch bản login hai user, pair, request disconnect, partner approve và xác nhận cả hai không còn current couple. Chưa chạy trong đợt này; chưa có biến tài khoản E2E trong phiên review.",
-        "Chưa xác minh cấu hình SQL Server/SMTP hiệu lực hoặc gửi OTP thành công ở môi trường hiện tại. Không suy diễn SMTP đang lỗi chỉ từ trạng thái ghi ngày 09/11; thông tin cấu hình local không được đưa vào tài liệu.",
-        "Repository chưa có project unit/integration test cho BE. Script E2E hiện có chưa bao phủ partner reject, Admin decision, history, read-only, truy cập chéo couple và concurrency.",
-        "Nguồn đối chiếu code: DatingWeb.Api/Controllers; Infrastructure/Auth, Profile, CoupleInvitations và Couples; Persistence/Configurations và các enum/entity trong Domain.",
-        "Nguồn yêu cầu: mvp-scope-v1.md, backend-business-rules-v1.md, api-contract-v1.md, use-cases-detail-v1.md, acceptance-criteria-v1.md và non-functional-requirements-v1.md. Nội dung yêu cầu được đối chiếu với code trước khi gắn nhãn đã có.",
+        "Build BE/FE đã chạy lại ngày 28/11/2026 trên nhánh g08-frontend-integration-tom (4c5865d): dotnet build 0 warning/0 error; UnitTests 179/179 PASS; FE tsc --noEmit & vite build PASS.",
+        "IntegrationTests SQL Server chạy trên DB test tách biệt (MASTER TEST_SQL_CONNECTION_STRING): 75/77 PASS, 2 FAIL tại QA20_21 do test helper PairUsersAsync dùng DateTime.UtcNow > FakeTime (2026-11-24). Tất cả test DB đã được dọn sạch (0 DB sót).",
+        "G09 Independent E2E (Edge CDP 2 phiên + HTTP API + loopback Fake SMTP): 18/18 API/SQL/BOLA/race checks và 11/11 browser checks PASS; phát hiện Program.cs thiếu WithExposedHeaders(X-Cache-Lookup) khiến browser cross-origin đọc header replay = null.",
+        "Giới hạn môi trường & gate: SMTP Gmail thật và tests/e2e/couple-disconnect-e2e.ps1 giữ NOT RUN / BLOCKED (không có mailbox test được cấp). AgentReport/INDEX.md hiện giữ G00–G08 ở READY FOR REVIEW (chưa ghi nhận Codex Đạt).",
+        "Nguồn đối chiếu code: src/BE/src/DatingWeb.* Controllers/Application/Infrastructure/Domain, src/BE/tests/*, src/FE/aura-of-intimacy/src/*, và AgentReport/G09-final-qa.md.",
+        "Phase 3 giữ nguyên Backlog: Reports, Support Tickets, Admin Users/Roles/Settings/Audit APIs không nằm trong đợt nghiệm thu Phase 1/2.",
     ])
 
 
@@ -569,7 +578,7 @@ def add_remaining_flows(doc: Document) -> None:
     add_paragraph(doc, "Các flow dưới đây là mục tiêu triển khai Phase 1/2 đã duyệt; contract DTO/validation chi tiết do G00 hoàn thiện trước khi code. Quyết định tại mục 16 và docs/implementation/approved-decisions-phase12.md thay thế phần định hướng V1 tương ứng. API chưa triển khai vẫn là yêu cầu, không phải bằng chứng endpoint đã hoạt động.")
 
     add_heading(doc, "15.1 Lịch sử couple và các nhánh disconnect", 2)
-    add_labeled_paragraph(doc, "Hiện trạng", "Đã có current couple, tạo request, partner respond, requester escalate và Admin decision. Chưa có controller/service history hoặc withdraw; enum Withdrawn/Expired không có phương thức chuyển trạng thái tương ứng. Chưa có expiry job/rule, cooldown sau AdminRejected, sinh notification hoặc ghi AuditLog cho quyết định.")
+    add_labeled_paragraph(doc, "Hiện trạng (4c5865d)", "Đã triển khai đầy đủ CoupleLifecycle (invite/accept/reject/cancel, disconnect request/respond/escalate/withdraw/Admin decision, CoupleDisconnectionExpiryWorker 5 phút, 7d cooldown, history & read-only, NotificationWriter và AuditLog). Lưu ý: invitation expiry vẫn dùng lazy check khi đọc/phản hồi; CoupleService dùng chuỗi literal thay vì NotificationEventNames.")
     add_labeled_paragraph(doc, "Actor và điều kiện", "USER xem các couple mình từng tham gia; active member được mở request; chỉ requester rút hoặc escalate; chỉ partner còn lại respond. Admin review sử dụng quyền CanManageUsers hiện có; cần kiểm thử ADMIN được phép và USER/MANAGER thông thường bị chặn.")
     add_numbered(doc, [
         "History mục tiêu: xác định USER từ token, truy vấn các membership active/lịch sử của chính user, trả danh sách có phân trang; former member được đọc dữ liệu chung thuộc couple cũ theo visibility, người ngoài không được truy cập.",
@@ -582,7 +591,7 @@ def add_remaining_flows(doc: Document) -> None:
     add_labeled_paragraph(doc, "Nghiệm thu", "History chỉ chứa couple của user; withdraw/expiry không disconnect; cooldown chặn đúng yêu cầu; partner/Admin approve cập nhật atomically; đọc lịch sử được phép nhưng ghi shared data bị chặn; hai user reconnect nhận ID mới. Có audit/notification đúng quyền và không gửi trùng khi retry.")
 
     add_heading(doc, "15.2 Dashboard tổng hợp", 2)
-    add_labeled_paragraph(doc, "Hiện trạng", "GET /api/couples/current đã trả couple, members, relationshipStartDate và daysTogether; chưa có GET /api/dashboard, truy vấn feature summaries hoặc upcoming milestones.")
+    add_labeled_paragraph(doc, "Hiện trạng (4c5865d)", "Đã triển khai GET /api/dashboard (DashboardController/DashboardService); đang có 2 SQL test fail tại QA20_21 do test helper truyền DateTime.UtcNow vượt FakeTime (2026-11-24).")
     add_labeled_paragraph(doc, "Actor và điều kiện", "USER đã xác thực. Dữ liệu dashboard mặc định thuộc active couple của chính user; lịch sử couple đi qua flow history riêng.")
     add_numbered(doc, [
         "Xác định user và active couple; nếu chưa ghép đôi, trả trạng thái hasActiveCouple = false, không trả lỗi server hoặc lộ dữ liệu couple khác.",
@@ -597,27 +606,27 @@ def add_remaining_flows(doc: Document) -> None:
     add_paragraph(doc, "Quyền chung mục tiêu: active member mới được ghi; former member chỉ đọc history theo visibility. List cho phép coupleId tùy chọn để chọn history, mặc định active couple; create lấy couple từ user hiện tại. Lookup ID phải kiểm tra membership và cha/con. Shared write kiểm tra Active và khóa couple row trong cùng transaction với ghi để không vượt qua disconnect. List dùng phân trang, filter/sort whitelist; MANAGER/ADMIN không mặc định đọc private content.")
 
     add_heading(doc, "15.3.1 Memory Map", 3)
-    add_labeled_paragraph(doc, "Hiện trạng", "Có Memory, MemoryImage, MemoryTag, UploadedFile và EF mappings. Chưa có controller/service/DTO nghiệp vụ CRUD, favorite hoặc upload.")
+    add_labeled_paragraph(doc, "Hiện trạng (4c5865d)", "Đã triển khai MemoriesController/MemoryService và FilesController/FileStorageService/LocalFileContentStore; FE dùng AuthImage fetch Bearer + blob URL.")
     add_labeled_paragraph(doc, "Flow mục tiêu", "USER tạo memory với title, note, ngày, loại, địa điểm/tọa độ tùy chọn và fileIds; backend kiểm tra active membership, dữ liệu vị trí và quyền sử dụng file, rồi lưu. Hai member liệt kê/lọc/tìm kiếm, đọc chi tiết, sửa, favorite và soft-delete theo quyền.")
     add_labeled_paragraph(doc, "Quyền và file", "Private chỉ tác giả đọc/sửa; CoupleOnly tuân AllowPartnerEditMemory; chưa mở Public sharing. Favorite là cờ chung. Ảnh lưu ngoài webroot, đọc qua GET /api/files/{id}/content có authorization theo parent visibility; không gắn file couple cũ sang couple mới. Map x/y của FE không phải tọa độ GPS.")
     add_labeled_paragraph(doc, "API", "Đã mô tả nhưng chưa triển khai: GET/POST /api/memories; GET/PUT/DELETE /api/memories/{id}; POST /api/memories/{id}/favorite; POST /api/files. File upload là phụ thuộc cần có để nghiệm thu luồng ảnh.")
     add_labeled_paragraph(doc, "Nghiệm thu", "A tạo, B đọc/sửa được trong cùng active couple; C ngoài couple bị chặn kể cả biết ID/fileId. Favorite và lọc/phân trang đúng; soft-delete không hiện trong list; disconnected couple không ghi được. Upload kiểm tra extension, MIME, dung lượng và ownership theo policy.")
 
     add_heading(doc, "15.3.2 Food Roulette", 3)
-    add_labeled_paragraph(doc, "Hiện trạng", "Có FoodCategory, FoodItem, FoodRouletteSpin và mappings; chưa có CRUD, spin service hoặc API lịch sử.")
+    add_labeled_paragraph(doc, "Hiện trạng (4c5865d)", "Đã triển khai FoodCategories/FoodItems/FoodRouletteControllers và CryptoFoodRouletteRandomizer + Idempotency-Key (còn finding Program.cs thiếu WithExposedHeaders X-Cache-Lookup cho browser cross-origin).")
     add_labeled_paragraph(doc, "Flow mục tiêu", "USER thêm/sửa/soft-delete món thuộc active couple. Khi quay, backend chọn từ món hợp lệ của couple theo bộ lọc, lưu spin cùng món được chọn, actor và thời gian, rồi trả kết quả. Không có món hợp lệ thì trả lỗi FOOD_ROULETTE_EMPTY; không tạo lịch sử quay thành công giả.")
     add_labeled_paragraph(doc, "API", "Cần triển khai GET/POST /api/food-items; PUT/DELETE /api/food-items/{id}; GET /api/food-categories; POST/GET /api/food-roulette/spins. Server chọn đều trong tập hợp hợp lệ; spin lưu snapshot tên món. POST spin dùng Idempotency-Key UUID, retry không tạo lịch sử mới.")
     add_labeled_paragraph(doc, "Nghiệm thu", "Chỉ quay ra món thuộc tập hợp hợp lệ; list rỗng trả lỗi chuẩn; spin lưu đúng một lần cho thao tác thành công; partner đọc được lịch sử đúng couple. Chặn ghi/spin trên couple đã disconnect và truy cập chéo couple.")
 
     add_heading(doc, "15.3.3 Date Planner", 3)
-    add_labeled_paragraph(doc, "Hiện trạng", "Có DatePlan, DatePlanActivity, DatePlanChecklistItem, DatePlanDiaryNote và mappings; chưa có API/service nghiệp vụ. DiaryVisibility có CoupleOnly và Private.")
+    add_labeled_paragraph(doc, "Hiện trạng (4c5865d)", "Đã triển khai DatePlansController/DatePlanService (plan, activity HH:mm:ss local Asia/Ho_Chi_Minh, checklist freeze, diary visibility Private/CoupleOnly, G03 cover wiring).")
     add_labeled_paragraph(doc, "Flow mục tiêu", "USER tạo plan, thêm/sửa/xóa activity, thêm và tick checklist, chuyển trạng thái theo vòng đời hợp lệ; sau buổi hẹn ghi diary. CoupleOnly cho member có quyền đọc; Private chỉ tác giả đọc. Archived/read-only và quyền ghi sau disconnect phải được áp dụng ở service, không chỉ ở giao diện.")
     add_labeled_paragraph(doc, "API", "Cần triển khai plan list/detail/create/update/status; activity CRUD; checklist create/update/delete/complete; diary list/detail/create/update/soft-delete dưới plan. PlannedAt là UTC; activity startTime/endTime HH:mm:ss theo ngày local plan, timezone cấu hình Asia/Ho_Chi_Minh, chưa hỗ trợ qua ngày. Thay định hướng startAt/endAt chưa triển khai. Bổ sung budgetAmount/currencyCode vào entity/schema, không bỏ dữ liệu budget.")
     add_labeled_paragraph(doc, "Vòng đời", "Draft sang Planned/Cancelled/Archived; Planned sang Done/Cancelled/Archived; Done/Cancelled sang Archived. Core/activity/checklist chỉ sửa ở Draft/Planned; diary ghi khi Done, chỉ tác giả sửa/xóa; Archived và disconnected read-only. Progress từ checklist đã lưu, bằng 0 khi rỗng; không tin progress client.")
     add_labeled_paragraph(doc, "Nghiệm thu", "Tạo plan từ dữ liệu rỗng; checklist phản ánh trạng thái đã lưu; chuyển trạng thái sai bị từ chối. Activity/item/note phải thuộc đúng plan và couple. Partner không đọc được diary Private; former member chỉ đọc nội dung lịch sử đúng visibility, không thêm/sửa plan cũ.")
 
     add_heading(doc, "15.3.4 Piggy Bank", 3)
-    add_labeled_paragraph(doc, "Hiện trạng", "Có goal, transaction, enum loại giao dịch và RowVersion/mapping cho goal; chưa có service thực hiện ledger, API hoặc xử lý concurrency. RowVersion ở schema không chứng minh nghiệp vụ concurrency đã hoàn thành.")
+    add_labeled_paragraph(doc, "Hiện trạng (4c5865d)", "Đã triển khai PiggyBankController/PiggyBankService với RowVersion optimistic concurrency, Idempotency-Key replay và signed delta ledger (còn finding Program.cs thiếu WithExposedHeaders X-Cache-Lookup cho FE replay badge).")
     add_labeled_paragraph(doc, "Flow mục tiêu", "USER tạo goal với targetAmount, currency và targetDate. Contribution tăng số dư; Withdrawal giảm số dư; Adjustment điều chỉnh tăng/giảm kèm lý do. Trong một DB transaction, kiểm tra membership, trạng thái goal, concurrency và số dư; ghi ledger và cập nhật CurrentAmount, rồi commit cùng nhau.")
     add_labeled_paragraph(doc, "API", "Đã mô tả nhưng chưa triển khai: GET/POST /api/piggy-bank/goals; PUT /api/piggy-bank/goals/{id}; POST /api/piggy-bank/goals/{id}/archive; GET/POST /api/piggy-bank/goals/{id}/transactions. Định hướng transaction dùng expectedRowVersion và trả rowVersion mới.")
     add_bullets(doc, [
@@ -629,7 +638,7 @@ def add_remaining_flows(doc: Document) -> None:
     add_labeled_paragraph(doc, "Nghiệm thu", "Hai member thấy cùng goal/ledger; tổng số dư khớp tác động giao dịch; rút quá số dư bị chặn; rollback không để dữ liệu nửa chừng; hai giao dịch đồng thời không lost update hoặc làm âm số dư. Goal sai couple và couple cũ không được ghi.")
 
     add_heading(doc, "15.4 Notification và Report Support", 2)
-    add_labeled_paragraph(doc, "Hiện trạng", "Có entity/mapping của notification, setting, report/note và support ticket/message. Auth đã tạo NotificationSetting khi verify. Chưa có API đọc notification, sinh notification nghiệp vụ, hoặc flow USER/Manager cho report và support.")
+    add_labeled_paragraph(doc, "Hiện trạng (4c5865d)", "Notification & NotificationSettings Phase 2 đã triển khai và tích hợp FE; Report & Support Ticket giữ nguyên Phase 3 backlog (API trả 404 đúng phạm vi).")
     add_heading(doc, "15.4.1 Notification trong Phase 2", 3)
     add_labeled_paragraph(doc, "Flow mục tiêu", "Khi invitation hoặc disconnect có sự kiện cần thông báo, hệ thống kiểm tra NotificationSettings, lưu notification cho người nhận đúng quyền. USER đọc list có phân trang, đánh dấu một hoặc tất cả thông báo của chính mình đã đọc. Chỉ lưu DB; OTP email của Auth là flow riêng.")
     add_labeled_paragraph(doc, "API", "Cần triển khai GET /api/notifications; POST /api/notifications/{id}/read; POST /api/notifications/read-all; GET/PUT /api/me/notification-settings. Thêm cờ invitation/disconnect bật mặc định; giữ cờ reminder hiện hữu, chưa triển khai reminder scheduler. Danh mục event/recipient ở quyết định D09, unique event-recipient chống trùng; business change, audit và notification cùng transaction. Tắt thông báo không tắt audit.")
@@ -641,7 +650,7 @@ def add_remaining_flows(doc: Document) -> None:
     add_labeled_paragraph(doc, "Nghiệm thu", "User tạo và theo dõi case riêng; Manager xử lý đúng quyền và vòng đời; dữ liệu private/case khác không bị lộ; note nội bộ và reply tách biệt. Các quyết định quan trọng có audit; report/support chưa phải điều kiện hoàn tất Phase 2 nếu chưa được đưa vào MVP bằng quyết định riêng.")
 
     add_heading(doc, "15.5 Kiểm thử E2E phân quyền và concurrency", 2)
-    add_labeled_paragraph(doc, "Hiện trạng", "Build backend đã đạt và có script E2E happy path pairing/disconnect. Chưa có kết quả E2E hiện tại hoặc bộ test đủ cho các tình huống dưới đây. Các kịch bản chưa có API là tiêu chí tương lai, không ghi là đã chạy hoặc đã đạt.")
+    add_labeled_paragraph(doc, "Hiện trạng (4c5865d)", "Build BE/FE xanh, 179/179 unit tests PASS, 75/77 SQL integration tests PASS (2 FAIL tại QA20_21 cần G07 sửa), 18 API/SQL + 11 Edge browser E2E checks của G09 PASS. Các phần còn mở (QA20_21, CORS X-Cache-Lookup, real Gmail SMTP BLOCKED, INDEX.md chưa Đạt) được ghi rõ trong AgentReport/G09-final-qa.md.")
     add_labeled_paragraph(doc, "Chuẩn bị môi trường", "Dùng SQL Server test tách dữ liệu thật, tài khoản A/B cùng couple, C ngoài couple và tài khoản ADMIN/MANAGER riêng. Cung cấp secret qua cấu hình môi trường; kiểm soát thời gian cho expiry/cooldown. OTP chỉ gửi qua hộp thư test khi chạy E2E được cấu hình; không ghi credential vào báo cáo.")
     add_bullets(doc, [
         "E2E Auth: register tạo PendingRegistration, verify đúng/sai/hết hạn, resend cooldown; login, refresh rotation/reuse, logout và logout-all. Xác minh dữ liệu/token trong DB thay vì chỉ nhìn HTTP 200.",

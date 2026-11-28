@@ -10,7 +10,7 @@
 
 Created date: 2026-07-12
 Owner: Tom
-Status: Draft for review
+Status: G09 Reconciled (28/11/2026) — Phase 1/2 UCs implemented (see traceability-matrix-v1.md); UC-16..18 kept Phase 3 Backlog
 
 ## 1. Purpose
 

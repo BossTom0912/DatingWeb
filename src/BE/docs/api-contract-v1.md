@@ -10,7 +10,7 @@
 
 Created date: 2026-07-12
 Owner: Tom
-Status: Draft for review
+Status: G09 Reconciled (28/11/2026) — Phase 1/2 endpoints implemented per delivery-contract-phase12.md; Phase 3 Manager/Admin APIs kept Backlog
 
 ## 1. Purpose
 

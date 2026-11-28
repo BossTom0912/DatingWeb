@@ -1,0 +1,313 @@
+{
+  "runId": "f610c8eeb29f",
+  "databaseName": "DatingWeb_Test_G09_E2E_f610c8eeb29f",
+  "startedAt": "2026-11-28T13:49:41.849Z",
+  "apiChecks": [
+    {
+      "name": "QA-23 fresh init + ApplyMigrationsAsync idempotent rerun",
+      "passed": true,
+      "detail": {
+        "initOut": "INIT_FRESH_OK:DatingWeb_Test_G09_E2E_f610c8eeb29f"
+      },
+      "ts": "2026-11-28T13:49:43.301Z"
+    },
+    {
+      "name": "API boot + GET /api/health returns 200 OK",
+      "passed": true,
+      "detail": {
+        "apiUrl": "http://localhost:5299"
+      },
+      "ts": "2026-11-28T13:49:44.509Z"
+    },
+    {
+      "name": "Phase 3 backlog endpoints (/api/reports, /api/support-tickets) remain absent (404)",
+      "passed": true,
+      "detail": {
+        "reportsStatus": 404,
+        "supportStatus": 404
+      },
+      "ts": "2026-11-28T13:49:44.520Z"
+    },
+    {
+      "name": "QA-01 Register creates PendingRegistration via Fake-SMTP (not real Gmail)",
+      "passed": true,
+      "detail": {
+        "status": 201
+      },
+      "ts": "2026-11-28T13:49:44.865Z"
+    },
+    {
+      "name": "QA-01 Resend within 60s cooldown returns 409 AUTH_EMAIL_OTP_RESEND_TOO_SOON",
+      "passed": true,
+      "detail": {
+        "status": 409,
+        "code": "AUTH_EMAIL_OTP_RESEND_TOO_SOON"
+      },
+      "ts": "2026-11-28T13:49:44.891Z"
+    },
+    {
+      "name": "QA-01 Exceeding MaxFailedAttempts returns AUTH_EMAIL_OTP_TOO_MANY_ATTEMPTS",
+      "passed": true,
+      "detail": {
+        "attemptsSummary": [
+          "AUTH_EMAIL_OTP_INVALID",
+          "AUTH_EMAIL_OTP_INVALID",
+          "AUTH_EMAIL_OTP_INVALID",
+          "AUTH_EMAIL_OTP_INVALID",
+          "AUTH_EMAIL_OTP_INVALID",
+          "AUTH_EMAIL_OTP_TOO_MANY_ATTEMPTS"
+        ]
+      },
+      "ts": "2026-11-28T13:49:45.164Z"
+    },
+    {
+      "name": "QA-01 Wrong password returns 401 AUTH_INVALID_CREDENTIALS",
+      "passed": true,
+      "detail": {
+        "status": 401
+      },
+      "ts": "2026-11-28T13:49:45.705Z"
+    },
+    {
+      "name": "QA-01 Locked & Deleted user login blocked (401 AUTH_USER_LOCKED / AUTH_INVALID_CREDENTIALS when IsDeleted=1)",
+      "passed": true,
+      "detail": {
+        "lockedCode": "AUTH_USER_LOCKED",
+        "deletedCode": "AUTH_INVALID_CREDENTIALS"
+      },
+      "ts": "2026-11-28T13:49:46.202Z"
+    },
+    {
+      "name": "QA-01 Refresh reuse revokes all active tokens (409) & logout-all revokes tokens (409 revoked)",
+      "passed": true,
+      "detail": {
+        "r1": 200,
+        "reuse": 409,
+        "afterReuse": 409,
+        "logoutAll": 200,
+        "afterLogoutAll": 409
+      },
+      "ts": "2026-11-28T13:49:46.754Z"
+    },
+    {
+      "name": "Pair Couple 2 (C & D) for cross-couple BOLA isolation",
+      "passed": true,
+      "detail": {},
+      "ts": "2026-11-28T13:49:49.806Z"
+    },
+    {
+      "name": "QA-12 Spoofed file magic-bytes rejected (400 FILE_CONTENT_TYPE_MISMATCH)",
+      "passed": true,
+      "detail": {
+        "status": 400,
+        "code": "FILE_MIME_NOT_ALLOWED"
+      },
+      "ts": "2026-11-28T13:49:49.857Z"
+    },
+    {
+      "name": "QA-14 Food Roulette concurrent same-key race stores 1 record & mismatch returns 409",
+      "passed": true,
+      "detail": {
+        "idemCountAfterRace": 1,
+        "mismatchStatus": 409,
+        "replayHeaderServer": "HIT-IDEMPOTENT"
+      },
+      "ts": "2026-11-28T13:50:06.212Z"
+    },
+    {
+      "name": "Piggy concurrent deposit by User B advances RowVersion",
+      "passed": true,
+      "detail": {
+        "status": 201
+      },
+      "ts": "2026-11-28T13:50:06.716Z"
+    },
+    {
+      "name": "QA-10 Cross-couple (C) & ADMIN/MANAGER non-couple blocked (404) on Couple 1 resources",
+      "passed": true,
+      "detail": {
+        "cGetPlan": 404,
+        "cGetGoal": 404,
+        "mgrGetGoal": 404,
+        "adminGetPlan": 404,
+        "cGetCouple": 404
+      },
+      "ts": "2026-11-28T13:50:09.320Z"
+    },
+    {
+      "name": "QA-06 Admin decision endpoint RBAC blocks USER & MANAGER (403 Forbidden)",
+      "passed": true,
+      "detail": {
+        "userStatus": 403,
+        "managerStatus": 403
+      },
+      "ts": "2026-11-28T13:50:11.098Z"
+    },
+    {
+      "name": "QA-04 Disconnection PartnerApproved transitions Couple 1 to Disconnected",
+      "passed": true,
+      "detail": {
+        "status": 200
+      },
+      "ts": "2026-11-28T13:50:11.211Z"
+    },
+    {
+      "name": "QA-18 Post-disconnect writes blocked (409 COUPLE_DISCONNECTED_READONLY / 404 no active couple)",
+      "passed": true,
+      "detail": {
+        "disGoalPut": 409,
+        "disFoodCreate": 404
+      },
+      "ts": "2026-11-28T13:50:11.237Z"
+    },
+    {
+      "name": "QA-08 Reconnect A+B creates new Couple 2 with clean state (0 memories bleed)",
+      "passed": true,
+      "detail": {
+        "couple1Id": "4de8ca6c-406a-4cc1-aee4-63c664b47ef6"
+      },
+      "ts": "2026-11-28T13:50:13.734Z"
+    }
+  ],
+  "browserChecks": [
+    {
+      "name": "Vite FE started on http://localhost:3000 pointing to isolated BE",
+      "passed": true,
+      "detail": {
+        "feUrl": "http://localhost:3000"
+      },
+      "ts": "2026-11-28T13:49:50.934Z"
+    },
+    {
+      "name": "Session A login, legacy localStorage purged, solo pairing invite sent",
+      "passed": true,
+      "detail": {
+        "auraId": "AURAL5TP4L"
+      },
+      "ts": "2026-11-28T13:49:54.453Z"
+    },
+    {
+      "name": "Two-session pairing (A <-> B) synced across reload & enters Dashboard",
+      "passed": true,
+      "detail": {},
+      "ts": "2026-11-28T13:49:55.740Z"
+    },
+    {
+      "name": "QA-11/QA-12 Memory Private vs CoupleOnly visibility, Unknown GPS, blob URL & zero raw /api/files/ img",
+      "passed": true,
+      "detail": {
+        "bSeesPrivateMem": false,
+        "rawPrivateCount": 0,
+        "blobImgs": 1
+      },
+      "ts": "2026-11-28T13:49:57.712Z"
+    },
+    {
+      "name": "QA-11/QA-15 Date Planner empty create, cover blob, checklist 50%, Done, Private diary isolated from B",
+      "passed": true,
+      "detail": {
+        "bSeesPrivateDiary": false
+      },
+      "ts": "2026-11-28T13:50:00.190Z"
+    },
+    {
+      "name": "QA-13/QA-14 Food Roulette server winner & real browser CORS header probe completed",
+      "passed": true,
+      "detail": {
+        "r1Status": 200,
+        "r2Status": 200,
+        "exposedHeaderSeenByBrowser": null
+      },
+      "ts": "2026-11-28T13:50:05.924Z"
+    },
+    {
+      "name": "QA-17 Piggy 409 conflict reloads updated balance, requires explicit confirm & SQL ledger reconciles",
+      "passed": true,
+      "detail": {
+        "GoalCurrentAmount": 2000000,
+        "ComputedSum": 2000000,
+        "TxCount": 2
+      },
+      "ts": "2026-11-28T13:50:09.255Z"
+    },
+    {
+      "name": "QA-21 Notifications drawer list, settings update & mark-all-read persisted",
+      "passed": true,
+      "detail": {},
+      "ts": "2026-11-28T13:50:10.257Z"
+    },
+    {
+      "name": "Single-flight token refresh on expired accessToken triggered exactly 1 POST /api/auth/refresh call",
+      "passed": true,
+      "detail": {
+        "refreshPostCount": 1,
+        "refreshOptionsCount": 1
+      },
+      "ts": "2026-11-28T13:50:10.976Z"
+    },
+    {
+      "name": "Late response canceled/ignored on immediate context switch (no stale couple bleed)",
+      "passed": true,
+      "detail": {
+        "delayedMemoriesReleased": true,
+        "leakedDelayedMem": false
+      },
+      "ts": "2026-11-28T13:50:13.331Z"
+    },
+    {
+      "name": "Logout/login switch to User C shows zero A&B data & zero console/page errors",
+      "passed": true,
+      "detail": {
+        "cSeesAB": false,
+        "consoleErrorsA": [],
+        "pageErrorsA": [],
+        "consoleErrorsB": [],
+        "pageErrorsB": [],
+        "blobTrackerA": {
+          "created": [],
+          "revoked": []
+        }
+      },
+      "ts": "2026-11-28T13:50:14.994Z"
+    }
+  ],
+  "findingsObserved": [
+    {
+      "id": "F-CORS-EXPOSE-HEADER",
+      "severity": "P2",
+      "routeOrFile": "src/BE/src/DatingWeb.Api/Program.cs:90-93",
+      "detail": "Cross-origin FE (http://localhost:3000 -> http://localhost:5299) receives X-Cache-Lookup from BE, but Program.cs omits .WithExposedHeaders(\"X-Cache-Lookup\"), so browser fetch reads headers.get('X-Cache-Lookup') === null"
+    }
+  ],
+  "screenshots": [
+    "01-solo-pairing.png",
+    "02-dashboard-paired.png",
+    "03-memory-map-private-gps.png",
+    "04-date-planner-diary.png",
+    "05-food-roulette-winner.png",
+    "06-piggy-409-conflict.png",
+    "07-notifications-drawer.png",
+    "08-history-readonly.png",
+    "09-reconnected-clean-switch.png"
+  ],
+  "status": "COMPLETED",
+  "dbSnapshot": {
+    "SchemaVersionsCount": 9,
+    "UsersCount": 8,
+    "CouplesCount": 3,
+    "ActiveMembersCount": 4,
+    "OpenDisconnectCount": 0,
+    "MemoriesCount": 2,
+    "FilesCount": 2,
+    "FoodItemsCount": 1,
+    "SpinsCount": 3,
+    "DatePlansCount": 1,
+    "PiggyGoalsCount": 1,
+    "PiggyTxCount": 2,
+    "IdempotencyCount": 5,
+    "NotificationsCount": 8,
+    "AuditLogsCount": 28
+  },
+  "smtpMockEmailCount": 9,
+  "finishedAt": "2026-11-28T13:50:15.297Z"
+}

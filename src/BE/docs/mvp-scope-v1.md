@@ -4,7 +4,7 @@
 
 Created date: 2026-07-12
 Owner: Tom
-Status: Draft for review
+Status: G09 Reconciled (28/11/2026) — Phase 1/2 code integrated at 4c5865d (chờ fix QA findings & Codex review); Phase 3 giữ Backlog
 
 ## 1. Purpose
 

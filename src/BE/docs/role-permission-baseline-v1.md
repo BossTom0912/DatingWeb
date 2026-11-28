@@ -4,7 +4,7 @@
 
 Created date: 2026-07-12
 Owner: Tom
-Status: Draft for review
+Status: G09 Reconciled (28/11/2026) — Role/Policy constants & 403/404 isolation verified; Report/Support CRUD kept Phase 3
 
 ## 1. Purpose
 
