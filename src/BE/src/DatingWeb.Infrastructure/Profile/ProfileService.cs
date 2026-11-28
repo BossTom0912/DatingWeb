@@ -1,4 +1,5 @@
 using DatingWeb.Application.Common;
+using DatingWeb.Application.Files;
 using DatingWeb.Application.Profile;
 using DatingWeb.Contracts.Profile;
 using DatingWeb.Domain.Entities;
@@ -76,11 +77,21 @@ public sealed class ProfileService : IProfileService
 
         if (request.AvatarFileId.HasValue)
         {
-            var avatarExists = await _dbContext.Files.AnyAsync(
-                file => file.Id == request.AvatarFileId.Value && !file.IsDeleted,
-                cancellationToken);
+            var avatarFileId = request.AvatarFileId.Value;
+            var avatarFile = await _dbContext.Files
+                .AsNoTracking()
+                .FirstOrDefaultAsync(file => file.Id == avatarFileId && !file.IsDeleted, cancellationToken);
 
-            if (!avatarExists)
+            var validAvatar = avatarFile is not null
+                && avatarFile.OwnerUserId == userId
+                && avatarFile.Purpose == (byte)FilePurpose.Avatar
+                && !avatarFile.BoundCoupleId.HasValue
+                && !avatarFile.BoundEntityId.HasValue
+                && !await _dbContext.MemoryImages.AsNoTracking().AnyAsync(mi => mi.FileId == avatarFileId, cancellationToken)
+                && !await _dbContext.DatePlans.AsNoTracking().AnyAsync(dp => dp.CoverFileId == avatarFileId, cancellationToken)
+                && !await _dbContext.UserProfiles.AsNoTracking().AnyAsync(up => up.AvatarFileId == avatarFileId && up.UserId != userId, cancellationToken);
+
+            if (!validAvatar)
             {
                 return ApplicationResult<CurrentProfileResponse>.Failure(
                     ApplicationResultStatus.ValidationError,
@@ -182,7 +193,9 @@ public sealed class ProfileService : IProfileService
             select new AuraLookupResponse(
                 profile.AuraId,
                 profile.DisplayName,
-                avatar == null || avatar.IsDeleted ? null : avatar.PublicUrl))
+                avatar == null || avatar.IsDeleted || avatar.Purpose != (byte)FilePurpose.Avatar || avatar.OwnerUserId != profile.UserId
+                    ? null
+                    : $"/api/files/{avatar.Id}/content"))
             .SingleOrDefaultAsync(cancellationToken);
 
         if (result is null)
@@ -252,7 +265,9 @@ public sealed class ProfileService : IProfileService
                 user.Email,
                 user.UserName,
                 user.Status,
-                AvatarUrl = avatar == null || avatar.IsDeleted ? null : avatar.PublicUrl
+                AvatarUrl = avatar == null || avatar.IsDeleted || avatar.Purpose != (byte)FilePurpose.Avatar || avatar.OwnerUserId != profile.UserId
+                    ? null
+                    : $"/api/files/{avatar.Id}/content"
             })
             .SingleAsync(cancellationToken);
 

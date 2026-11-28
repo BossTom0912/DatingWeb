@@ -1,0 +1,13 @@
+  DatingWeb.Domain -> D:\Project\.NET\Self_Project\DatingWeb\DatingWeb\src\BE\src\DatingWeb.Domain\bin\Debug\net8.0\DatingWeb.Domain.dll
+  DatingWeb.Contracts -> D:\Project\.NET\Self_Project\DatingWeb\DatingWeb\src\BE\src\DatingWeb.Contracts\bin\Debug\net8.0\DatingWeb.Contracts.dll
+  DatingWeb.Application -> D:\Project\.NET\Self_Project\DatingWeb\DatingWeb\src\BE\src\DatingWeb.Application\bin\Debug\net8.0\DatingWeb.Application.dll
+  DatingWeb.Infrastructure -> D:\Project\.NET\Self_Project\DatingWeb\DatingWeb\src\BE\src\DatingWeb.Infrastructure\bin\Debug\net8.0\DatingWeb.Infrastructure.dll
+  DatingWeb.Api -> D:\Project\.NET\Self_Project\DatingWeb\DatingWeb\src\BE\src\DatingWeb.Api\bin\Debug\net8.0\DatingWeb.Api.dll
+  DatingWeb.UnitTests -> D:\Project\.NET\Self_Project\DatingWeb\DatingWeb\src\BE\tests\DatingWeb.UnitTests\bin\Debug\net8.0\DatingWeb.UnitTests.dll
+  DatingWeb.IntegrationTests -> D:\Project\.NET\Self_Project\DatingWeb\DatingWeb\src\BE\tests\DatingWeb.IntegrationTests\bin\Debug\net8.0\DatingWeb.IntegrationTests.dll
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:01.16

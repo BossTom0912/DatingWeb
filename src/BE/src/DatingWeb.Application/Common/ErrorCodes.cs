@@ -67,6 +67,39 @@ public static class ErrorCodes
     public const string FileAccessDenied = "FILE_ACCESS_DENIED";
     public const string FileInvalidFormat = "FILE_INVALID_FORMAT";
     public const string FileSizeExceeded = "FILE_SIZE_EXCEEDED";
+    public const string FileEmpty = "FILE_EMPTY";
+    public const string FileTooLarge = "FILE_TOO_LARGE";
+    public const string FileExtensionNotAllowed = "FILE_EXTENSION_NOT_ALLOWED";
+    public const string FileMimeNotAllowed = "FILE_MIME_NOT_ALLOWED";
+    public const string FileOwnerRequired = "FILE_OWNER_REQUIRED";
+    public const string FileAttachInvalidProvenance = "FILE_ATTACH_INVALID_PROVENANCE";
+    public const string FileStorageFailed = "FILE_STORAGE_FAILED";
+
+    public const string MemoryNotFound = "MEMORY_NOT_FOUND";
+    public const string MemoryInvalidStatus = "MEMORY_INVALID_STATUS";
+    public const string MemoryFileLimitExceeded = "MEMORY_FILE_LIMIT_EXCEEDED";
+    public const string MemoryLocationInvalid = "MEMORY_LOCATION_INVALID";
+    public const string MemoryCoordinateInvalid = "MEMORY_COORDINATE_INVALID";
+    public const string MemoryPublicSharingNotAllowed = "MEMORY_PUBLIC_SHARING_NOT_ALLOWED";
+    public const string MemoryCoupleReadonly = "MEMORY_COUPLE_READONLY";
+
+    public const string FoodItemNotFound = "FOOD_ITEM_NOT_FOUND";
+    public const string FoodItemDuplicateName = "FOOD_ITEM_DUPLICATE_NAME";
+    public const string FoodRouletteEmpty = "FOOD_ROULETTE_EMPTY";
+    public const string FoodCoupleReadonly = "FOOD_COUPLE_READONLY";
+    public const string FoodCategoryNotFound = "FOOD_CATEGORY_NOT_FOUND";
+    public const string FoodCategoryInactive = "FOOD_CATEGORY_INACTIVE";
+
+    public const string DatePlanNotFound = "DATE_PLAN_NOT_FOUND";
+    public const string DatePlanInvalidStatusTransition = "DATE_PLAN_INVALID_STATUS_TRANSITION";
+    public const string DatePlanActivityNotFound = "DATE_PLAN_ACTIVITY_NOT_FOUND";
+    public const string DatePlanChecklistItemNotFound = "DATE_PLAN_CHECKLIST_ITEM_NOT_FOUND";
+    public const string DatePlanChecklistMutationBlocked = "DATE_PLAN_CHECKLIST_MUTATION_BLOCKED";
+    public const string DatePlanPartnerEditDisabled = "DATE_PLAN_PARTNER_EDIT_DISABLED";
+    public const string DatePlanDiaryNoteNotFound = "DATE_PLAN_DIARY_NOTE_NOT_FOUND";
+    public const string DatePlanDiaryNoteAuthorOnly = "DATE_PLAN_DIARY_NOTE_AUTHOR_ONLY";
+    public const string DatePlanDiaryNoteReadonly = "DATE_PLAN_DIARY_NOTE_READONLY";
+    public const string DatePlanCoupleReadonly = "DATE_PLAN_COUPLE_READONLY";
 
     public const string InvitationNotFound = "INVITATION_NOT_FOUND";
     public const string InvitationAlreadyPending = "INVITATION_ALREADY_PENDING";
