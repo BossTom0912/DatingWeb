@@ -1,6 +1,7 @@
 using System.Data;
 using DatingWeb.Application.Common;
 using DatingWeb.Application.Couples;
+using DatingWeb.Application.Files;
 using DatingWeb.Contracts.Common;
 using DatingWeb.Contracts.Couples;
 using DatingWeb.Domain.Entities;
@@ -57,7 +58,13 @@ public sealed class CoupleService : ICoupleService
             from avatar in avatarJoin.DefaultIfEmpty()
             where member.CoupleId == currentCouple.Id && member.Status == CoupleMemberStatus.Active
             orderby member.MemberRole descending
-            select new CurrentCoupleMemberResponse(member.UserId, member.Nickname ?? profile.DisplayName, avatar == null || avatar.IsDeleted ? null : avatar.PublicUrl, member.MemberRole.ToString()))
+            select new CurrentCoupleMemberResponse(
+                member.UserId,
+                member.Nickname ?? profile.DisplayName,
+                avatar == null || avatar.IsDeleted || avatar.Purpose != (byte)FilePurpose.Avatar || avatar.OwnerUserId != member.UserId
+                    ? null
+                    : $"/api/files/{avatar.Id}/content",
+                member.MemberRole.ToString()))
             .ToArrayAsync(cancellationToken);
 
         var today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
@@ -99,7 +106,9 @@ public sealed class CoupleService : ICoupleService
                 MemberResponse = new CurrentCoupleMemberResponse(
                     member.UserId,
                     member.Nickname ?? profile.DisplayName,
-                    avatar != null && !avatar.IsDeleted ? avatar.PublicUrl : null,
+                    avatar != null && !avatar.IsDeleted && avatar.Purpose == (byte)FilePurpose.Avatar && avatar.OwnerUserId == member.UserId
+                        ? $"/api/files/{avatar.Id}/content"
+                        : null,
                     member.MemberRole.ToString())
             })
             .ToListAsync(cancellationToken);
@@ -168,7 +177,9 @@ public sealed class CoupleService : ICoupleService
             select new CurrentCoupleMemberResponse(
                 member.UserId,
                 member.Nickname ?? profile.DisplayName,
-                avatar != null && !avatar.IsDeleted ? avatar.PublicUrl : null,
+                avatar != null && !avatar.IsDeleted && avatar.Purpose == (byte)FilePurpose.Avatar && avatar.OwnerUserId == member.UserId
+                    ? $"/api/files/{avatar.Id}/content"
+                    : null,
                 member.MemberRole.ToString()))
             .ToArrayAsync(cancellationToken);
 

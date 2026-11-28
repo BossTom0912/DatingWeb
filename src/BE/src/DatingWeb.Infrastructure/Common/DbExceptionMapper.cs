@@ -96,8 +96,20 @@ public sealed class DbExceptionMapper : IDbExceptionMapper
         if (message.Contains("UX_FoodItems_Couple_Name", StringComparison.OrdinalIgnoreCase))
         {
             return new ApplicationError(
-                ErrorCodes.CommonConflict,
+                ErrorCodes.FoodItemDuplicateName,
                 "A food item with this name already exists for the couple.");
+        }
+        if (message.Contains("UX_MemoryImages_FileId", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ApplicationError(
+                ErrorCodes.FileAttachInvalidProvenance,
+                "One or more files are already attached to a memory.");
+        }
+        if (message.Contains("UX_DatePlans_CoverFileId", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ApplicationError(
+                ErrorCodes.FileAttachInvalidProvenance,
+                "This file is already attached as a cover on another date plan.");
         }
 
         return new ApplicationError(
