@@ -10,7 +10,7 @@ Cập nhật gói giao việc: 23/11/2026. Đây là trạng thái điều phố
 | G03 Memory/File (Lượt 2) | 3 | READY FOR REVIEW | CẦN SỬA (Codex L1) ➔ Chờ re-review (L2) | G03-memory-files.md |
 | G04 Food (Lượt 3) | 3 | READY FOR REVIEW | CẦN SỬA (Codex L2) ➔ Chờ re-review (L3) | G04-food-roulette.md |
 | G05 Date (Lượt 2) | 3 | READY FOR REVIEW | CẦN SỬA (Codex L1) ➔ Chờ re-review (L2) | G05-date-planner.md |
-| G06 Piggy | 3 | NOT STARTED | Chưa review | G06-piggy-bank.md |
+| G06 Piggy | 3 | READY FOR REVIEW | Chưa review | G06-piggy-bank.md |
 | G09 lượt A tích hợp BE | 4 | NOT STARTED | Chưa review | G09-integration.md |
 | G07 Dashboard/Notification | 4 | NOT STARTED | Chưa review | G07-dashboard-notifications.md |
 | G08 FE | 5 | NOT STARTED | Chưa review | G08-frontend-integration.md |

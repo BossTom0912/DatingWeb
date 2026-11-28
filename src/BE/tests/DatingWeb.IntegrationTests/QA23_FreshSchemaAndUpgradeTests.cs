@@ -126,11 +126,24 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             await using var diaryIdxCmd = new SqlCommand(checkDiaryActiveIdx, conn);
             Assert.Equal(1, (int)(await diaryIdxCmd.ExecuteScalarAsync())!);
 
-            // 8. Verify schema versions tracked
+            // 8. Verify G06 extensions: AdjustmentDirection column & all Piggy Bank CHECK constraints
+            var checkAdjDirCol = "SELECT is_nullable FROM sys.columns WHERE object_id = OBJECT_ID(N'app.PiggyBankTransactions') AND name = N'AdjustmentDirection'";
+            await using var adjDirCmd = new SqlCommand(checkAdjDirCol, conn);
+            Assert.True((bool)(await adjDirCmd.ExecuteScalarAsync())!);
+
+            var checkPiggyGoalConstraints = "SELECT COUNT(1) FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID(N'app.PiggyBankGoals') AND name IN ('CK_PiggyBankGoals_TargetAmount', 'CK_PiggyBankGoals_CurrentAmount', 'CK_PiggyBankGoals_CurrencyCode', 'CK_PiggyBankGoals_Status')";
+            await using var piggyGoalConCmd = new SqlCommand(checkPiggyGoalConstraints, conn);
+            Assert.Equal(4, (int)(await piggyGoalConCmd.ExecuteScalarAsync())!);
+
+            var checkPiggyTxConstraints = "SELECT COUNT(1) FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID(N'app.PiggyBankTransactions') AND name IN ('CK_PiggyBankTransactions_Amount', 'CK_PiggyBankTransactions_Type', 'CK_PiggyBankTransactions_Adjustment')";
+            await using var piggyTxConCmd = new SqlCommand(checkPiggyTxConstraints, conn);
+            Assert.Equal(3, (int)(await piggyTxConCmd.ExecuteScalarAsync())!);
+
+            // 9. Verify schema versions tracked
             var checkVersions = "SELECT COUNT(1) FROM app.SchemaVersions";
             await using var verCmd = new SqlCommand(checkVersions, conn);
             var versionCount = (int)(await verCmd.ExecuteScalarAsync())!;
-            Assert.True(versionCount >= 8, "SchemaVersions should track all applied scripts.");
+            Assert.True(versionCount >= 9, "SchemaVersions should track all applied scripts.");
         }
         finally
         {
@@ -265,7 +278,16 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                     VALUES (NEWID(), @legacyDatePlanId, 'Legacy Reserve', 1, SYSUTCDATETIME(), 1);
 
                     INSERT INTO app.DatePlanDiaryNotes (Id, DatePlanId, UserId, Mood, Content, Visibility, WrittenAt)
-                    VALUES (NEWID(), @legacyDatePlanId, @userId, 'Happy', 'Legacy diary note', 1, SYSUTCDATETIME());";
+                    VALUES (NEWID(), @legacyDatePlanId, @userId, 'Happy', 'Legacy diary note', 1, SYSUTCDATETIME());
+
+                    DECLARE @legacyGoalId UNIQUEIDENTIFIER = NEWID();
+                    INSERT INTO app.PiggyBankGoals (Id, CoupleId, Name, TargetAmount, CurrentAmount, CurrencyCode, Status, CreatedByUserId, CreatedAt)
+                    VALUES (@legacyGoalId, @coupleId, 'Legacy V1 Goal', 500.00, 150.00, 'VND', 1, @userId, SYSUTCDATETIME());
+
+                    INSERT INTO app.PiggyBankTransactions (Id, GoalId, UserId, Amount, Type, Note, TransactionDate, CreatedAt)
+                    VALUES
+                        (NEWID(), @legacyGoalId, @userId, 200.00, 1, 'Legacy deposit', SYSUTCDATETIME(), SYSUTCDATETIME()),
+                        (NEWID(), @legacyGoalId, @userId, 50.00, 2, 'Legacy withdrawal', SYSUTCDATETIME(), SYSUTCDATETIME());";
 
                 await using var seedCmd = new SqlCommand(seedSql, v1Conn);
                 seedCmd.Parameters.AddWithValue("@userId", legacyUserId);
@@ -341,7 +363,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 }
                 await vReader.CloseAsync();
 
-                Assert.Equal(8, versions.Count);
+                Assert.Equal(9, versions.Count);
                 Assert.Equal("DB_DATINGWEB_V1.sql", versions[0]);
                 Assert.Equal("2026-07-13-add-pending-registrations.sql", versions[1]);
                 Assert.Equal("2026-07-15-add-couple-disconnection-requests.sql", versions[2]);
@@ -350,6 +372,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 Assert.Equal("migrations/2026-11-20-03-g03-files-memory.sql", versions[5]);
                 Assert.Equal("migrations/2026-11-20-04-g04-food-roulette.sql", versions[6]);
                 Assert.Equal("migrations/2026-11-20-05-g05-date-planner.sql", versions[7]);
+                Assert.Equal("migrations/2026-11-20-06-g06-piggy-bank.sql", versions[8]);
 
                 // Verify legacy V1 spin snapshot was backfilled from FoodItems.Name and UX_FoodItems_Couple_Name exists
                 var spinCheck = "SELECT SelectedFoodItemNameSnapshot FROM app.FoodRouletteSpins WHERE Note = 'Legacy spin'";
@@ -388,6 +411,21 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                     Assert.False(covReader.IsDBNull(1));
                     Assert.False(covReader.IsDBNull(2));
                 }
+
+                // Verify legacy V1 PiggyBank goal & transactions preserved cleanly with AdjustmentDirection = NULL
+                var piggyCheck = "SELECT CurrentAmount, CurrencyCode, Status FROM app.PiggyBankGoals WHERE Name = 'Legacy V1 Goal'";
+                await using var piggyCmd = new SqlCommand(piggyCheck, verifyConn);
+                await using (var piggyReader = await piggyCmd.ExecuteReaderAsync())
+                {
+                    Assert.True(await piggyReader.ReadAsync());
+                    Assert.Equal(150.00m, piggyReader.GetDecimal(0));
+                    Assert.Equal("VND", piggyReader.GetString(1));
+                    Assert.Equal((byte)1, piggyReader.GetByte(2));
+                }
+
+                var piggyTxCheck = "SELECT COUNT(1) FROM app.PiggyBankTransactions WHERE AdjustmentDirection IS NULL AND Note IN ('Legacy deposit', 'Legacy withdrawal')";
+                await using var piggyTxCmd = new SqlCommand(piggyTxCheck, verifyConn);
+                Assert.Equal(2, (int)(await piggyTxCmd.ExecuteScalarAsync())!);
             }
         }
         finally
@@ -423,9 +461,9 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 var checkVersions = "SELECT COUNT(1) FROM app.SchemaVersions";
                 await using var verCmd = new SqlCommand(checkVersions, conn);
                 var versionCount = (int)(await verCmd.ExecuteScalarAsync())!;
-                Assert.Equal(8, versionCount);
+                Assert.Equal(9, versionCount);
 
-                // 3. Direct SQL script rerun: execute raw batches of G01, G02, G03, G04 & G05 migration scripts a second time directly
+                // 3. Direct SQL script rerun: execute raw batches of G01..G06 migration scripts a second time directly
                 // Proves the SQL script itself is idempotent (IF NOT EXISTS checks for tables, columns, indexes, FKs)
                 var g01ScriptPath = Path.Combine(_scriptsPath, "migrations", "2026-11-20-01-g01-core-idempotency-audit-settings.sql");
                 var g01Content = await File.ReadAllTextAsync(g01ScriptPath);
@@ -477,10 +515,20 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                     await rawCmd.ExecuteNonQueryAsync(); // Must not throw object already exists error
                 }
 
-                // Verify version count remains exactly 8 after direct script execution
+                var g06ScriptPath = Path.Combine(_scriptsPath, "migrations", "2026-11-20-06-g06-piggy-bank.sql");
+                var g06Content = await File.ReadAllTextAsync(g06ScriptPath);
+                var g06Batches = SqlMigrationRunner.SanitizeAndSplitBatches(g06Content, targetDb);
+
+                foreach (var batch in g06Batches)
+                {
+                    await using var rawCmd = new SqlCommand(batch, conn);
+                    await rawCmd.ExecuteNonQueryAsync(); // Must not throw object already exists error
+                }
+
+                // Verify version count remains exactly 9 after direct script execution
                 var checkVersionsAfter = "SELECT COUNT(1) FROM app.SchemaVersions";
                 await using var verCmdAfter = new SqlCommand(checkVersionsAfter, conn);
-                Assert.Equal(8, (int)(await verCmdAfter.ExecuteScalarAsync())!);
+                Assert.Equal(9, (int)(await verCmdAfter.ExecuteScalarAsync())!);
             }
         }
         finally
@@ -1140,7 +1188,192 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             {
                 await finalConn.OpenAsync();
                 await using var verCmd = new SqlCommand("SELECT COUNT(1) FROM app.SchemaVersions", finalConn);
-                Assert.Equal(8, (int)(await verCmd.ExecuteScalarAsync())!);
+                Assert.Equal(9, (int)(await verCmd.ExecuteScalarAsync())!);
+            }
+        }
+        finally
+        {
+            await runner.DropDatabaseAsync(masterConn, targetDb);
+        }
+    }
+
+    [Fact]
+    public async Task QA23_Script06_PreflightFailures_ReportDiscrepancyWithoutMutatingLegacyData()
+    {
+        _fixture.AssertAvailable();
+
+        var masterConn = _fixture.MasterConnectionString;
+        var targetDb = $"DatingWeb_Test_PiggyPreflight_{Guid.NewGuid():N}";
+        var runner = new SqlMigrationRunner();
+
+        try
+        {
+            await using (var master = new SqlConnection(masterConn))
+            {
+                await master.OpenAsync();
+                await using var createCmd = new SqlCommand($"CREATE DATABASE [{targetDb}];", master);
+                await createCmd.ExecuteNonQueryAsync();
+            }
+
+            var targetConnStr = new SqlConnectionStringBuilder(masterConn) { InitialCatalog = targetDb }.ConnectionString;
+
+            var preScripts = new[]
+            {
+                ("DB_DATINGWEB_V1.sql", Path.Combine(_scriptsPath, "DB_DATINGWEB_V1.sql")),
+                ("2026-07-13-add-pending-registrations.sql", Path.Combine(_scriptsPath, "2026-07-13-add-pending-registrations.sql")),
+                ("2026-07-15-add-couple-disconnection-requests.sql", Path.Combine(_scriptsPath, "2026-07-15-add-couple-disconnection-requests.sql")),
+                ("migrations/2026-11-20-01-g01-core-idempotency-audit-settings.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-01-g01-core-idempotency-audit-settings.sql")),
+                ("migrations/2026-11-20-02-g02-couple-lifecycle.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-02-g02-couple-lifecycle.sql")),
+                ("migrations/2026-11-20-03-g03-files-memory.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-03-g03-files-memory.sql")),
+                ("migrations/2026-11-20-04-g04-food-roulette.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-04-g04-food-roulette.sql")),
+                ("migrations/2026-11-20-05-g05-date-planner.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-05-g05-date-planner.sql"))
+            };
+
+            var userId = Guid.NewGuid();
+            var coupleId = Guid.NewGuid();
+            var goalId = Guid.NewGuid();
+            var txContribId = Guid.NewGuid();
+            var txAdjId = Guid.NewGuid();
+
+            await using (var conn = new SqlConnection(targetConnStr))
+            {
+                await conn.OpenAsync();
+                var initVersionSql = @"
+                    IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = 'app') EXEC('CREATE SCHEMA app');
+                    IF OBJECT_ID(N'app.SchemaVersions', N'U') IS NULL
+                    BEGIN
+                        CREATE TABLE app.SchemaVersions (
+                            Id INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_SchemaVersions PRIMARY KEY,
+                            ScriptName NVARCHAR(255) NOT NULL CONSTRAINT UQ_SchemaVersions_ScriptName UNIQUE,
+                            AppliedAt DATETIME2 NOT NULL CONSTRAINT DF_SchemaVersions_AppliedAt DEFAULT SYSUTCDATETIME()
+                        );
+                    END;";
+                await using (var initCmd = new SqlCommand(initVersionSql, conn))
+                {
+                    await initCmd.ExecuteNonQueryAsync();
+                }
+
+                foreach (var (scriptName, path) in preScripts)
+                {
+                    var content = await File.ReadAllTextAsync(path);
+                    foreach (var batch in SqlMigrationRunner.SanitizeAndSplitBatches(content, targetDb))
+                    {
+                        await using var cmd = new SqlCommand(batch, conn);
+                        await cmd.ExecuteNonQueryAsync();
+                    }
+
+                    await using var recCmd = new SqlCommand("INSERT INTO app.SchemaVersions (ScriptName) VALUES (@name);", conn);
+                    recCmd.Parameters.AddWithValue("@name", scriptName);
+                    await recCmd.ExecuteNonQueryAsync();
+                }
+
+                // Seed legacy goal with negative CurrentAmount, invalid CurrencyCode, negative Tx amount, legacy Adjustment without direction
+                var seedSql = @"
+                    INSERT INTO app.Users (Id, Email, NormalizedEmail, UserName, NormalizedUserName, PasswordHash, Status)
+                    VALUES (@u, 'piggy_pre@example.com', 'PIGGY_PRE@EXAMPLE.COM', 'piggy_pre', 'PIGGY_PRE', 'hash', 1);
+                    INSERT INTO app.Couples (Id, RelationshipStartDate, Status) VALUES (@c, '2025-01-01', 1);
+                    INSERT INTO app.CoupleMembers (Id, CoupleId, UserId, MemberRole, Status) VALUES (NEWID(), @c, @u, 1, 1);
+
+                    INSERT INTO app.PiggyBankGoals (Id, CoupleId, Name, TargetAmount, CurrentAmount, CurrencyCode, Status, CreatedByUserId)
+                    VALUES (@g, @c, 'Broken Legacy Goal', 1000.00, -50.00, 'vnd', 1, @u);
+
+                    INSERT INTO app.PiggyBankTransactions (Id, GoalId, UserId, Amount, Type, Note)
+                    VALUES
+                        (@tx1, @g, @u, -10.00, 1, 'Negative legacy tx'),
+                        (@tx2, @g, @u, 100.00, 3, 'Legacy adjustment without direction');";
+                await using var seedCmd = new SqlCommand(seedSql, conn);
+                seedCmd.Parameters.AddWithValue("@u", userId);
+                seedCmd.Parameters.AddWithValue("@c", coupleId);
+                seedCmd.Parameters.AddWithValue("@g", goalId);
+                seedCmd.Parameters.AddWithValue("@tx1", txContribId);
+                seedCmd.Parameters.AddWithValue("@tx2", txAdjId);
+                await seedCmd.ExecuteNonQueryAsync();
+            }
+
+            // 1. Fails preflight 51009 on invalid Goal without auto-fixing CurrentAmount or CurrencyCode
+            var exGoal = await Assert.ThrowsAsync<SqlException>(() => runner.ApplyMigrationsAsync(targetConnStr, _scriptsPath));
+            Assert.Equal(51009, exGoal.Number);
+
+            await using (var conn1 = new SqlConnection(targetConnStr))
+            {
+                await conn1.OpenAsync();
+                await using var checkGoalCmd = new SqlCommand("SELECT CurrentAmount, CurrencyCode FROM app.PiggyBankGoals WHERE Id = @g", conn1);
+                checkGoalCmd.Parameters.AddWithValue("@g", goalId);
+                await using (var r = await checkGoalCmd.ExecuteReaderAsync())
+                {
+                    Assert.True(await r.ReadAsync());
+                    Assert.Equal(-50.00m, r.GetDecimal(0));
+                    Assert.Equal("vnd", r.GetString(1));
+                }
+
+                // Fix goal bounds/currency, intentionally leave CurrentAmount = 500.00 (drifted from ledger!)
+                await using var fixGoalCmd = new SqlCommand(
+                    "UPDATE app.PiggyBankGoals SET CurrentAmount = 500.00, CurrencyCode = 'VND' WHERE Id = @g;", conn1);
+                fixGoalCmd.Parameters.AddWithValue("@g", goalId);
+                await fixGoalCmd.ExecuteNonQueryAsync();
+            }
+
+            // 2. Fails preflight 51010 on non-positive Transaction Amount without mutating data
+            var exAmount = await Assert.ThrowsAsync<SqlException>(() => runner.ApplyMigrationsAsync(targetConnStr, _scriptsPath));
+            Assert.Equal(51010, exAmount.Number);
+
+            await using (var conn2 = new SqlConnection(targetConnStr))
+            {
+                await conn2.OpenAsync();
+                await using var checkTxCmd = new SqlCommand("SELECT Amount FROM app.PiggyBankTransactions WHERE Id = @tx1", conn2);
+                checkTxCmd.Parameters.AddWithValue("@tx1", txContribId);
+                Assert.Equal(-10.00m, (decimal)(await checkTxCmd.ExecuteScalarAsync())!);
+
+                await using var fixAmtCmd = new SqlCommand(
+                    "UPDATE app.PiggyBankTransactions SET Amount = 200.00 WHERE Id = @tx1;", conn2);
+                fixAmtCmd.Parameters.AddWithValue("@tx1", txContribId);
+                await fixAmtCmd.ExecuteNonQueryAsync();
+            }
+
+            // 3. Fails preflight 51011 on legacy Adjustment without AdjustmentDirection (never auto-guesses!)
+            var exAdj = await Assert.ThrowsAsync<SqlException>(() => runner.ApplyMigrationsAsync(targetConnStr, _scriptsPath));
+            Assert.Equal(51011, exAdj.Number);
+
+            await using (var conn3 = new SqlConnection(targetConnStr))
+            {
+                await conn3.OpenAsync();
+                await using var checkAdjCmd = new SqlCommand("SELECT AdjustmentDirection FROM app.PiggyBankTransactions WHERE Id = @tx2", conn3);
+                checkAdjCmd.Parameters.AddWithValue("@tx2", txAdjId);
+                Assert.True(await checkAdjCmd.ExecuteScalarAsync() is DBNull);
+
+                // Manually review and assign AdjustmentDirection = 1 (+100.00), so ledger sum = 200 + 100 = 300.00 vs Goal.CurrentAmount = 500.00
+                await using var fixAdjCmd = new SqlCommand(
+                    "UPDATE app.PiggyBankTransactions SET AdjustmentDirection = 1 WHERE Id = @tx2;", conn3);
+                fixAdjCmd.Parameters.AddWithValue("@tx2", txAdjId);
+                await fixAdjCmd.ExecuteNonQueryAsync();
+            }
+
+            // 4. Fails preflight 51012 on ledger reconciliation drift (500.00 != 300.00) WITHOUT auto-correcting CurrentAmount!
+            var exReconcile = await Assert.ThrowsAsync<SqlException>(() => runner.ApplyMigrationsAsync(targetConnStr, _scriptsPath));
+            Assert.Equal(51012, exReconcile.Number);
+
+            await using (var conn4 = new SqlConnection(targetConnStr))
+            {
+                await conn4.OpenAsync();
+                await using var checkDriftCmd = new SqlCommand("SELECT CurrentAmount FROM app.PiggyBankGoals WHERE Id = @g", conn4);
+                checkDriftCmd.Parameters.AddWithValue("@g", goalId);
+                Assert.Equal(500.00m, (decimal)(await checkDriftCmd.ExecuteScalarAsync())!); // Untouched!
+
+                // Manual review resolves drift to reconciled sum 300.00
+                await using var fixBalCmd = new SqlCommand(
+                    "UPDATE app.PiggyBankGoals SET CurrentAmount = 300.00 WHERE Id = @g;", conn4);
+                fixBalCmd.Parameters.AddWithValue("@g", goalId);
+                await fixBalCmd.ExecuteNonQueryAsync();
+            }
+
+            // 5. Re-running migration after manual review now succeeds cleanly!
+            await runner.ApplyMigrationsAsync(targetConnStr, _scriptsPath);
+
+            await using (var finalConn = new SqlConnection(targetConnStr))
+            {
+                await finalConn.OpenAsync();
+                await using var verCmd = new SqlCommand("SELECT COUNT(1) FROM app.SchemaVersions", finalConn);
+                Assert.Equal(9, (int)(await verCmd.ExecuteScalarAsync())!);
             }
         }
         finally

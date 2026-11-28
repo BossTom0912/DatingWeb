@@ -6,6 +6,7 @@ using DatingWeb.Application.DatePlans;
 using DatingWeb.Application.Files;
 using DatingWeb.Application.Food;
 using DatingWeb.Application.Memories;
+using DatingWeb.Application.PiggyBank;
 using DatingWeb.Application.Profile;
 using DatingWeb.Domain.Entities;
 using DatingWeb.Infrastructure.Auth;
@@ -17,6 +18,7 @@ using DatingWeb.Infrastructure.Files;
 using DatingWeb.Infrastructure.Food;
 using DatingWeb.Infrastructure.Memories;
 using DatingWeb.Infrastructure.Persistence;
+using DatingWeb.Infrastructure.PiggyBank;
 using DatingWeb.Infrastructure.Profile;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -61,6 +63,10 @@ public static class DependencyInjection
             .Validate(options => options.TryResolveTimeZone(out _), "DatePlanner:TimeZoneId must be a valid system or IANA timezone identifier.")
             .ValidateOnStart();
 
+        services.AddOptions<PiggyBankOptions>()
+            .Bind(configuration.GetSection(PiggyBankOptions.SectionName))
+            .ValidateOnStart();
+
         var connectionString = configuration.GetConnectionString("DefaultConnection");
 
         services.AddDbContext<DatingWebDbContext>(options =>
@@ -94,6 +100,7 @@ public static class DependencyInjection
         services.AddSingleton<IFoodRouletteRandomizer, CryptoFoodRouletteRandomizer>();
         services.AddScoped<IFoodService, FoodService>();
         services.AddScoped<IDatePlanService, DatePlanService>();
+        services.AddScoped<IPiggyBankService, PiggyBankService>();
 
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IDbExceptionMapper, DbExceptionMapper>();
