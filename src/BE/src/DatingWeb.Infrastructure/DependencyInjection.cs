@@ -2,10 +2,12 @@ using DatingWeb.Application.Auth;
 using DatingWeb.Application.Common;
 using DatingWeb.Application.Couples;
 using DatingWeb.Application.CoupleInvitations;
+using DatingWeb.Application.Dashboard;
 using DatingWeb.Application.DatePlans;
 using DatingWeb.Application.Files;
 using DatingWeb.Application.Food;
 using DatingWeb.Application.Memories;
+using DatingWeb.Application.Notifications;
 using DatingWeb.Application.PiggyBank;
 using DatingWeb.Application.Profile;
 using DatingWeb.Domain.Entities;
@@ -13,10 +15,12 @@ using DatingWeb.Infrastructure.Auth;
 using DatingWeb.Infrastructure.Common;
 using DatingWeb.Infrastructure.CoupleInvitations;
 using DatingWeb.Infrastructure.Couples;
+using DatingWeb.Infrastructure.Dashboard;
 using DatingWeb.Infrastructure.DatePlans;
 using DatingWeb.Infrastructure.Files;
 using DatingWeb.Infrastructure.Food;
 using DatingWeb.Infrastructure.Memories;
+using DatingWeb.Infrastructure.Notifications;
 using DatingWeb.Infrastructure.Persistence;
 using DatingWeb.Infrastructure.PiggyBank;
 using DatingWeb.Infrastructure.Profile;
@@ -67,6 +71,12 @@ public static class DependencyInjection
             .Bind(configuration.GetSection(PiggyBankOptions.SectionName))
             .ValidateOnStart();
 
+        services.AddOptions<DashboardOptions>()
+            .Bind(configuration.GetSection(DashboardOptions.SectionName))
+            .Validate(options => options.UpcomingMilestoneWindowDays > 0, "Dashboard:UpcomingMilestoneWindowDays must be positive.")
+            .Validate(options => options.MaxUpcomingMilestones > 0, "Dashboard:MaxUpcomingMilestones must be positive.")
+            .ValidateOnStart();
+
         var connectionString = configuration.GetConnectionString("DefaultConnection");
 
         services.AddDbContext<DatingWebDbContext>(options =>
@@ -101,6 +111,8 @@ public static class DependencyInjection
         services.AddScoped<IFoodService, FoodService>();
         services.AddScoped<IDatePlanService, DatePlanService>();
         services.AddScoped<IPiggyBankService, PiggyBankService>();
+        services.AddScoped<IDashboardService, DashboardService>();
+        services.AddScoped<INotificationService, NotificationService>();
 
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IDbExceptionMapper, DbExceptionMapper>();
