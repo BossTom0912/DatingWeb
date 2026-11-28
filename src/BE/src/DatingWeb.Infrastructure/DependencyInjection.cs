@@ -2,12 +2,20 @@ using DatingWeb.Application.Auth;
 using DatingWeb.Application.Common;
 using DatingWeb.Application.Couples;
 using DatingWeb.Application.CoupleInvitations;
+using DatingWeb.Application.DatePlans;
+using DatingWeb.Application.Files;
+using DatingWeb.Application.Food;
+using DatingWeb.Application.Memories;
 using DatingWeb.Application.Profile;
 using DatingWeb.Domain.Entities;
 using DatingWeb.Infrastructure.Auth;
 using DatingWeb.Infrastructure.Common;
 using DatingWeb.Infrastructure.CoupleInvitations;
 using DatingWeb.Infrastructure.Couples;
+using DatingWeb.Infrastructure.DatePlans;
+using DatingWeb.Infrastructure.Files;
+using DatingWeb.Infrastructure.Food;
+using DatingWeb.Infrastructure.Memories;
 using DatingWeb.Infrastructure.Persistence;
 using DatingWeb.Infrastructure.Profile;
 using Microsoft.AspNetCore.Identity;
@@ -35,6 +43,24 @@ public static class DependencyInjection
             .Validate(options => options.AdminRejectCooldownDays > 0, "CoupleDisconnection:AdminRejectCooldownDays must be positive.")
             .ValidateOnStart();
 
+        services.AddOptions<FileStorageOptions>()
+            .Bind(configuration.GetSection(FileStorageOptions.SectionName))
+            .Validate(options => !string.IsNullOrWhiteSpace(options.Provider), "FileStorage:Provider must be configured.")
+            .Validate(options => string.Equals(options.Provider, FileStorageProviders.Local, StringComparison.OrdinalIgnoreCase), "FileStorage:Provider only supports 'Local' in Phase 2.")
+            .Validate(options => !string.IsNullOrWhiteSpace(options.LocalRootPath), "FileStorage:LocalRootPath must be configured.")
+            .Validate(options => options.MaxAvatarBytes > 0, "FileStorage:MaxAvatarBytes must be positive.")
+            .Validate(options => options.MaxMemoryImageBytes > 0, "FileStorage:MaxMemoryImageBytes must be positive.")
+            .Validate(options => options.MaxDatePlanCoverBytes > 0, "FileStorage:MaxDatePlanCoverBytes must be positive.")
+            .Validate(options => options.MaxImagesPerMemory > 0, "FileStorage:MaxImagesPerMemory must be positive.")
+            .Validate(options => options.AllowedExtensions is { Length: > 0 }, "FileStorage:AllowedExtensions must not be empty.")
+            .Validate(options => options.AllowedContentTypes is { Length: > 0 }, "FileStorage:AllowedContentTypes must not be empty.")
+            .ValidateOnStart();
+
+        services.AddOptions<DatePlannerOptions>()
+            .Bind(configuration.GetSection(DatePlannerOptions.SectionName))
+            .Validate(options => options.TryResolveTimeZone(out _), "DatePlanner:TimeZoneId must be a valid system or IANA timezone identifier.")
+            .ValidateOnStart();
+
         var connectionString = configuration.GetConnectionString("DefaultConnection");
 
         services.AddDbContext<DatingWebDbContext>(options =>
@@ -60,6 +86,14 @@ public static class DependencyInjection
         services.AddScoped<ICoupleService, CoupleService>();
         services.AddScoped<ICoupleDisconnectionExpiryProcessor, CoupleDisconnectionExpiryProcessor>();
         services.AddHostedService<CoupleDisconnectionExpiryWorker>();
+        services.AddSingleton<IFileContentStore, LocalFileContentStore>();
+        services.AddScoped<FileStorageService>();
+        services.AddScoped<IFileStorageService>(sp => sp.GetRequiredService<FileStorageService>());
+        services.AddScoped<IFileApplicationService>(sp => sp.GetRequiredService<FileStorageService>());
+        services.AddScoped<IMemoryService, MemoryService>();
+        services.AddSingleton<IFoodRouletteRandomizer, CryptoFoodRouletteRandomizer>();
+        services.AddScoped<IFoodService, FoodService>();
+        services.AddScoped<IDatePlanService, DatePlanService>();
 
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IDbExceptionMapper, DbExceptionMapper>();

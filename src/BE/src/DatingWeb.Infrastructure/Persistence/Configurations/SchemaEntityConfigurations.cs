@@ -35,7 +35,13 @@ public sealed class UploadedFileConfiguration : IEntityTypeConfiguration<Uploade
         builder.Property(file => file.StorageProvider).HasMaxLength(50).IsRequired();
         builder.Property(file => file.StoragePath).HasMaxLength(1000).IsRequired();
         builder.Property(file => file.PublicUrl).HasMaxLength(1000);
+        builder.Property(file => file.Purpose).HasColumnType("tinyint").HasDefaultValue((byte)1);
+        builder.Property(file => file.Sha256Hash).HasMaxLength(64);
+        builder.Property(file => file.OriginCoupleId);
+        builder.Property(file => file.BoundCoupleId);
+        builder.Property(file => file.BoundEntityId);
         builder.Property(file => file.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
+        builder.Property(file => file.DeletedAt).HasColumnType("datetime2");
         builder.Property(file => file.IsDeleted).HasDefaultValue(false);
 
         builder.HasOne<User>()
@@ -43,6 +49,18 @@ public sealed class UploadedFileConfiguration : IEntityTypeConfiguration<Uploade
             .HasForeignKey(file => file.OwnerUserId)
             .OnDelete(DeleteBehavior.NoAction)
             .HasConstraintName("FK_Files_OwnerUser");
+
+        builder.HasOne<Couple>()
+            .WithMany()
+            .HasForeignKey(file => file.OriginCoupleId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_Files_OriginCouple");
+
+        builder.HasOne<Couple>()
+            .WithMany()
+            .HasForeignKey(file => file.BoundCoupleId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_Files_BoundCouple");
     }
 }
 
@@ -374,6 +392,7 @@ public sealed class MemoryImageConfiguration : IEntityTypeConfiguration<MemoryIm
         builder.Property(image => image.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
 
         builder.HasIndex(image => image.MemoryId).HasDatabaseName("IX_MemoryImages_MemoryId");
+        builder.HasIndex(image => image.FileId).IsUnique().HasDatabaseName("UX_MemoryImages_FileId");
 
         builder.HasOne<Memory>()
             .WithMany()
@@ -432,6 +451,11 @@ public sealed class FoodItemConfiguration : IEntityTypeConfiguration<FoodItem>
         builder.ConfigureSequentialGuidKey("PK_FoodItems");
 
         builder.Property(item => item.Name).HasMaxLength(150).IsRequired();
+        builder.Property<string?>("NormalizedName")
+            .HasMaxLength(150)
+            .HasComputedColumnSql(
+                "CONVERT(NVARCHAR(150), LOWER(TRIM((NCHAR(9)+NCHAR(10)+NCHAR(11)+NCHAR(12)+NCHAR(13)+NCHAR(32)+NCHAR(133)+NCHAR(160)+NCHAR(5760)+NCHAR(8192)+NCHAR(8193)+NCHAR(8194)+NCHAR(8195)+NCHAR(8196)+NCHAR(8197)+NCHAR(8198)+NCHAR(8199)+NCHAR(8200)+NCHAR(8201)+NCHAR(8202)+NCHAR(8232)+NCHAR(8233)+NCHAR(8239)+NCHAR(8287)+NCHAR(12288)) COLLATE Latin1_General_100_BIN2 FROM [Name] COLLATE Latin1_General_100_BIN2) COLLATE DATABASE_DEFAULT))",
+                stored: true);
         builder.Property(item => item.Color).HasMaxLength(20);
         builder.Property(item => item.IsActive).HasDefaultValue(true).HasSentinel(true);
         builder.Property(item => item.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
@@ -441,6 +465,11 @@ public sealed class FoodItemConfiguration : IEntityTypeConfiguration<FoodItem>
         builder.HasIndex(item => item.CoupleId)
             .HasFilter("[IsDeleted] = 0")
             .HasDatabaseName("IX_FoodItems_Couple");
+
+        builder.HasIndex("CoupleId", "NormalizedName")
+            .IsUnique()
+            .HasFilter("[IsDeleted] = 0")
+            .HasDatabaseName("UX_FoodItems_Couple_Name");
 
         builder.HasOne<Couple>()
             .WithMany()
@@ -469,6 +498,7 @@ public sealed class FoodRouletteSpinConfiguration : IEntityTypeConfiguration<Foo
         builder.ToTable("FoodRouletteSpins", "app");
         builder.ConfigureSequentialGuidKey("PK_FoodRouletteSpins");
 
+        builder.Property(spin => spin.SelectedFoodItemNameSnapshot).HasMaxLength(150).IsRequired();
         builder.Property(spin => spin.ResultAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
         builder.Property(spin => spin.Note).HasMaxLength(500);
 
@@ -500,13 +530,20 @@ public sealed class DatePlanConfiguration : IEntityTypeConfiguration<DatePlan>
 {
     public void Configure(EntityTypeBuilder<DatePlan> builder)
     {
-        builder.ToTable("DatePlans", "app");
+        builder.ToTable("DatePlans", "app", tableBuilder =>
+        {
+            tableBuilder.HasCheckConstraint(
+                "CK_DatePlans_Budget",
+                "CASE WHEN BudgetAmount IS NULL AND CurrencyCode IS NULL THEN 1 WHEN BudgetAmount IS NOT NULL AND CurrencyCode IS NOT NULL AND BudgetAmount > 0 AND LEN(TRIM(CurrencyCode)) = 3 AND CurrencyCode COLLATE Latin1_General_100_BIN2 LIKE '[A-Z][A-Z][A-Z]' THEN 1 ELSE 0 END = 1");
+        });
         builder.ConfigureSequentialGuidKey("PK_DatePlans");
 
         builder.Property(plan => plan.Title).HasMaxLength(200).IsRequired();
         builder.Property(plan => plan.Description).HasMaxLength(2000);
         builder.Property(plan => plan.PlannedAt).HasColumnType("datetime2");
         builder.Property(plan => plan.LocationName).HasMaxLength(250);
+        builder.Property(plan => plan.BudgetAmount).HasColumnType("decimal(18,2)");
+        builder.Property(plan => plan.CurrencyCode).HasMaxLength(3).HasColumnType("nvarchar(3)");
         builder.Property(plan => plan.Status)
             .HasConversion<byte>()
             .HasDefaultValue(DatePlanStatus.Draft)
@@ -521,6 +558,11 @@ public sealed class DatePlanConfiguration : IEntityTypeConfiguration<DatePlan>
             .IsDescending(false, true)
             .HasFilter("[IsDeleted] = 0")
             .HasDatabaseName("IX_DatePlans_Couple_PlannedAt");
+
+        builder.HasIndex(plan => plan.CoverFileId)
+            .IsUnique()
+            .HasFilter("[CoverFileId] IS NOT NULL")
+            .HasDatabaseName("UX_DatePlans_CoverFileId");
 
         builder.HasOne<Couple>()
             .WithMany()
@@ -552,7 +594,12 @@ public sealed class DatePlanActivityConfiguration : IEntityTypeConfiguration<Dat
 {
     public void Configure(EntityTypeBuilder<DatePlanActivity> builder)
     {
-        builder.ToTable("DatePlanActivities", "app");
+        builder.ToTable("DatePlanActivities", "app", tableBuilder =>
+        {
+            tableBuilder.HasCheckConstraint(
+                "CK_DatePlanActivities_TimeRange",
+                "EndTime IS NULL OR EndTime >= StartTime");
+        });
         builder.ConfigureSequentialGuidKey("PK_DatePlanActivities");
 
         builder.Property(activity => activity.StartTime).HasColumnType("time");
@@ -611,8 +658,14 @@ public sealed class DatePlanDiaryNoteConfiguration : IEntityTypeConfiguration<Da
             .HasSentinel((DiaryVisibility)0);
         builder.Property(note => note.WrittenAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
         builder.Property(note => note.UpdatedAt).HasColumnType("datetime2");
+        builder.Property(note => note.DeletedAt).HasColumnType("datetime2");
+        builder.Property(note => note.IsDeleted).HasDefaultValue(false);
 
         builder.HasIndex(note => note.DatePlanId).HasDatabaseName("IX_DatePlanDiaryNotes_DatePlan");
+
+        builder.HasIndex(note => note.DatePlanId)
+            .HasFilter("[IsDeleted] = 0")
+            .HasDatabaseName("IX_DatePlanDiaryNotes_DatePlan_Active");
 
         builder.HasOne<DatePlan>()
             .WithMany()

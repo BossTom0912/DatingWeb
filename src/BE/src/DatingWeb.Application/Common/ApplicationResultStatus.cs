@@ -10,5 +10,7 @@ public enum ApplicationResultStatus
     NotFound,
     Conflict,
     ServiceUnavailable,
-    InternalServerError
+    InternalServerError,
+    NoContent,
+    UnprocessableEntity
 }

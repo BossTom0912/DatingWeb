@@ -20,6 +20,7 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
     private const string TestJwtAudience = "DatingWeb.IntegrationTests";
 
     private readonly SqlServerDatabaseFixture _dbFixture;
+    public string FileStorageRootPath { get; } = Path.Combine(Path.GetTempPath(), $"DatingWeb_TestFiles_{Guid.NewGuid():N}");
     public FakeTimeProvider FakeTime { get; } = new(new DateTimeOffset(2026, 11, 24, 12, 0, 0, TimeSpan.Zero));
     public TestEmailSender EmailSender { get; } = new();
 
@@ -63,7 +64,9 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
                 ["EmailVerification:SmtpUserName"] = "testuser",
                 ["EmailVerification:SmtpPassword"] = "testpass",
                 ["EmailVerification:SenderEmail"] = "noreply@example.com",
-                ["EmailVerification:SenderName"] = "Aura of Intimacy"
+                ["EmailVerification:SenderName"] = "Aura of Intimacy",
+                ["FileStorage:Provider"] = "Local",
+                ["FileStorage:LocalRootPath"] = FileStorageRootPath
             });
         });
 
@@ -121,5 +124,24 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
             }
             services.AddSingleton<IEmailSender>(EmailSender);
         });
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing)
+        {
+            try
+            {
+                if (Directory.Exists(FileStorageRootPath))
+                {
+                    Directory.Delete(FileStorageRootPath, recursive: true);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup of temp test file storage
+            }
+        }
     }
 }

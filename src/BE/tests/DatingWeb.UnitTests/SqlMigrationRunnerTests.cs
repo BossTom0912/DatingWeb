@@ -113,10 +113,91 @@ GO
             File.WriteAllText(Path.Combine(tempDir, "2026-07-15-add-couple-disconnection-requests.sql"), "-- patch2");
             File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-01-g01-core-idempotency-audit-settings.sql"), "-- patch3");
             File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-02-g02-couple-lifecycle.sql"), "-- patch4");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-03-g03-files-memory.sql"), "-- patch5");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-04-g04-food-roulette.sql"), "-- patch6");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-05-g05-date-planner.sql"), "-- patch7");
 
             // Should pass without throwing
             SqlMigrationRunner.PreflightScripts(tempDir, isFreshInit: true);
             SqlMigrationRunner.PreflightScripts(tempDir, isFreshInit: false);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void PreflightScripts_MissingG03Patch_ThrowsFileNotFoundException()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"scripts_dir_{Guid.NewGuid():N}");
+        var migrationsDir = Path.Combine(tempDir, "migrations");
+        Directory.CreateDirectory(migrationsDir);
+
+        try
+        {
+            File.WriteAllText(Path.Combine(tempDir, "DB_DATINGWEB_V1.sql"), "-- baseline");
+            File.WriteAllText(Path.Combine(tempDir, "2026-07-13-add-pending-registrations.sql"), "-- patch1");
+            File.WriteAllText(Path.Combine(tempDir, "2026-07-15-add-couple-disconnection-requests.sql"), "-- patch2");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-01-g01-core-idempotency-audit-settings.sql"), "-- patch3");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-02-g02-couple-lifecycle.sql"), "-- patch4");
+
+            var ex = Assert.Throws<FileNotFoundException>(() =>
+                SqlMigrationRunner.PreflightScripts(tempDir, isFreshInit: false));
+            Assert.Contains("2026-11-20-03-g03-files-memory.sql", ex.Message);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void PreflightScripts_MissingG04Patch_ThrowsFileNotFoundException()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"scripts_dir_{Guid.NewGuid():N}");
+        var migrationsDir = Path.Combine(tempDir, "migrations");
+        Directory.CreateDirectory(migrationsDir);
+
+        try
+        {
+            File.WriteAllText(Path.Combine(tempDir, "DB_DATINGWEB_V1.sql"), "-- baseline");
+            File.WriteAllText(Path.Combine(tempDir, "2026-07-13-add-pending-registrations.sql"), "-- patch1");
+            File.WriteAllText(Path.Combine(tempDir, "2026-07-15-add-couple-disconnection-requests.sql"), "-- patch2");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-01-g01-core-idempotency-audit-settings.sql"), "-- patch3");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-02-g02-couple-lifecycle.sql"), "-- patch4");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-03-g03-files-memory.sql"), "-- patch5");
+
+            var ex = Assert.Throws<FileNotFoundException>(() =>
+                SqlMigrationRunner.PreflightScripts(tempDir, isFreshInit: false));
+            Assert.Contains("2026-11-20-04-g04-food-roulette.sql", ex.Message);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void PreflightScripts_MissingG05Patch_ThrowsFileNotFoundException()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"scripts_dir_{Guid.NewGuid():N}");
+        var migrationsDir = Path.Combine(tempDir, "migrations");
+        Directory.CreateDirectory(migrationsDir);
+
+        try
+        {
+            File.WriteAllText(Path.Combine(tempDir, "DB_DATINGWEB_V1.sql"), "-- baseline");
+            File.WriteAllText(Path.Combine(tempDir, "2026-07-13-add-pending-registrations.sql"), "-- patch1");
+            File.WriteAllText(Path.Combine(tempDir, "2026-07-15-add-couple-disconnection-requests.sql"), "-- patch2");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-01-g01-core-idempotency-audit-settings.sql"), "-- patch3");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-02-g02-couple-lifecycle.sql"), "-- patch4");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-03-g03-files-memory.sql"), "-- patch5");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-04-g04-food-roulette.sql"), "-- patch6");
+
+            var ex = Assert.Throws<FileNotFoundException>(() =>
+                SqlMigrationRunner.PreflightScripts(tempDir, isFreshInit: false));
+            Assert.Contains("2026-11-20-05-g05-date-planner.sql", ex.Message);
         }
         finally
         {

@@ -69,11 +69,68 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             var idxCount = (int)(await idxCmd.ExecuteScalarAsync())!;
             Assert.Equal(1, idxCount);
 
-            // 5. Verify schema versions tracked
+            // 5. Verify G03 extensions: app.Files columns, nullable LocationName, CK_Memories_Coordinates, UX_MemoryImages_FileId
+            var checkFilesCols = "SELECT COUNT(1) FROM sys.columns WHERE object_id = OBJECT_ID(N'app.Files') AND name IN ('Purpose', 'Sha256Hash', 'OriginCoupleId', 'BoundCoupleId', 'BoundEntityId', 'DeletedAt')";
+            await using var filesCmd = new SqlCommand(checkFilesCols, conn);
+            Assert.Equal(6, (int)(await filesCmd.ExecuteScalarAsync())!);
+
+            var checkLocationNullable = "SELECT is_nullable FROM sys.columns WHERE object_id = OBJECT_ID(N'app.Memories') AND name = N'LocationName'";
+            await using var locCmd = new SqlCommand(checkLocationNullable, conn);
+            Assert.True((bool)(await locCmd.ExecuteScalarAsync())!);
+
+            var checkCoordConstraint = "SELECT COUNT(1) FROM sys.check_constraints WHERE name = N'CK_Memories_Coordinates' AND parent_object_id = OBJECT_ID(N'app.Memories')";
+            await using var coordCmd = new SqlCommand(checkCoordConstraint, conn);
+            Assert.Equal(1, (int)(await coordCmd.ExecuteScalarAsync())!);
+
+            var checkMemImgIdx = "SELECT COUNT(1) FROM sys.indexes WHERE name = N'UX_MemoryImages_FileId' AND object_id = OBJECT_ID(N'app.MemoryImages')";
+            await using var memIdxCmd = new SqlCommand(checkMemImgIdx, conn);
+            Assert.Equal(1, (int)(await memIdxCmd.ExecuteScalarAsync())!);
+
+            // 6. Verify G04 extensions: SelectedFoodItemNameSnapshot (NVARCHAR(150) NOT NULL) & UX_FoodItems_Couple_Name
+            var checkSnapshotCol = "SELECT is_nullable, max_length FROM sys.columns WHERE object_id = OBJECT_ID(N'app.FoodRouletteSpins') AND name = N'SelectedFoodItemNameSnapshot'";
+            await using var snapCmd = new SqlCommand(checkSnapshotCol, conn);
+            await using (var snapReader = await snapCmd.ExecuteReaderAsync())
+            {
+                Assert.True(await snapReader.ReadAsync());
+                Assert.False(snapReader.GetBoolean(0)); // NOT NULL
+                Assert.Equal((short)300, snapReader.GetInt16(1)); // NVARCHAR(150) = 300 bytes
+            }
+
+            var checkFoodIdx = "SELECT COUNT(1) FROM sys.indexes WHERE name = N'UX_FoodItems_Couple_Name' AND object_id = OBJECT_ID(N'app.FoodItems')";
+            await using var foodIdxCmd = new SqlCommand(checkFoodIdx, conn);
+            Assert.Equal(1, (int)(await foodIdxCmd.ExecuteScalarAsync())!);
+
+            // 7. Verify G05 extensions: DatePlans budget columns, CK_DatePlans_Budget, UX_DatePlans_CoverFileId,
+            //    CK_DatePlanActivities_TimeRange, DatePlanDiaryNotes soft-delete columns & filtered index
+            var checkDatePlanCols = "SELECT COUNT(1) FROM sys.columns WHERE object_id = OBJECT_ID(N'app.DatePlans') AND name IN ('BudgetAmount', 'CurrencyCode')";
+            await using var dpColsCmd = new SqlCommand(checkDatePlanCols, conn);
+            Assert.Equal(2, (int)(await dpColsCmd.ExecuteScalarAsync())!);
+
+            var checkDiaryCols = "SELECT COUNT(1) FROM sys.columns WHERE object_id = OBJECT_ID(N'app.DatePlanDiaryNotes') AND name IN ('DeletedAt', 'IsDeleted')";
+            await using var diaryColsCmd = new SqlCommand(checkDiaryCols, conn);
+            Assert.Equal(2, (int)(await diaryColsCmd.ExecuteScalarAsync())!);
+
+            var checkBudgetConstraint = "SELECT COUNT(1) FROM sys.check_constraints WHERE name = N'CK_DatePlans_Budget' AND parent_object_id = OBJECT_ID(N'app.DatePlans')";
+            await using var budgetConCmd = new SqlCommand(checkBudgetConstraint, conn);
+            Assert.Equal(1, (int)(await budgetConCmd.ExecuteScalarAsync())!);
+
+            var checkCoverIdx = "SELECT COUNT(1) FROM sys.indexes WHERE name = N'UX_DatePlans_CoverFileId' AND object_id = OBJECT_ID(N'app.DatePlans')";
+            await using var coverIdxCmd = new SqlCommand(checkCoverIdx, conn);
+            Assert.Equal(1, (int)(await coverIdxCmd.ExecuteScalarAsync())!);
+
+            var checkActTimeConstraint = "SELECT COUNT(1) FROM sys.check_constraints WHERE name = N'CK_DatePlanActivities_TimeRange' AND parent_object_id = OBJECT_ID(N'app.DatePlanActivities')";
+            await using var actTimeConCmd = new SqlCommand(checkActTimeConstraint, conn);
+            Assert.Equal(1, (int)(await actTimeConCmd.ExecuteScalarAsync())!);
+
+            var checkDiaryActiveIdx = "SELECT COUNT(1) FROM sys.indexes WHERE name = N'IX_DatePlanDiaryNotes_DatePlan_Active' AND object_id = OBJECT_ID(N'app.DatePlanDiaryNotes')";
+            await using var diaryIdxCmd = new SqlCommand(checkDiaryActiveIdx, conn);
+            Assert.Equal(1, (int)(await diaryIdxCmd.ExecuteScalarAsync())!);
+
+            // 8. Verify schema versions tracked
             var checkVersions = "SELECT COUNT(1) FROM app.SchemaVersions";
             await using var verCmd = new SqlCommand(checkVersions, conn);
             var versionCount = (int)(await verCmd.ExecuteScalarAsync())!;
-            Assert.True(versionCount >= 4, "SchemaVersions should track all applied scripts.");
+            Assert.True(versionCount >= 8, "SchemaVersions should track all applied scripts.");
         }
         finally
         {
@@ -166,7 +223,49 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                     VALUES (NEWID(), @userId, 1, 'Welcome', 'Welcome to Aura V1', SYSUTCDATETIME());
 
                     INSERT INTO app.NotificationSettings (UserId, EnableAnniversaryReminder, EnableDatePlanReminder, EnablePiggyBankReminder, UpdatedAt)
-                    VALUES (@userId, 1, 1, 1, SYSUTCDATETIME());";
+                    VALUES (@userId, 1, 1, 1, SYSUTCDATETIME());
+
+                    DECLARE @legacyFileId UNIQUEIDENTIFIER = NEWID();
+                    DECLARE @legacyMemoryId UNIQUEIDENTIFIER = NEWID();
+
+                    INSERT INTO app.Files (Id, OwnerUserId, OriginalFileName, StoredFileName, ContentType, FileSizeBytes, StorageProvider, StoragePath, CreatedAt)
+                    VALUES (@legacyFileId, @userId, 'v1.jpg', 'v1_stored.jpg', 'image/jpeg', 1234, 'Local', 'memory-images/v1_stored.jpg', SYSUTCDATETIME());
+
+                    INSERT INTO app.Memories (Id, CoupleId, Title, LocationName, Latitude, Longitude, MemoryDate, Type, CreatedByUserId, CreatedAt)
+                    VALUES (@legacyMemoryId, @coupleId, 'Legacy V1 Memory', 'Old Cafe', NULL, NULL, '2025-05-01', 1, @userId, SYSUTCDATETIME());
+
+                    INSERT INTO app.MemoryImages (Id, MemoryId, FileId, SortOrder, CreatedAt)
+                    VALUES (NEWID(), @legacyMemoryId, @legacyFileId, 0, SYSUTCDATETIME());
+
+                    DECLARE @legacyCategoryId UNIQUEIDENTIFIER = NEWID();
+                    DECLARE @legacyFoodId UNIQUEIDENTIFIER = NEWID();
+
+                    INSERT INTO app.FoodCategories (Id, Code, Name, IsActive)
+                    VALUES (@legacyCategoryId, 'VIET', 'Vietnamese', 1);
+
+                    INSERT INTO app.FoodItems (Id, CoupleId, Name, Color, CategoryId, CreatedByUserId, IsActive, CreatedAt, IsDeleted)
+                    VALUES (@legacyFoodId, @coupleId, 'Legacy Pho Bo', '#FFAA00', @legacyCategoryId, @userId, 1, SYSUTCDATETIME(), 0);
+
+                    INSERT INTO app.FoodRouletteSpins (Id, CoupleId, SelectedFoodItemId, SpunByUserId, ResultAt, Note)
+                    VALUES (NEWID(), @coupleId, @legacyFoodId, @userId, SYSUTCDATETIME(), 'Legacy spin');
+
+                    DECLARE @legacyCoverFileId UNIQUEIDENTIFIER = NEWID();
+                    DECLARE @legacyDatePlanId UNIQUEIDENTIFIER = NEWID();
+
+                    INSERT INTO app.Files (Id, OwnerUserId, OriginalFileName, StoredFileName, ContentType, FileSizeBytes, StorageProvider, StoragePath, CreatedAt)
+                    VALUES (@legacyCoverFileId, @userId, 'v1_cover.jpg', 'v1_cover_stored.jpg', 'image/jpeg', 2345, 'Local', 'date-plan-covers/v1_cover_stored.jpg', SYSUTCDATETIME());
+
+                    INSERT INTO app.DatePlans (Id, CoupleId, Title, PlannedAt, CoverFileId, Status, ProgressPercent, CreatedByUserId, CreatedAt)
+                    VALUES (@legacyDatePlanId, @coupleId, 'Legacy V1 Date Plan', '2025-06-01T12:00:00', @legacyCoverFileId, 3, 100, @userId, SYSUTCDATETIME());
+
+                    INSERT INTO app.DatePlanActivities (Id, DatePlanId, StartTime, EndTime, Title, SortOrder)
+                    VALUES (NEWID(), @legacyDatePlanId, '18:00:00', '20:00:00', 'Legacy Dinner', 1);
+
+                    INSERT INTO app.DatePlanChecklistItems (Id, DatePlanId, Text, IsCompleted, CompletedAt, SortOrder)
+                    VALUES (NEWID(), @legacyDatePlanId, 'Legacy Reserve', 1, SYSUTCDATETIME(), 1);
+
+                    INSERT INTO app.DatePlanDiaryNotes (Id, DatePlanId, UserId, Mood, Content, Visibility, WrittenAt)
+                    VALUES (NEWID(), @legacyDatePlanId, @userId, 'Happy', 'Legacy diary note', 1, SYSUTCDATETIME());";
 
                 await using var seedCmd = new SqlCommand(seedSql, v1Conn);
                 seedCmd.Parameters.AddWithValue("@userId", legacyUserId);
@@ -212,6 +311,20 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 Assert.True(reader.GetBoolean(1)); // EnableCoupleDisconnection == 1
                 await reader.CloseAsync();
 
+                // Legacy memory preserved, LocationName is nullable, and legacy file backfilled to Purpose=2 with provenance
+                var memCheck = "SELECT Title FROM app.Memories WHERE Title = 'Legacy V1 Memory'";
+                await using var mCmd = new SqlCommand(memCheck, verifyConn);
+                Assert.Equal("Legacy V1 Memory", (string)(await mCmd.ExecuteScalarAsync())!);
+
+                var fileCheck = "SELECT Purpose, BoundCoupleId, BoundEntityId FROM app.Files WHERE OriginalFileName = 'v1.jpg'";
+                await using var fCmd = new SqlCommand(fileCheck, verifyConn);
+                await using var fReader = await fCmd.ExecuteReaderAsync();
+                Assert.True(await fReader.ReadAsync());
+                Assert.Equal((byte)2, fReader.GetByte(0));
+                Assert.False(fReader.IsDBNull(1));
+                Assert.False(fReader.IsDBNull(2));
+                await fReader.CloseAsync();
+
                 // IdempotencyRecords table created and can be queried
                 var idemCheck = "SELECT COUNT(1) FROM sys.tables t JOIN sys.schemas s ON t.schema_id = s.schema_id WHERE s.name = 'app' AND t.name = 'IdempotencyRecords'";
                 await using var idCmd = new SqlCommand(idemCheck, verifyConn);
@@ -226,13 +339,55 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 {
                     versions.Add(vReader.GetString(0));
                 }
+                await vReader.CloseAsync();
 
-                Assert.Equal(5, versions.Count);
+                Assert.Equal(8, versions.Count);
                 Assert.Equal("DB_DATINGWEB_V1.sql", versions[0]);
                 Assert.Equal("2026-07-13-add-pending-registrations.sql", versions[1]);
                 Assert.Equal("2026-07-15-add-couple-disconnection-requests.sql", versions[2]);
                 Assert.Equal("migrations/2026-11-20-01-g01-core-idempotency-audit-settings.sql", versions[3]);
                 Assert.Equal("migrations/2026-11-20-02-g02-couple-lifecycle.sql", versions[4]);
+                Assert.Equal("migrations/2026-11-20-03-g03-files-memory.sql", versions[5]);
+                Assert.Equal("migrations/2026-11-20-04-g04-food-roulette.sql", versions[6]);
+                Assert.Equal("migrations/2026-11-20-05-g05-date-planner.sql", versions[7]);
+
+                // Verify legacy V1 spin snapshot was backfilled from FoodItems.Name and UX_FoodItems_Couple_Name exists
+                var spinCheck = "SELECT SelectedFoodItemNameSnapshot FROM app.FoodRouletteSpins WHERE Note = 'Legacy spin'";
+                await using var spinCmd = new SqlCommand(spinCheck, verifyConn);
+                Assert.Equal("Legacy Pho Bo", (string)(await spinCmd.ExecuteScalarAsync())!);
+
+                var foodIdxCheck = "SELECT COUNT(1) FROM sys.indexes WHERE name = N'UX_FoodItems_Couple_Name' AND object_id = OBJECT_ID(N'app.FoodItems')";
+                await using var fiCmd = new SqlCommand(foodIdxCheck, verifyConn);
+                Assert.Equal(1, (int)(await fiCmd.ExecuteScalarAsync())!);
+
+                // Verify legacy V1 DatePlan & DiaryNote preserved with NULL budget and IsDeleted=0, and cover file backfilled to Purpose=3
+                var dpCheck = "SELECT BudgetAmount, CurrencyCode FROM app.DatePlans WHERE Title = 'Legacy V1 Date Plan'";
+                await using var dpCmd = new SqlCommand(dpCheck, verifyConn);
+                await using (var dpReader = await dpCmd.ExecuteReaderAsync())
+                {
+                    Assert.True(await dpReader.ReadAsync());
+                    Assert.True(dpReader.IsDBNull(0));
+                    Assert.True(dpReader.IsDBNull(1));
+                }
+
+                var diaryCheck = "SELECT IsDeleted, DeletedAt FROM app.DatePlanDiaryNotes WHERE Content = 'Legacy diary note'";
+                await using var dCmd = new SqlCommand(diaryCheck, verifyConn);
+                await using (var dReader = await dCmd.ExecuteReaderAsync())
+                {
+                    Assert.True(await dReader.ReadAsync());
+                    Assert.False(dReader.GetBoolean(0));
+                    Assert.True(dReader.IsDBNull(1));
+                }
+
+                var coverCheck = "SELECT Purpose, BoundCoupleId, BoundEntityId FROM app.Files WHERE OriginalFileName = 'v1_cover.jpg'";
+                await using var covCmd = new SqlCommand(coverCheck, verifyConn);
+                await using (var covReader = await covCmd.ExecuteReaderAsync())
+                {
+                    Assert.True(await covReader.ReadAsync());
+                    Assert.Equal((byte)3, covReader.GetByte(0));
+                    Assert.False(covReader.IsDBNull(1));
+                    Assert.False(covReader.IsDBNull(2));
+                }
             }
         }
         finally
@@ -268,9 +423,9 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 var checkVersions = "SELECT COUNT(1) FROM app.SchemaVersions";
                 await using var verCmd = new SqlCommand(checkVersions, conn);
                 var versionCount = (int)(await verCmd.ExecuteScalarAsync())!;
-                Assert.Equal(5, versionCount);
+                Assert.Equal(8, versionCount);
 
-                // 3. Direct SQL script rerun: execute raw batches of G01 & G02 migration scripts a second time directly
+                // 3. Direct SQL script rerun: execute raw batches of G01, G02, G03, G04 & G05 migration scripts a second time directly
                 // Proves the SQL script itself is idempotent (IF NOT EXISTS checks for tables, columns, indexes, FKs)
                 var g01ScriptPath = Path.Combine(_scriptsPath, "migrations", "2026-11-20-01-g01-core-idempotency-audit-settings.sql");
                 var g01Content = await File.ReadAllTextAsync(g01ScriptPath);
@@ -292,10 +447,40 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                     await rawCmd.ExecuteNonQueryAsync(); // Must not throw object already exists error
                 }
 
-                // Verify version count remains exactly 5 after direct script execution
+                var g03ScriptPath = Path.Combine(_scriptsPath, "migrations", "2026-11-20-03-g03-files-memory.sql");
+                var g03Content = await File.ReadAllTextAsync(g03ScriptPath);
+                var g03Batches = SqlMigrationRunner.SanitizeAndSplitBatches(g03Content, targetDb);
+
+                foreach (var batch in g03Batches)
+                {
+                    await using var rawCmd = new SqlCommand(batch, conn);
+                    await rawCmd.ExecuteNonQueryAsync(); // Must not throw object already exists error
+                }
+
+                var g04ScriptPath = Path.Combine(_scriptsPath, "migrations", "2026-11-20-04-g04-food-roulette.sql");
+                var g04Content = await File.ReadAllTextAsync(g04ScriptPath);
+                var g04Batches = SqlMigrationRunner.SanitizeAndSplitBatches(g04Content, targetDb);
+
+                foreach (var batch in g04Batches)
+                {
+                    await using var rawCmd = new SqlCommand(batch, conn);
+                    await rawCmd.ExecuteNonQueryAsync(); // Must not throw object already exists error
+                }
+
+                var g05ScriptPath = Path.Combine(_scriptsPath, "migrations", "2026-11-20-05-g05-date-planner.sql");
+                var g05Content = await File.ReadAllTextAsync(g05ScriptPath);
+                var g05Batches = SqlMigrationRunner.SanitizeAndSplitBatches(g05Content, targetDb);
+
+                foreach (var batch in g05Batches)
+                {
+                    await using var rawCmd = new SqlCommand(batch, conn);
+                    await rawCmd.ExecuteNonQueryAsync(); // Must not throw object already exists error
+                }
+
+                // Verify version count remains exactly 8 after direct script execution
                 var checkVersionsAfter = "SELECT COUNT(1) FROM app.SchemaVersions";
                 await using var verCmdAfter = new SqlCommand(checkVersionsAfter, conn);
-                Assert.Equal(5, (int)(await verCmdAfter.ExecuteScalarAsync())!);
+                Assert.Equal(8, (int)(await verCmdAfter.ExecuteScalarAsync())!);
             }
         }
         finally
@@ -315,5 +500,652 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
 
         Assert.Throws<InvalidOperationException>(() =>
             SqlMigrationRunner.ValidateTargetDatabaseName("UnknownUserDatabase"));
+    }
+
+    [Fact]
+    public async Task QA23_Script04_DuplicateActiveFoodName_FailsPreflightWithoutDeletingData()
+    {
+        _fixture.AssertAvailable();
+
+        var masterConn = _fixture.MasterConnectionString;
+        var targetDb = $"DatingWeb_Test_FoodPreflight_{Guid.NewGuid():N}";
+        var runner = new SqlMigrationRunner();
+
+        try
+        {
+            await using (var master = new SqlConnection(masterConn))
+            {
+                await master.OpenAsync();
+                await using var createCmd = new SqlCommand($"CREATE DATABASE [{targetDb}];", master);
+                await createCmd.ExecuteNonQueryAsync();
+            }
+
+            var builder = new SqlConnectionStringBuilder(masterConn) { InitialCatalog = targetDb };
+            var targetConnStr = builder.ConnectionString;
+
+            var preScripts = new[]
+            {
+                ("DB_DATINGWEB_V1.sql", Path.Combine(_scriptsPath, "DB_DATINGWEB_V1.sql")),
+                ("2026-07-13-add-pending-registrations.sql", Path.Combine(_scriptsPath, "2026-07-13-add-pending-registrations.sql")),
+                ("2026-07-15-add-couple-disconnection-requests.sql", Path.Combine(_scriptsPath, "2026-07-15-add-couple-disconnection-requests.sql")),
+                ("migrations/2026-11-20-01-g01-core-idempotency-audit-settings.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-01-g01-core-idempotency-audit-settings.sql")),
+                ("migrations/2026-11-20-02-g02-couple-lifecycle.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-02-g02-couple-lifecycle.sql")),
+                ("migrations/2026-11-20-03-g03-files-memory.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-03-g03-files-memory.sql"))
+            };
+
+            await using (var conn = new SqlConnection(targetConnStr))
+            {
+                await conn.OpenAsync();
+                var initVersionSql = @"
+                    IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = 'app') EXEC('CREATE SCHEMA app');
+                    IF OBJECT_ID(N'app.SchemaVersions', N'U') IS NULL
+                    BEGIN
+                        CREATE TABLE app.SchemaVersions (
+                            Id INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_SchemaVersions PRIMARY KEY,
+                            ScriptName NVARCHAR(255) NOT NULL CONSTRAINT UQ_SchemaVersions_ScriptName UNIQUE,
+                            AppliedAt DATETIME2 NOT NULL CONSTRAINT DF_SchemaVersions_AppliedAt DEFAULT SYSUTCDATETIME()
+                        );
+                    END;";
+                await using var initCmd = new SqlCommand(initVersionSql, conn);
+                await initCmd.ExecuteNonQueryAsync();
+
+                foreach (var (scriptName, path) in preScripts)
+                {
+                    var content = await File.ReadAllTextAsync(path);
+                    foreach (var batch in SqlMigrationRunner.SanitizeAndSplitBatches(content, targetDb))
+                    {
+                        await using var cmd = new SqlCommand(batch, conn);
+                        await cmd.ExecuteNonQueryAsync();
+                    }
+
+                    await using var recCmd = new SqlCommand("INSERT INTO app.SchemaVersions (ScriptName) VALUES (@name);", conn);
+                    recCmd.Parameters.AddWithValue("@name", scriptName);
+                    await recCmd.ExecuteNonQueryAsync();
+                }
+
+                // Seed duplicate non-deleted food names in the same couple (case variant)
+                var seedSql = @"
+                    DECLARE @u UNIQUEIDENTIFIER = NEWID();
+                    DECLARE @c UNIQUEIDENTIFIER = NEWID();
+                    INSERT INTO app.Users (Id, Email, NormalizedEmail, UserName, NormalizedUserName, PasswordHash, Status)
+                    VALUES (@u, 'dup_food@example.com', 'DUP_FOOD@EXAMPLE.COM', 'dup_food', 'DUP_FOOD', 'hash', 1);
+                    INSERT INTO app.Couples (Id, RelationshipStartDate, Status) VALUES (@c, '2025-01-01', 1);
+                    INSERT INTO app.CoupleMembers (Id, CoupleId, UserId, MemberRole, Status) VALUES (NEWID(), @c, @u, 1, 1);
+                    INSERT INTO app.FoodItems (Id, CoupleId, Name, CreatedByUserId, IsActive, IsDeleted)
+                    VALUES (NEWID(), @c, 'Pho Bo', @u, 1, 0), (NEWID(), @c, 'pho bo', @u, 1, 0);";
+                await using var seedCmd = new SqlCommand(seedSql, conn);
+                await seedCmd.ExecuteNonQueryAsync();
+            }
+
+            var ex = await Assert.ThrowsAsync<SqlException>(() =>
+                runner.ApplyMigrationsAsync(targetConnStr, _scriptsPath));
+            Assert.Equal(51004, ex.Number);
+
+            // Verify preflight did NOT delete duplicate rows and did NOT create UX_FoodItems_Couple_Name
+            await using (var verifyConn = new SqlConnection(targetConnStr))
+            {
+                await verifyConn.OpenAsync();
+                await using var countCmd = new SqlCommand("SELECT COUNT(1) FROM app.FoodItems WHERE IsDeleted = 0", verifyConn);
+                Assert.Equal(2, (int)(await countCmd.ExecuteScalarAsync())!);
+
+                await using var idxCmd = new SqlCommand("SELECT COUNT(1) FROM sys.indexes WHERE name = N'UX_FoodItems_Couple_Name' AND object_id = OBJECT_ID(N'app.FoodItems')", verifyConn);
+                Assert.Equal(0, (int)(await idxCmd.ExecuteScalarAsync())!);
+            }
+        }
+        finally
+        {
+            await runner.DropDatabaseAsync(masterConn, targetDb);
+        }
+    }
+
+    [Fact]
+    public async Task QA23_Script04_LegacyPaddedDuplicateFoodName_FailsPreflightWithoutMutatingData()
+    {
+        _fixture.AssertAvailable();
+
+        var masterConn = _fixture.MasterConnectionString;
+        var targetDb = $"DatingWeb_Test_FoodPadPreflight_{Guid.NewGuid():N}";
+        var runner = new SqlMigrationRunner();
+
+        try
+        {
+            await using (var master = new SqlConnection(masterConn))
+            {
+                await master.OpenAsync();
+                await using var createCmd = new SqlCommand($"CREATE DATABASE [{targetDb}];", master);
+                await createCmd.ExecuteNonQueryAsync();
+            }
+
+            var builder = new SqlConnectionStringBuilder(masterConn) { InitialCatalog = targetDb };
+            var targetConnStr = builder.ConnectionString;
+
+            var preScripts = new[]
+            {
+                ("DB_DATINGWEB_V1.sql", Path.Combine(_scriptsPath, "DB_DATINGWEB_V1.sql")),
+                ("2026-07-13-add-pending-registrations.sql", Path.Combine(_scriptsPath, "2026-07-13-add-pending-registrations.sql")),
+                ("2026-07-15-add-couple-disconnection-requests.sql", Path.Combine(_scriptsPath, "2026-07-15-add-couple-disconnection-requests.sql")),
+                ("migrations/2026-11-20-01-g01-core-idempotency-audit-settings.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-01-g01-core-idempotency-audit-settings.sql")),
+                ("migrations/2026-11-20-02-g02-couple-lifecycle.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-02-g02-couple-lifecycle.sql")),
+                ("migrations/2026-11-20-03-g03-files-memory.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-03-g03-files-memory.sql"))
+            };
+
+            await using (var conn = new SqlConnection(targetConnStr))
+            {
+                await conn.OpenAsync();
+                var initVersionSql = @"
+                    IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = 'app') EXEC('CREATE SCHEMA app');
+                    IF OBJECT_ID(N'app.SchemaVersions', N'U') IS NULL
+                    BEGIN
+                        CREATE TABLE app.SchemaVersions (
+                            Id INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_SchemaVersions PRIMARY KEY,
+                            ScriptName NVARCHAR(255) NOT NULL CONSTRAINT UQ_SchemaVersions_ScriptName UNIQUE,
+                            AppliedAt DATETIME2 NOT NULL CONSTRAINT DF_SchemaVersions_AppliedAt DEFAULT SYSUTCDATETIME()
+                        );
+                    END;";
+                await using var initCmd = new SqlCommand(initVersionSql, conn);
+                await initCmd.ExecuteNonQueryAsync();
+
+                foreach (var (scriptName, path) in preScripts)
+                {
+                    var content = await File.ReadAllTextAsync(path);
+                    foreach (var batch in SqlMigrationRunner.SanitizeAndSplitBatches(content, targetDb))
+                    {
+                        await using var cmd = new SqlCommand(batch, conn);
+                        await cmd.ExecuteNonQueryAsync();
+                    }
+
+                    await using var recCmd = new SqlCommand("INSERT INTO app.SchemaVersions (ScriptName) VALUES (@name);", conn);
+                    recCmd.Parameters.AddWithValue("@name", scriptName);
+                    await recCmd.ExecuteNonQueryAsync();
+                }
+
+                // Seed padded active row and inactive variant within same couple before Script 04
+                var seedSql = @"
+                    DECLARE @u UNIQUEIDENTIFIER = NEWID();
+                    DECLARE @c UNIQUEIDENTIFIER = NEWID();
+                    INSERT INTO app.Users (Id, Email, NormalizedEmail, UserName, NormalizedUserName, PasswordHash, Status)
+                    VALUES (@u, 'paddup_food@example.com', 'PADDUP_FOOD@EXAMPLE.COM', 'paddup_food', 'PADDUP_FOOD', 'hash', 1);
+                    INSERT INTO app.Couples (Id, RelationshipStartDate, Status) VALUES (@c, '2025-01-01', 1);
+                    INSERT INTO app.CoupleMembers (Id, CoupleId, UserId, MemberRole, Status) VALUES (NEWID(), @c, @u, 1, 1);
+                    INSERT INTO app.FoodItems (Id, CoupleId, Name, CreatedByUserId, IsActive, IsDeleted)
+                    VALUES (NEWID(), @c, N'  Pho Bo  ', @u, 1, 0), (NEWID(), @c, N'pho bo', @u, 0, 0);";
+                await using var seedCmd = new SqlCommand(seedSql, conn);
+                await seedCmd.ExecuteNonQueryAsync();
+            }
+
+            var ex = await Assert.ThrowsAsync<SqlException>(() =>
+                runner.ApplyMigrationsAsync(targetConnStr, _scriptsPath));
+            Assert.Equal(51004, ex.Number);
+
+            // Verify rows were NOT deleted, merged, or trimmed, and index/computed column were NOT created
+            await using (var verifyConn = new SqlConnection(targetConnStr))
+            {
+                await verifyConn.OpenAsync();
+                await using var namesCmd = new SqlCommand("SELECT Name FROM app.FoodItems WHERE IsDeleted = 0 ORDER BY IsActive DESC", verifyConn);
+                var names = new List<string>();
+                await using (var reader = await namesCmd.ExecuteReaderAsync())
+                {
+                    while (await reader.ReadAsync())
+                    {
+                        names.Add(reader.GetString(0));
+                    }
+                }
+                Assert.Equal(new[] { "  Pho Bo  ", "pho bo" }, names);
+
+                await using var idxCmd = new SqlCommand("SELECT COUNT(1) FROM sys.indexes WHERE name = N'UX_FoodItems_Couple_Name' AND object_id = OBJECT_ID(N'app.FoodItems')", verifyConn);
+                Assert.Equal(0, (int)(await idxCmd.ExecuteScalarAsync())!);
+
+                await using var colCmd = new SqlCommand("SELECT CASE WHEN COL_LENGTH(N'app.FoodItems', N'NormalizedName') IS NULL THEN 0 ELSE 1 END", verifyConn);
+                Assert.Equal(0, (int)(await colCmd.ExecuteScalarAsync())!);
+            }
+        }
+        finally
+        {
+            await runner.DropDatabaseAsync(masterConn, targetDb);
+        }
+    }
+
+    [Fact]
+    public async Task QA23_Script04_LegacyUnicodeWhitespaceDuplicatesAndBlank_FailsPreflightWithoutMutatingData()
+    {
+        _fixture.AssertAvailable();
+
+        var masterConn = _fixture.MasterConnectionString;
+        var targetDb = $"DatingWeb_Test_FoodWsPreflight_{Guid.NewGuid():N}";
+        var runner = new SqlMigrationRunner();
+
+        try
+        {
+            await using (var master = new SqlConnection(masterConn))
+            {
+                await master.OpenAsync();
+                await using var createCmd = new SqlCommand($"CREATE DATABASE [{targetDb}];", master);
+                await createCmd.ExecuteNonQueryAsync();
+            }
+
+            var targetConnStr = new SqlConnectionStringBuilder(masterConn) { InitialCatalog = targetDb }.ConnectionString;
+
+            var preScripts = new[]
+            {
+                ("DB_DATINGWEB_V1.sql", Path.Combine(_scriptsPath, "DB_DATINGWEB_V1.sql")),
+                ("2026-07-13-add-pending-registrations.sql", Path.Combine(_scriptsPath, "2026-07-13-add-pending-registrations.sql")),
+                ("2026-07-15-add-couple-disconnection-requests.sql", Path.Combine(_scriptsPath, "2026-07-15-add-couple-disconnection-requests.sql")),
+                ("migrations/2026-11-20-01-g01-core-idempotency-audit-settings.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-01-g01-core-idempotency-audit-settings.sql")),
+                ("migrations/2026-11-20-02-g02-couple-lifecycle.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-02-g02-couple-lifecycle.sql")),
+                ("migrations/2026-11-20-03-g03-files-memory.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-03-g03-files-memory.sql"))
+            };
+
+            var tabConflictId = Guid.NewGuid();
+            var unicodeConflictId = Guid.NewGuid();
+            var plainConflictId = Guid.NewGuid();
+            var wsOnlyId = Guid.NewGuid();
+            var coupleId = Guid.NewGuid();
+
+            await using (var conn = new SqlConnection(targetConnStr))
+            {
+                await conn.OpenAsync();
+                var initVersionSql = @"
+                    IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = 'app') EXEC('CREATE SCHEMA app');
+                    IF OBJECT_ID(N'app.SchemaVersions', N'U') IS NULL
+                    BEGIN
+                        CREATE TABLE app.SchemaVersions (
+                            Id INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_SchemaVersions PRIMARY KEY,
+                            ScriptName NVARCHAR(255) NOT NULL CONSTRAINT UQ_SchemaVersions_ScriptName UNIQUE,
+                            AppliedAt DATETIME2 NOT NULL CONSTRAINT DF_SchemaVersions_AppliedAt DEFAULT SYSUTCDATETIME()
+                        );
+                    END;";
+                await using (var initCmd = new SqlCommand(initVersionSql, conn))
+                {
+                    await initCmd.ExecuteNonQueryAsync();
+                }
+
+                foreach (var (scriptName, path) in preScripts)
+                {
+                    var content = await File.ReadAllTextAsync(path);
+                    foreach (var batch in SqlMigrationRunner.SanitizeAndSplitBatches(content, targetDb))
+                    {
+                        await using var cmd = new SqlCommand(batch, conn);
+                        await cmd.ExecuteNonQueryAsync();
+                    }
+
+                    await using var recCmd = new SqlCommand("INSERT INTO app.SchemaVersions (ScriptName) VALUES (@name);", conn);
+                    recCmd.Parameters.AddWithValue("@name", scriptName);
+                    await recCmd.ExecuteNonQueryAsync();
+                }
+
+                var seedSql = @"
+                    DECLARE @u UNIQUEIDENTIFIER = NEWID();
+                    INSERT INTO app.Users (Id, Email, NormalizedEmail, UserName, NormalizedUserName, PasswordHash, Status)
+                    VALUES (@u, 'wsdup@example.com', 'WSDUP@EXAMPLE.COM', 'wsdup', 'WSDUP', 'hash', 1);
+                    INSERT INTO app.Couples (Id, RelationshipStartDate, Status) VALUES (@c, '2025-01-01', 1);
+                    INSERT INTO app.CoupleMembers (Id, CoupleId, UserId, MemberRole, Status) VALUES (NEWID(), @c, @u, 1, 1);
+
+                    INSERT INTO app.FoodItems (Id, CoupleId, Name, CreatedByUserId, IsActive, IsDeleted)
+                    VALUES
+                        (@tabId, @c, NCHAR(9) + N'Pho Bo' + NCHAR(9), @u, 1, 0),
+                        (@uniId, @c, NCHAR(13) + NCHAR(10) + NCHAR(5760) + NCHAR(8239) + N'PHO BO' + NCHAR(12288), @u, 0, 0),
+                        (@plainId, @c, N'pho bo', @u, 1, 0);";
+                await using var seedCmd = new SqlCommand(seedSql, conn);
+                seedCmd.Parameters.AddWithValue("@c", coupleId);
+                seedCmd.Parameters.AddWithValue("@tabId", tabConflictId);
+                seedCmd.Parameters.AddWithValue("@uniId", unicodeConflictId);
+                seedCmd.Parameters.AddWithValue("@plainId", plainConflictId);
+                await seedCmd.ExecuteNonQueryAsync();
+            }
+
+            // 1. TAB & Unicode whitespace conflict must fail preflight 51004 without mutating or deleting rows
+            var dupEx = await Assert.ThrowsAsync<SqlException>(() =>
+                runner.ApplyMigrationsAsync(targetConnStr, _scriptsPath));
+            Assert.Equal(51004, dupEx.Number);
+
+            await using (var verifyConn = new SqlConnection(targetConnStr))
+            {
+                await verifyConn.OpenAsync();
+                await using var tabCmd = new SqlCommand("SELECT Name FROM app.FoodItems WHERE Id = @id", verifyConn);
+                tabCmd.Parameters.AddWithValue("@id", tabConflictId);
+                Assert.Equal("\tPho Bo\t", (string)(await tabCmd.ExecuteScalarAsync())!);
+
+                await using var uniCmd = new SqlCommand("SELECT Name FROM app.FoodItems WHERE Id = @id", verifyConn);
+                uniCmd.Parameters.AddWithValue("@id", unicodeConflictId);
+                Assert.Equal("\r\n\u1680\u202FPHO BO\u3000", (string)(await uniCmd.ExecuteScalarAsync())!);
+
+                await using var countCmd = new SqlCommand("SELECT COUNT(1) FROM app.FoodItems WHERE CoupleId = @c AND IsDeleted = 0", verifyConn);
+                countCmd.Parameters.AddWithValue("@c", coupleId);
+                Assert.Equal(3, (int)(await countCmd.ExecuteScalarAsync())!);
+
+                // Remove conflicting duplicates and seed a whitespace-only item (CR/LF + TAB + Unicode whitespace)
+                await using var delDupCmd = new SqlCommand("DELETE FROM app.FoodItems WHERE Id IN (@id1, @id2);", verifyConn);
+                delDupCmd.Parameters.AddWithValue("@id1", tabConflictId);
+                delDupCmd.Parameters.AddWithValue("@id2", unicodeConflictId);
+                await delDupCmd.ExecuteNonQueryAsync();
+
+                await using var insertWsCmd = new SqlCommand(
+                    @"DECLARE @owner UNIQUEIDENTIFIER = (SELECT TOP 1 CreatedByUserId FROM app.FoodItems WHERE CoupleId = @c);
+                      INSERT INTO app.FoodItems (Id, CoupleId, Name, CreatedByUserId, IsActive, IsDeleted)
+                      VALUES (@wsId, @c, NCHAR(9)+NCHAR(13)+NCHAR(10)+NCHAR(11)+NCHAR(12)+NCHAR(133)+NCHAR(160)+NCHAR(5760)+NCHAR(8195)+NCHAR(8232)+NCHAR(8233)+NCHAR(8239)+NCHAR(8287)+NCHAR(12288), @owner, 1, 0);",
+                    verifyConn);
+                insertWsCmd.Parameters.AddWithValue("@c", coupleId);
+                insertWsCmd.Parameters.AddWithValue("@wsId", wsOnlyId);
+                await insertWsCmd.ExecuteNonQueryAsync();
+            }
+
+            // 2. Whitespace-only legacy name must fail preflight 51005 without deleting or mutating rows
+            var blankEx = await Assert.ThrowsAsync<SqlException>(() =>
+                runner.ApplyMigrationsAsync(targetConnStr, _scriptsPath));
+            Assert.Equal(51005, blankEx.Number);
+
+            await using (var verifyBlankConn = new SqlConnection(targetConnStr))
+            {
+                await verifyBlankConn.OpenAsync();
+                await using var wsCheckCmd = new SqlCommand("SELECT DATALENGTH(Name) FROM app.FoodItems WHERE Id = @wsId", verifyBlankConn);
+                wsCheckCmd.Parameters.AddWithValue("@wsId", wsOnlyId);
+                Assert.Equal(28, (int)(await wsCheckCmd.ExecuteScalarAsync())!); // 14 UTF-16 chars * 2 bytes untouched
+            }
+        }
+        finally
+        {
+            await runner.DropDatabaseAsync(masterConn, targetDb);
+        }
+    }
+
+    [Fact]
+    public async Task QA23_Script04_UpgradeFromStaleL2Definition_RebuildsNormalizedNameAndRemainsRawIdempotent()
+    {
+        _fixture.AssertAvailable();
+
+        var masterConn = _fixture.MasterConnectionString;
+        var targetDb = $"DatingWeb_Test_FoodL2Upgrade_{Guid.NewGuid():N}";
+        var runner = new SqlMigrationRunner();
+
+        try
+        {
+            await runner.InitializeFreshDatabaseAsync(masterConn, targetDb, _scriptsPath);
+            var targetConnStr = new SqlConnectionStringBuilder(masterConn) { InitialCatalog = targetDb }.ConnectionString;
+
+            var g04ScriptPath = Path.Combine(_scriptsPath, "migrations", "2026-11-20-04-g04-food-roulette.sql");
+            var g04Batches = SqlMigrationRunner.SanitizeAndSplitBatches(await File.ReadAllTextAsync(g04ScriptPath), targetDb);
+
+            var tabItemId = Guid.NewGuid();
+            var plainConflictId = Guid.NewGuid();
+            var spinId = Guid.NewGuid();
+
+            await using (var conn = new SqlConnection(targetConnStr))
+            {
+                await conn.OpenAsync();
+
+                // Simulate DB in L2 state: old NormalizedName definition lower(ltrim(rtrim([Name]))) + L2 UX_FoodItems_Couple_Name
+                // where L2 allowed both N"\tPho Bo\t" and N"pho bo" in the same couple.
+                var revertToL2Sql = @"
+                    DROP INDEX UX_FoodItems_Couple_Name ON app.FoodItems;
+                    ALTER TABLE app.FoodItems DROP COLUMN NormalizedName;
+                    ALTER TABLE app.FoodItems ADD NormalizedName AS CONVERT(NVARCHAR(150), LOWER(LTRIM(RTRIM(Name)))) PERSISTED;
+                    CREATE UNIQUE INDEX UX_FoodItems_Couple_Name ON app.FoodItems(CoupleId, NormalizedName) WHERE IsDeleted = 0;
+
+                    DECLARE @u UNIQUEIDENTIFIER = NEWID();
+                    DECLARE @c UNIQUEIDENTIFIER = NEWID();
+                    INSERT INTO app.Users (Id, Email, NormalizedEmail, UserName, NormalizedUserName, PasswordHash, Status)
+                    VALUES (@u, 'l2stale@example.com', 'L2STALE@EXAMPLE.COM', 'l2stale', 'L2STALE', 'hash', 1);
+                    INSERT INTO app.Couples (Id, RelationshipStartDate, Status) VALUES (@c, '2025-01-01', 1);
+                    INSERT INTO app.CoupleMembers (Id, CoupleId, UserId, MemberRole, Status) VALUES (NEWID(), @c, @u, 1, 1);
+
+                    INSERT INTO app.FoodItems (Id, CoupleId, Name, CreatedByUserId, IsActive, IsDeleted)
+                    VALUES
+                        (@tabId, @c, NCHAR(9) + N'Pho Bo' + NCHAR(9), @u, 1, 0),
+                        (@plainId, @c, N'pho bo', @u, 1, 0);
+
+                    INSERT INTO app.FoodRouletteSpins (Id, CoupleId, SelectedFoodItemId, SelectedFoodItemNameSnapshot, SpunByUserId, ResultAt)
+                    VALUES (@spinId, @c, @tabId, NCHAR(9) + N'Pho Bo' + NCHAR(9), @u, SYSUTCDATETIME());";
+                await using (var setupCmd = new SqlCommand(revertToL2Sql, conn))
+                {
+                    setupCmd.Parameters.AddWithValue("@tabId", tabItemId);
+                    setupCmd.Parameters.AddWithValue("@plainId", plainConflictId);
+                    setupCmd.Parameters.AddWithValue("@spinId", spinId);
+                    await setupCmd.ExecuteNonQueryAsync();
+                }
+
+                // 1. Running raw Script 04 against L2 DB with conflicting "\tPho Bo\t" & "pho bo" must fail preflight 51004 without mutating rows or dropping L2 index
+                var preflightEx = await Assert.ThrowsAsync<SqlException>(async () =>
+                {
+                    foreach (var batch in g04Batches)
+                    {
+                        await using var cmd = new SqlCommand(batch, conn);
+                        await cmd.ExecuteNonQueryAsync();
+                    }
+                });
+                Assert.Equal(51004, preflightEx.Number);
+
+                await using (var checkCmd = new SqlCommand("SELECT Name FROM app.FoodItems WHERE Id = @tabId", conn))
+                {
+                    checkCmd.Parameters.AddWithValue("@tabId", tabItemId);
+                    Assert.Equal("\tPho Bo\t", (string)(await checkCmd.ExecuteScalarAsync())!);
+                }
+
+                // 2. Clean conflict row, leaving single "\tPho Bo\t" on stale L2 schema, then run raw Script 04 twice
+                await using (var delCmd = new SqlCommand("DELETE FROM app.FoodItems WHERE Id = @plainId;", conn))
+                {
+                    delCmd.Parameters.AddWithValue("@plainId", plainConflictId);
+                    await delCmd.ExecuteNonQueryAsync();
+                }
+
+                foreach (var run in new[] { 1, 2 })
+                {
+                    foreach (var batch in g04Batches)
+                    {
+                        await using var cmd = new SqlCommand(batch, conn);
+                        await cmd.ExecuteNonQueryAsync();
+                    }
+                }
+
+                // 3. Verify legacy "\tPho Bo\t" was trimmed, spin snapshot preserved, and NormalizedName upgraded to BIN2 TRIM persisted definition
+                await using (var nameCmd = new SqlCommand("SELECT Name, NormalizedName FROM app.FoodItems WHERE Id = @tabId", conn))
+                {
+                    nameCmd.Parameters.AddWithValue("@tabId", tabItemId);
+                    await using var r = await nameCmd.ExecuteReaderAsync();
+                    Assert.True(await r.ReadAsync());
+                    Assert.Equal("Pho Bo", r.GetString(0));
+                    Assert.Equal("pho bo", r.GetString(1));
+                }
+
+                await using (var snapCmd = new SqlCommand("SELECT SelectedFoodItemNameSnapshot FROM app.FoodRouletteSpins WHERE Id = @spinId", conn))
+                {
+                    snapCmd.Parameters.AddWithValue("@spinId", spinId);
+                    Assert.Equal("\tPho Bo\t", (string)(await snapCmd.ExecuteScalarAsync())!);
+                }
+
+                await using (var defCmd = new SqlCommand(
+                    "SELECT is_persisted, definition FROM sys.computed_columns WHERE object_id = OBJECT_ID(N'app.FoodItems') AND name = N'NormalizedName'", conn))
+                {
+                    await using var r = await defCmd.ExecuteReaderAsync();
+                    Assert.True(await r.ReadAsync());
+                    Assert.True(r.GetBoolean(0));
+                    var definition = r.GetString(1);
+                    Assert.Contains("Latin1_General_100_BIN2", definition, StringComparison.Ordinal);
+                    Assert.Contains("nchar((12288))", definition, StringComparison.OrdinalIgnoreCase);
+                }
+
+                await using (var idxCmd = new SqlCommand(
+                    "SELECT is_unique, filter_definition FROM sys.indexes WHERE object_id = OBJECT_ID(N'app.FoodItems') AND name = N'UX_FoodItems_Couple_Name'", conn))
+                {
+                    await using var r = await idxCmd.ExecuteReaderAsync();
+                    Assert.True(await r.ReadAsync());
+                    Assert.True(r.GetBoolean(0));
+                    Assert.Equal("([IsDeleted]=(0))", r.GetString(1));
+                }
+            }
+        }
+        finally
+        {
+            await runner.DropDatabaseAsync(masterConn, targetDb);
+        }
+    }
+
+    [Fact]
+    public async Task QA23_Script05_InvalidBudgetTimeRangeOrDuplicateCover_FailsPreflightWithoutMutatingData()
+    {
+        _fixture.AssertAvailable();
+
+        var masterConn = _fixture.MasterConnectionString;
+        var targetDb = $"DatingWeb_Test_DatePreflight_{Guid.NewGuid():N}";
+        var runner = new SqlMigrationRunner();
+
+        try
+        {
+            await using (var master = new SqlConnection(masterConn))
+            {
+                await master.OpenAsync();
+                await using var createCmd = new SqlCommand($"CREATE DATABASE [{targetDb}];", master);
+                await createCmd.ExecuteNonQueryAsync();
+            }
+
+            var targetConnStr = new SqlConnectionStringBuilder(masterConn) { InitialCatalog = targetDb }.ConnectionString;
+
+            var preScripts = new[]
+            {
+                ("DB_DATINGWEB_V1.sql", Path.Combine(_scriptsPath, "DB_DATINGWEB_V1.sql")),
+                ("2026-07-13-add-pending-registrations.sql", Path.Combine(_scriptsPath, "2026-07-13-add-pending-registrations.sql")),
+                ("2026-07-15-add-couple-disconnection-requests.sql", Path.Combine(_scriptsPath, "2026-07-15-add-couple-disconnection-requests.sql")),
+                ("migrations/2026-11-20-01-g01-core-idempotency-audit-settings.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-01-g01-core-idempotency-audit-settings.sql")),
+                ("migrations/2026-11-20-02-g02-couple-lifecycle.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-02-g02-couple-lifecycle.sql")),
+                ("migrations/2026-11-20-03-g03-files-memory.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-03-g03-files-memory.sql")),
+                ("migrations/2026-11-20-04-g04-food-roulette.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-04-g04-food-roulette.sql"))
+            };
+
+            var userId = Guid.NewGuid();
+            var coupleId = Guid.NewGuid();
+            var plan1Id = Guid.NewGuid();
+            var plan2Id = Guid.NewGuid();
+            var coverFileId = Guid.NewGuid();
+            var badActId = Guid.NewGuid();
+
+            await using (var conn = new SqlConnection(targetConnStr))
+            {
+                await conn.OpenAsync();
+                var initVersionSql = @"
+                    IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = 'app') EXEC('CREATE SCHEMA app');
+                    IF OBJECT_ID(N'app.SchemaVersions', N'U') IS NULL
+                    BEGIN
+                        CREATE TABLE app.SchemaVersions (
+                            Id INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_SchemaVersions PRIMARY KEY,
+                            ScriptName NVARCHAR(255) NOT NULL CONSTRAINT UQ_SchemaVersions_ScriptName UNIQUE,
+                            AppliedAt DATETIME2 NOT NULL CONSTRAINT DF_SchemaVersions_AppliedAt DEFAULT SYSUTCDATETIME()
+                        );
+                    END;";
+                await using (var initCmd = new SqlCommand(initVersionSql, conn))
+                {
+                    await initCmd.ExecuteNonQueryAsync();
+                }
+
+                foreach (var (scriptName, path) in preScripts)
+                {
+                    var content = await File.ReadAllTextAsync(path);
+                    foreach (var batch in SqlMigrationRunner.SanitizeAndSplitBatches(content, targetDb))
+                    {
+                        await using var cmd = new SqlCommand(batch, conn);
+                        await cmd.ExecuteNonQueryAsync();
+                    }
+
+                    await using var recCmd = new SqlCommand("INSERT INTO app.SchemaVersions (ScriptName) VALUES (@name);", conn);
+                    recCmd.Parameters.AddWithValue("@name", scriptName);
+                    await recCmd.ExecuteNonQueryAsync();
+                }
+
+                // Seed pre-existing BudgetAmount column in a separate command batch before referencing it in INSERT
+                await using (var alterCmd = new SqlCommand(
+                    "ALTER TABLE app.DatePlans ADD BudgetAmount DECIMAL(18,2) NULL, CurrencyCode NVARCHAR(3) NULL;",
+                    conn))
+                {
+                    await alterCmd.ExecuteNonQueryAsync();
+                }
+
+                // Seed invalid unpaired budget + duplicate CoverFileId + invalid activity time range
+                var seedSql = @"
+                    INSERT INTO app.Users (Id, Email, NormalizedEmail, UserName, NormalizedUserName, PasswordHash, Status)
+                    VALUES (@u, 'dp_pre@example.com', 'DP_PRE@EXAMPLE.COM', 'dp_pre', 'DP_PRE', 'hash', 1);
+                    INSERT INTO app.Couples (Id, RelationshipStartDate, Status) VALUES (@c, '2025-01-01', 1);
+                    INSERT INTO app.CoupleMembers (Id, CoupleId, UserId, MemberRole, Status) VALUES (NEWID(), @c, @u, 1, 1);
+
+                    INSERT INTO app.Files (Id, OwnerUserId, OriginalFileName, StoredFileName, ContentType, FileSizeBytes, StorageProvider, StoragePath, Purpose)
+                    VALUES (@cov, @u, 'cov.jpg', 'cov.jpg', 'image/jpeg', 123, 'Local', 'date-plan-covers/cov.jpg', 3);
+
+                    INSERT INTO app.DatePlans (Id, CoupleId, Title, PlannedAt, BudgetAmount, CurrencyCode, CoverFileId, CreatedByUserId)
+                    VALUES
+                        (@p1, @c, 'Unpaired Budget Plan', SYSUTCDATETIME(), 100.00, NULL, @cov, @u),
+                        (@p2, @c, 'Duplicate Cover Plan', SYSUTCDATETIME(), 200.00, N'VND', @cov, @u);
+
+                    INSERT INTO app.DatePlanActivities (Id, DatePlanId, StartTime, EndTime, Title)
+                    VALUES (@act, @p1, '22:00:00', '01:00:00', 'Overnight Activity');";
+                await using var seedCmd = new SqlCommand(seedSql, conn);
+                seedCmd.Parameters.AddWithValue("@u", userId);
+                seedCmd.Parameters.AddWithValue("@c", coupleId);
+                seedCmd.Parameters.AddWithValue("@cov", coverFileId);
+                seedCmd.Parameters.AddWithValue("@p1", plan1Id);
+                seedCmd.Parameters.AddWithValue("@p2", plan2Id);
+                seedCmd.Parameters.AddWithValue("@act", badActId);
+                await seedCmd.ExecuteNonQueryAsync();
+            }
+
+            // 1. Fails preflight 51006 on unpaired budget without deleting/mutating rows
+            var exBudget = await Assert.ThrowsAsync<SqlException>(() => runner.ApplyMigrationsAsync(targetConnStr, _scriptsPath));
+            Assert.Equal(51006, exBudget.Number);
+
+            await using (var verifyConn = new SqlConnection(targetConnStr))
+            {
+                await verifyConn.OpenAsync();
+                await using var cntCmd = new SqlCommand("SELECT COUNT(1) FROM app.DatePlans", verifyConn);
+                Assert.Equal(2, (int)(await cntCmd.ExecuteScalarAsync())!);
+
+                // Fix unpaired budget, keep duplicate CoverFileId -> fails 51007 without deleting rows
+                await using var fixBudgetCmd = new SqlCommand(
+                    "UPDATE app.DatePlans SET CurrencyCode = N'VND' WHERE Id = @p1;", verifyConn);
+                fixBudgetCmd.Parameters.AddWithValue("@p1", plan1Id);
+                await fixBudgetCmd.ExecuteNonQueryAsync();
+            }
+
+            var exCover = await Assert.ThrowsAsync<SqlException>(() => runner.ApplyMigrationsAsync(targetConnStr, _scriptsPath));
+            Assert.Equal(51007, exCover.Number);
+
+            await using (var verifyConn2 = new SqlConnection(targetConnStr))
+            {
+                await verifyConn2.OpenAsync();
+                await using var cntCmd2 = new SqlCommand("SELECT COUNT(1) FROM app.DatePlans", verifyConn2);
+                Assert.Equal(2, (int)(await cntCmd2.ExecuteScalarAsync())!);
+
+                // Fix duplicate CoverFileId, keep overnight EndTime < StartTime -> fails 51008 without deleting activity
+                await using var fixCoverCmd = new SqlCommand(
+                    "UPDATE app.DatePlans SET CoverFileId = NULL WHERE Id = @p2;", verifyConn2);
+                fixCoverCmd.Parameters.AddWithValue("@p2", plan2Id);
+                await fixCoverCmd.ExecuteNonQueryAsync();
+            }
+
+            var exTime = await Assert.ThrowsAsync<SqlException>(() => runner.ApplyMigrationsAsync(targetConnStr, _scriptsPath));
+            Assert.Equal(51008, exTime.Number);
+
+            await using (var verifyConn3 = new SqlConnection(targetConnStr))
+            {
+                await verifyConn3.OpenAsync();
+                await using var actCntCmd = new SqlCommand("SELECT COUNT(1) FROM app.DatePlanActivities WHERE Id = @act", verifyConn3);
+                actCntCmd.Parameters.AddWithValue("@act", badActId);
+                Assert.Equal(1, (int)(await actCntCmd.ExecuteScalarAsync())!);
+
+                // Fix activity time range -> migration completes cleanly
+                await using var fixActCmd = new SqlCommand(
+                    "UPDATE app.DatePlanActivities SET EndTime = '23:30:00' WHERE Id = @act;", verifyConn3);
+                fixActCmd.Parameters.AddWithValue("@act", badActId);
+                await fixActCmd.ExecuteNonQueryAsync();
+            }
+
+            await runner.ApplyMigrationsAsync(targetConnStr, _scriptsPath);
+
+            await using (var finalConn = new SqlConnection(targetConnStr))
+            {
+                await finalConn.OpenAsync();
+                await using var verCmd = new SqlCommand("SELECT COUNT(1) FROM app.SchemaVersions", finalConn);
+                Assert.Equal(8, (int)(await verCmd.ExecuteScalarAsync())!);
+            }
+        }
+        finally
+        {
+            await runner.DropDatabaseAsync(masterConn, targetDb);
+        }
     }
 }
