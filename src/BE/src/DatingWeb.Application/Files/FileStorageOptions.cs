@@ -9,6 +9,7 @@ public sealed class FileStorageOptions
     public long MaxAvatarBytes { get; set; } = 3 * 1024 * 1024;
     public long MaxMemoryImageBytes { get; set; } = 10 * 1024 * 1024;
     public long MaxDatePlanCoverBytes { get; set; } = 10 * 1024 * 1024;
+    public long MaxCoupleHeroBackgroundBytes { get; set; } = 10 * 1024 * 1024;
     public int MaxImagesPerMemory { get; set; } = 10;
     public string[] AllowedExtensions { get; set; } = [".jpg", ".jpeg", ".png", ".webp"];
     public string[] AllowedContentTypes { get; set; } = ["image/jpeg", "image/png", "image/webp"];
@@ -21,6 +22,7 @@ public sealed class FileStorageOptions
             FilePurpose.Avatar => MaxAvatarBytes,
             FilePurpose.MemoryImage => MaxMemoryImageBytes,
             FilePurpose.DatePlanCover => MaxDatePlanCoverBytes,
+            FilePurpose.CoupleHeroBackground => MaxCoupleHeroBackgroundBytes,
             _ => throw new ArgumentOutOfRangeException(nameof(purpose), purpose, "Unsupported file purpose.")
         };
     }

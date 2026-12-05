@@ -242,7 +242,9 @@ public sealed class SqlMigrationRunner : ISqlMigrationRunner
             Path.Combine(scriptsRootPath, "migrations", "2026-11-20-03-g03-files-memory.sql"),
             Path.Combine(scriptsRootPath, "migrations", "2026-11-20-04-g04-food-roulette.sql"),
             Path.Combine(scriptsRootPath, "migrations", "2026-11-20-05-g05-date-planner.sql"),
-            Path.Combine(scriptsRootPath, "migrations", "2026-11-20-06-g06-piggy-bank.sql")
+            Path.Combine(scriptsRootPath, "migrations", "2026-11-20-06-g06-piggy-bank.sql"),
+            Path.Combine(scriptsRootPath, "migrations", "2026-11-29-07-g09-hero-sync-and-dateplan-locations.sql"),
+            Path.Combine(scriptsRootPath, "migrations", "2026-11-29-08-g10-piggy-dateplan-sync.sql")
         };
 
         foreach (var patch in mandatoryPatches)

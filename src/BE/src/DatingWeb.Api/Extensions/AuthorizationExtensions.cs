@@ -39,15 +39,28 @@ public static class AuthorizationExtensions
                 };
                 options.Events = new JwtBearerEvents
                 {
+                    OnMessageReceived = context =>
+                    {
+                        var accessToken = context.Request.Query["access_token"];
+                        if (!string.IsNullOrEmpty(accessToken)
+                            && context.HttpContext.Request.Path.StartsWithSegments("/hubs"))
+                        {
+                            context.Token = accessToken;
+                        }
+
+                        return Task.CompletedTask;
+                    },
                     OnChallenge = async context =>
                     {
                         context.HandleResponse();
 
-                        var hasAuthorizationHeader = context.Request.Headers.Authorization.Count > 0;
-                        var code = hasAuthorizationHeader
+                        var hasToken = context.Request.Headers.Authorization.Count > 0
+                            || (context.Request.Path.StartsWithSegments("/hubs")
+                                && !string.IsNullOrWhiteSpace(context.Request.Query["access_token"]));
+                        var code = hasToken
                             ? ErrorCodes.AuthAccessTokenInvalid
                             : ErrorCodes.AuthAccessTokenMissing;
-                        var message = hasAuthorizationHeader
+                        var message = hasToken
                             ? "Access token is invalid or expired."
                             : "Access token is required.";
 

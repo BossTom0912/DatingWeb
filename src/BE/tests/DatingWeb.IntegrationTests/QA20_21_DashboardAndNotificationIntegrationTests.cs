@@ -157,7 +157,7 @@ public class QA20_21_DashboardAndNotificationIntegrationTests : IClassFixture<Sq
         var bob = await RegisterAndLoginAsync(factory, client, "dash_b");
         var charlie = await RegisterAndLoginAsync(factory, client, "dash_c");
 
-        var utcToday = DateOnly.FromDateTime(DateTime.UtcNow);
+        var utcToday = DateOnly.FromDateTime(factory.FakeTime.GetUtcNow().UtcDateTime);
 
         // 1. Old disconnected couple with lingering items & milestones must NOT leak when single or re-paired
         var oldCoupleId = await PairUsersAsync(client, alice, charlie, utcToday.AddDays(-60));
@@ -330,7 +330,7 @@ public class QA20_21_DashboardAndNotificationIntegrationTests : IClassFixture<Sq
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<DatingWebDbContext>();
-            var nowUtc = DateTime.UtcNow;
+            var nowUtc = factory.FakeTime.GetUtcNow().UtcDateTime;
             var oldMilestone = CoupleMilestone.Create(oldCoupleId, "Old Couple Milestone", utcToday.AddDays(3), null, nowUtc);
             var pastMilestone = CoupleMilestone.Create(activeCoupleId, "Yesterday", utcToday.AddDays(-1), null, nowUtc);
             var completedMilestone = CoupleMilestone.Create(activeCoupleId, "Completed Soon", utcToday.AddDays(2), null, nowUtc);
@@ -499,7 +499,7 @@ public class QA20_21_DashboardAndNotificationIntegrationTests : IClassFixture<Sq
         Assert.Equal(0, aliceAfterReject.TotalItems);
 
         // Pair Alice & Bob, then Bob sends Disconnection request -> Alice still receives Disconnect.Requested (EnableCoupleDisconnection = true)
-        await PairUsersAsync(client, alice, bob, DateOnly.FromDateTime(DateTime.UtcNow));
+        await PairUsersAsync(client, alice, bob, DateOnly.FromDateTime(factory.FakeTime.GetUtcNow().UtcDateTime));
         var discResp = await SendJsonAsync(
             client,
             HttpMethod.Post,
@@ -522,7 +522,7 @@ public class QA20_21_DashboardAndNotificationIntegrationTests : IClassFixture<Sq
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<DatingWebDbContext>();
-            var t0 = DateTime.UtcNow.AddMinutes(-2);
+            var t0 = factory.FakeTime.GetUtcNow().UtcDateTime.AddMinutes(-2);
             var n1 = Notification.Create(alice.UserId, 1, "Unread 1", "Body 1", null, Guid.NewGuid(), t0);
             var n2 = Notification.Create(alice.UserId, 1, "Unread 2", "Body 2", null, Guid.NewGuid(), t0.AddSeconds(1));
             db.Notifications.AddRange(n1, n2);
@@ -536,7 +536,7 @@ public class QA20_21_DashboardAndNotificationIntegrationTests : IClassFixture<Sq
         var readAll = (await readAllResp.Content.ReadFromJsonAsync<ApiResponse<MarkAllNotificationsReadResponse>>())!.Data!;
         Assert.Equal(2, readAll.UpdatedCount);
 
-        postReadAllTimestamp = DateTime.UtcNow.AddSeconds(2);
+        postReadAllTimestamp = factory.FakeTime.GetUtcNow().UtcDateTime.AddSeconds(2);
         Guid postReadAllId;
         using (var scope = factory.Services.CreateScope())
         {
@@ -548,7 +548,7 @@ public class QA20_21_DashboardAndNotificationIntegrationTests : IClassFixture<Sq
 
             // Transaction rollback must not persist notification
             await using var tx = await db.Database.BeginTransactionAsync();
-            var rolledBack = Notification.Create(alice.UserId, 1, "Rolled Back", "Should not exist", null, Guid.NewGuid(), DateTime.UtcNow);
+            var rolledBack = Notification.Create(alice.UserId, 1, "Rolled Back", "Should not exist", null, Guid.NewGuid(), factory.FakeTime.GetUtcNow().UtcDateTime);
             rolledBackId = rolledBack.Id;
             db.Notifications.Add(rolledBack);
             await db.SaveChangesAsync();
@@ -571,10 +571,10 @@ public class QA20_21_DashboardAndNotificationIntegrationTests : IClassFixture<Sq
         {
             var db = scope.ServiceProvider.GetRequiredService<DatingWebDbContext>();
             var dupEventId = Guid.NewGuid();
-            db.Notifications.Add(Notification.Create(bob.UserId, 1, "Dup1", "D1", null, dupEventId, DateTime.UtcNow));
+            db.Notifications.Add(Notification.Create(bob.UserId, 1, "Dup1", "D1", null, dupEventId, factory.FakeTime.GetUtcNow().UtcDateTime));
             await db.SaveChangesAsync();
 
-            db.Notifications.Add(Notification.Create(bob.UserId, 1, "Dup2", "D2", null, dupEventId, DateTime.UtcNow));
+            db.Notifications.Add(Notification.Create(bob.UserId, 1, "Dup2", "D2", null, dupEventId, factory.FakeTime.GetUtcNow().UtcDateTime));
             var ex = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
             var sqlEx = Assert.IsType<SqlException>(ex.InnerException);
             Assert.Contains(sqlEx.Number, new[] { 2601, 2627 });

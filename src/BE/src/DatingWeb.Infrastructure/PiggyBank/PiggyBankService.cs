@@ -47,6 +47,7 @@ public sealed class PiggyBankService : IPiggyBankService
     private readonly PagingOptions _pagingOptions;
     private readonly PiggyBankOptions _options;
     private readonly TimeProvider _timeProvider;
+    private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
 
     public PiggyBankService(
         DatingWebDbContext dbContext,
@@ -57,7 +58,8 @@ public sealed class PiggyBankService : IPiggyBankService
         IDbExceptionMapper dbExceptionMapper,
         PagingOptions pagingOptions,
         IOptions<PiggyBankOptions> options,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        IRealtimeCoupleNotifier? realtimeNotifier = null)
     {
         _dbContext = dbContext;
         _coupleAccessGuard = coupleAccessGuard;
@@ -68,6 +70,7 @@ public sealed class PiggyBankService : IPiggyBankService
         _pagingOptions = pagingOptions;
         _options = options.Value;
         _timeProvider = timeProvider;
+        _realtimeNotifier = realtimeNotifier;
     }
 
     public async Task<ApplicationResult<IReadOnlyList<PiggyBankGoalSummaryResponse>>> ListGoalsAsync(
@@ -157,7 +160,30 @@ public sealed class PiggyBankService : IPiggyBankService
         goalsQuery = ApplyGoalSorting(goalsQuery, sortBy, ascending);
 
         var goals = await goalsQuery.ToListAsync(cancellationToken);
-        var response = goals.Select(ToGoalSummaryResponse).ToArray();
+        var linkedPlanIds = goals
+            .Where(g => g.DatePlanId.HasValue)
+            .Select(g => g.DatePlanId!.Value)
+            .Distinct()
+            .ToArray();
+
+        var linkedPlanLookup = linkedPlanIds.Length == 0
+            ? new Dictionary<Guid, (string Title, string Status)>()
+            : await _dbContext.DatePlans
+                .AsNoTracking()
+                .Where(p => linkedPlanIds.Contains(p.Id) && !p.IsDeleted)
+                .Select(p => new { p.Id, p.Title, p.Status })
+                .ToDictionaryAsync(
+                    p => p.Id,
+                    p => (p.Title, p.Status.ToString()),
+                    cancellationToken);
+
+        var response = goals
+            .Select(g => ToGoalSummaryResponse(
+                g,
+                g.DatePlanId.HasValue && linkedPlanLookup.TryGetValue(g.DatePlanId.Value, out var info)
+                    ? info
+                    : null))
+            .ToArray();
         return ApplicationResult<IReadOnlyList<PiggyBankGoalSummaryResponse>>.Success(response);
     }
 
@@ -195,7 +221,9 @@ public sealed class PiggyBankService : IPiggyBankService
             .AsNoTracking()
             .CountAsync(t => t.GoalId == goal.Id, cancellationToken);
 
-        return ApplicationResult<PiggyBankGoalDetailResponse>.Success(ToGoalDetailResponse(goal, transactionCount));
+        var linkedPlanInfo = await LoadLinkedDatePlanInfoAsync(goal.DatePlanId, cancellationToken);
+        return ApplicationResult<PiggyBankGoalDetailResponse>.Success(
+            ToGoalDetailResponse(goal, transactionCount, linkedPlanInfo));
     }
 
     public async Task<ApplicationResult<PiggyBankGoalDetailResponse>> CreateGoalAsync(
@@ -232,7 +260,7 @@ public sealed class PiggyBankService : IPiggyBankService
 
         try
         {
-            return await _transactionLockHelper.ExecuteWithCoupleLockAsync(
+            var result = await _transactionLockHelper.ExecuteWithCoupleLockAsync(
                 coupleId,
                 async ct =>
                 {
@@ -267,10 +295,17 @@ public sealed class PiggyBankService : IPiggyBankService
                     await PersistGoalChangesAsync(goal, ct);
 
                     return ApplicationResult<PiggyBankGoalDetailResponse>.Success(
-                        ToGoalDetailResponse(goal, transactionCount: 0),
+                        ToGoalDetailResponse(goal, transactionCount: 0, linkedPlanInfo: null),
                         ApplicationResultStatus.Created);
                 },
                 cancellationToken);
+
+            if (result.IsSuccess && result.Value is not null)
+            {
+                await NotifyPiggyBankChangedAsync(coupleId, "GoalCreated", result.Value.Id);
+            }
+
+            return result;
         }
         catch (Exception ex)
         {
@@ -334,7 +369,7 @@ public sealed class PiggyBankService : IPiggyBankService
 
         try
         {
-            return await _transactionLockHelper.ExecuteWithCoupleLockAsync(
+            var result = await _transactionLockHelper.ExecuteWithCoupleLockAsync(
                 coupleId,
                 async ct =>
                 {
@@ -362,6 +397,15 @@ public sealed class PiggyBankService : IPiggyBankService
                             ApplicationResultStatus.Conflict,
                             ErrorCodes.PiggyGoalArchived,
                             "Archived goal cannot be modified.");
+                    }
+
+                    var linkedPlanInfo = await LoadLinkedDatePlanInfoAsync(goal.DatePlanId, ct);
+                    if (linkedPlanInfo is not null && IsActiveSyncPlanStatus(linkedPlanInfo.Value.Status))
+                    {
+                        return ApplicationResult<PiggyBankGoalDetailResponse>.Failure(
+                            ApplicationResultStatus.Conflict,
+                            ErrorCodes.PiggyGoalLinkedToActiveDatePlan,
+                            "This Piggy Bank goal is synchronized with an active date plan. Edit the date plan instead.");
                     }
 
                     var transactionCount = await _dbContext.PiggyBankTransactions
@@ -404,9 +448,16 @@ public sealed class PiggyBankService : IPiggyBankService
                     await PersistGoalChangesAsync(goal, ct);
 
                     return ApplicationResult<PiggyBankGoalDetailResponse>.Success(
-                        ToGoalDetailResponse(goal, transactionCount));
+                        ToGoalDetailResponse(goal, transactionCount, linkedPlanInfo));
                 },
                 cancellationToken);
+
+            if (result.IsSuccess && result.Value is not null)
+            {
+                await NotifyPiggyBankChangedAsync(coupleId, "GoalUpdated", result.Value.Id);
+            }
+
+            return result;
         }
         catch (Exception ex)
         {
@@ -454,7 +505,7 @@ public sealed class PiggyBankService : IPiggyBankService
 
         try
         {
-            return await _transactionLockHelper.ExecuteWithCoupleLockAsync(
+            var result = await _transactionLockHelper.ExecuteWithCoupleLockAsync(
                 coupleId,
                 async ct =>
                 {
@@ -484,6 +535,15 @@ public sealed class PiggyBankService : IPiggyBankService
                             "Goal is already archived.");
                     }
 
+                    var linkedPlanInfo = await LoadLinkedDatePlanInfoAsync(goal.DatePlanId, ct);
+                    if (linkedPlanInfo is not null && IsActiveSyncPlanStatus(linkedPlanInfo.Value.Status))
+                    {
+                        return ApplicationResult<PiggyBankGoalDetailResponse>.Failure(
+                            ApplicationResultStatus.Conflict,
+                            ErrorCodes.PiggyGoalLinkedToActiveDatePlan,
+                            "Cannot archive a Piggy Bank goal linked to an active date plan. Clear its budget or cancel/archive the date plan first.");
+                    }
+
                     var oldSnapshot = SerializeGoalAuditSnapshot(goal);
                     var now = _timeProvider.GetUtcNow().UtcDateTime;
 
@@ -507,9 +567,16 @@ public sealed class PiggyBankService : IPiggyBankService
                         .CountAsync(t => t.GoalId == goal.Id, ct);
 
                     return ApplicationResult<PiggyBankGoalDetailResponse>.Success(
-                        ToGoalDetailResponse(goal, transactionCount));
+                        ToGoalDetailResponse(goal, transactionCount, linkedPlanInfo));
                 },
                 cancellationToken);
+
+            if (result.IsSuccess && result.Value is not null)
+            {
+                await NotifyPiggyBankChangedAsync(coupleId, "GoalArchived", result.Value.Id);
+            }
+
+            return result;
         }
         catch (Exception ex)
         {
@@ -749,7 +816,7 @@ public sealed class PiggyBankService : IPiggyBankService
 
         try
         {
-            return await _transactionLockHelper.ExecuteWithCoupleLockAsync(
+            var result = await _transactionLockHelper.ExecuteWithCoupleLockAsync(
                 coupleId,
                 async ct =>
                 {
@@ -801,18 +868,31 @@ public sealed class PiggyBankService : IPiggyBankService
                             "Archived goal cannot receive transactions.");
                     }
 
-                    if (goal.Status == PiggyBankGoalStatus.Completed && !_options.AllowCompletedGoalTransaction)
+                    var signedDelta = PiggyBankTransaction.ComputeSignedDelta(
+                        input.Amount,
+                        input.Type,
+                        input.AdjustmentDirection);
+
+                    var allowCompletedGoalTransaction = _options.AllowCompletedGoalTransaction;
+                    if (!allowCompletedGoalTransaction
+                        && goal.Status == PiggyBankGoalStatus.Completed
+                        && goal.DatePlanId.HasValue
+                        && signedDelta < 0m)
+                    {
+                        var linkedPlanStatus = await LoadLinkedDatePlanInfoAsync(goal.DatePlanId, ct);
+                        if (linkedPlanStatus is { Status: DatePlanStatus.Cancelled })
+                        {
+                            allowCompletedGoalTransaction = true;
+                        }
+                    }
+
+                    if (goal.Status == PiggyBankGoalStatus.Completed && !allowCompletedGoalTransaction)
                     {
                         return ApplicationResult<PiggyBankTransactionOutcome>.Failure(
                             ApplicationResultStatus.Conflict,
                             ErrorCodes.PiggyGoalCompletedTransactionBlocked,
                             "Completed goal cannot receive transactions.");
                     }
-
-                    var signedDelta = PiggyBankTransaction.ComputeSignedDelta(
-                        input.Amount,
-                        input.Type,
-                        input.AdjustmentDirection);
 
                     var newBalance = goal.CurrentAmount + signedDelta;
 
@@ -859,7 +939,7 @@ public sealed class PiggyBankService : IPiggyBankService
 
                     goal.ApplyTransaction(
                         signedDelta,
-                        _options.AllowCompletedGoalTransaction,
+                        allowCompletedGoalTransaction,
                         _options.AllowOverTargetContribution,
                         now);
 
@@ -930,6 +1010,13 @@ public sealed class PiggyBankService : IPiggyBankService
                         ApplicationResultStatus.Created);
                 },
                 cancellationToken);
+
+            if (result.IsSuccess && result.Value is { IsIdempotentReplay: false })
+            {
+                await NotifyPiggyBankChangedAsync(coupleId, "TransactionCreated", result.Value.Result.GoalId);
+            }
+
+            return result;
         }
         catch (Exception ex)
         {
@@ -1385,7 +1472,50 @@ public sealed class PiggyBankService : IPiggyBankService
         };
     }
 
-    private static PiggyBankGoalSummaryResponse ToGoalSummaryResponse(PiggyBankGoal goal)
+    private static bool IsActiveSyncPlanStatus(DatePlanStatus status)
+        => status is DatePlanStatus.Draft or DatePlanStatus.Planned;
+
+    private async Task<(string Title, DatePlanStatus Status)?> LoadLinkedDatePlanInfoAsync(
+        Guid? datePlanId,
+        CancellationToken cancellationToken)
+    {
+        if (!datePlanId.HasValue)
+        {
+            return null;
+        }
+
+        var planInfo = await _dbContext.DatePlans
+            .AsNoTracking()
+            .Where(p => p.Id == datePlanId.Value && !p.IsDeleted)
+            .Select(p => new { p.Title, p.Status })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return planInfo is null ? null : (planInfo.Title, planInfo.Status);
+    }
+
+    private async Task NotifyPiggyBankChangedAsync(Guid coupleId, string action, Guid goalId)
+    {
+        if (_realtimeNotifier is null)
+        {
+            return;
+        }
+
+        var memberUserIds = await _dbContext.CoupleMembers
+            .AsNoTracking()
+            .Where(m => m.CoupleId == coupleId && m.Status == CoupleMemberStatus.Active)
+            .Select(m => m.UserId)
+            .ToArrayAsync(CancellationToken.None);
+
+        await _realtimeNotifier.NotifyEventsAsync(
+            memberUserIds,
+            [RealtimeCoupleEvents.PiggyBankChanged],
+            new { coupleId, goalId, action },
+            CancellationToken.None);
+    }
+
+    private static PiggyBankGoalSummaryResponse ToGoalSummaryResponse(
+        PiggyBankGoal goal,
+        (string Title, string Status)? linkedPlanInfo = null)
     {
         return new PiggyBankGoalSummaryResponse(
             goal.Id,
@@ -1399,10 +1529,16 @@ public sealed class PiggyBankService : IPiggyBankService
             goal.CreatedByUserId,
             NormalizeUtc(goal.CreatedAt),
             NormalizeUtc(goal.UpdatedAt),
-            EncodeRowVersion(goal.RowVersion));
+            EncodeRowVersion(goal.RowVersion),
+            goal.DatePlanId,
+            linkedPlanInfo?.Title,
+            linkedPlanInfo?.Status);
     }
 
-    private static PiggyBankGoalDetailResponse ToGoalDetailResponse(PiggyBankGoal goal, int transactionCount)
+    private static PiggyBankGoalDetailResponse ToGoalDetailResponse(
+        PiggyBankGoal goal,
+        int transactionCount,
+        (string Title, DatePlanStatus Status)? linkedPlanInfo = null)
     {
         return new PiggyBankGoalDetailResponse(
             goal.Id,
@@ -1418,7 +1554,10 @@ public sealed class PiggyBankService : IPiggyBankService
             NormalizeUtc(goal.UpdatedAt),
             transactionCount,
             transactionCount > 0,
-            EncodeRowVersion(goal.RowVersion));
+            EncodeRowVersion(goal.RowVersion),
+            goal.DatePlanId,
+            linkedPlanInfo?.Title,
+            linkedPlanInfo?.Status.ToString());
     }
 
     private static PiggyBankTransactionResponse ToTransactionResponse(
@@ -1444,6 +1583,7 @@ public sealed class PiggyBankService : IPiggyBankService
         return JsonSerializer.Serialize(new
         {
             goal.CoupleId,
+            goal.DatePlanId,
             goal.Name,
             goal.TargetAmount,
             goal.CurrentAmount,

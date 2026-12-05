@@ -99,7 +99,8 @@ public sealed record CreateDatePlanRequest(
     decimal? BudgetAmount = null,
     string? CurrencyCode = null,
     Guid? CoverFileId = null,
-    string? Status = null);
+    string? Status = null,
+    IReadOnlyList<string>? Locations = null);
 
 public sealed record UpdateDatePlanRequest(
     string? Title,
@@ -108,7 +109,8 @@ public sealed record UpdateDatePlanRequest(
     string? LocationName = null,
     decimal? BudgetAmount = null,
     string? CurrencyCode = null,
-    Guid? CoverFileId = null);
+    Guid? CoverFileId = null,
+    IReadOnlyList<string>? Locations = null);
 
 public sealed record TransitionDatePlanStatusRequest(string? Status);
 
@@ -205,7 +207,16 @@ public sealed record DatePlanSummaryResponse(
     int ActivityCount,
     int ChecklistTotalCount,
     int ChecklistCompletedCount,
-    int VisibleDiaryNoteCount);
+    int VisibleDiaryNoteCount,
+    IReadOnlyList<string>? Locations = null,
+    LinkedPiggyGoalSummary? LinkedPiggyGoal = null);
+
+public sealed record LinkedPiggyGoalSummary(
+    Guid GoalId,
+    decimal CurrentAmount,
+    decimal TargetAmount,
+    string CurrencyCode,
+    string Status);
 
 public sealed record DatePlanDetailResponse(
     Guid Id,
@@ -228,4 +239,6 @@ public sealed record DatePlanDetailResponse(
     DateTime? UpdatedAt,
     IReadOnlyList<DatePlanActivityResponse> Activities,
     IReadOnlyList<DatePlanChecklistItemResponse> ChecklistItems,
-    IReadOnlyList<DatePlanDiaryNoteResponse> DiaryNotes);
+    IReadOnlyList<DatePlanDiaryNoteResponse> DiaryNotes,
+    IReadOnlyList<string>? Locations = null,
+    LinkedPiggyGoalSummary? LinkedPiggyGoal = null);

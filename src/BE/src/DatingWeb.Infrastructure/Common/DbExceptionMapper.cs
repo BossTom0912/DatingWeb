@@ -111,6 +111,18 @@ public sealed class DbExceptionMapper : IDbExceptionMapper
                 ErrorCodes.FileAttachInvalidProvenance,
                 "This file is already attached as a cover on another date plan.");
         }
+        if (message.Contains("UX_CoupleHeroSyncRequests_Couple_Pending", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ApplicationError(
+                ErrorCodes.CommonConflict,
+                "A hero background sync request is already pending for this couple.");
+        }
+        if (message.Contains("UX_PiggyBankGoals_DatePlanId", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ApplicationError(
+                ErrorCodes.CommonConflict,
+                "A Piggy Bank goal is already linked to this date plan.");
+        }
 
         return new ApplicationError(
             ErrorCodes.CommonConflict,

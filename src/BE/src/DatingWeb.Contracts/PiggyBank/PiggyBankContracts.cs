@@ -41,7 +41,10 @@ public sealed record PiggyBankGoalSummaryResponse(
     Guid CreatedByUserId,
     DateTime CreatedAt,
     DateTime? UpdatedAt,
-    string RowVersion);
+    string RowVersion,
+    Guid? DatePlanId = null,
+    string? DatePlanTitle = null,
+    string? DatePlanStatus = null);
 
 public sealed record PiggyBankGoalDetailResponse(
     Guid Id,
@@ -57,7 +60,10 @@ public sealed record PiggyBankGoalDetailResponse(
     DateTime? UpdatedAt,
     int TransactionCount,
     bool IsCurrencyLocked,
-    string RowVersion);
+    string RowVersion,
+    Guid? DatePlanId = null,
+    string? DatePlanTitle = null,
+    string? DatePlanStatus = null);
 
 public sealed class PiggyBankTransactionQuery : PagedQuery
 {

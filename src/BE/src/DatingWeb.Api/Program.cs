@@ -1,7 +1,10 @@
 using DatingWeb.Api.Extensions;
+using DatingWeb.Api.Hubs;
 using DatingWeb.Api.Services;
 using DatingWeb.Application;
 using DatingWeb.Application.Auth;
+using DatingWeb.Application.Common;
+using DatingWeb.Contracts.Common;
 using DatingWeb.Infrastructure;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.OpenApi.Models;
@@ -91,14 +94,35 @@ builder.Services.AddCors(options =>
             .WithOrigins(allowedOrigins)
             .AllowAnyHeader()
             .AllowAnyMethod();
+
+        if (allowedOrigins.Length > 0)
+        {
+            policy.AllowCredentials();
+        }
     });
 });
+builder.Services.AddSignalR();
+builder.Services.AddSingleton<DatingWeb.Application.Common.IRealtimeCoupleNotifier, SignalRRealtimeCoupleNotifier>();
 builder.Services.AddDatingWebAuthentication(builder.Configuration);
 builder.Services.AddDatingWebAuthorization();
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
 
 var app = builder.Build();
+
+app.UseExceptionHandler(exceptionHandlerApp =>
+{
+    exceptionHandlerApp.Run(async context =>
+    {
+        context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+        context.Response.ContentType = "application/json";
+        const string message = "An unexpected error occurred.";
+        await context.Response.WriteAsJsonAsync(
+            ApiResponse<object>.Failure(
+                message,
+                [new ApiError(ErrorCodes.CommonUnexpectedError, message)]));
+    });
+});
 
 if (app.Environment.IsDevelopment())
 {
@@ -121,6 +145,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
+app.MapHub<CoupleSyncHub>(CoupleSyncHub.HubRoute);
 
 app.Run();
 

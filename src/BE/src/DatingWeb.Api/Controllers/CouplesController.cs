@@ -182,4 +182,58 @@ public sealed class CouplesController : ApiControllerBase
 
         return ToActionResult(await _coupleService.WithdrawDisconnectionRequestAsync(userId, requestId, cancellationToken));
     }
+
+    [HttpPost("current/hero-background")]
+    [ProducesResponseType(typeof(ApiResponse<CoupleHeroBackgroundStateResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<CoupleHeroBackgroundStateResponse>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<CoupleHeroBackgroundStateResponse>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<CoupleHeroBackgroundStateResponse>), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<ApiResponse<CoupleHeroBackgroundStateResponse>>> SetHeroBackground(
+        [FromBody] SetCoupleHeroBackgroundRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (_currentUserService.UserId is not { } userId)
+        {
+            return UnauthorizedFailure<CoupleHeroBackgroundStateResponse>(
+                ErrorCodes.AuthAccessTokenInvalid,
+                "Access token is invalid.");
+        }
+
+        return ToActionResult(await _coupleService.SetHeroBackgroundAsync(userId, request, cancellationToken));
+    }
+
+    [HttpPost("current/hero-background/sync-requests/{requestId:guid}/respond")]
+    [ProducesResponseType(typeof(ApiResponse<CoupleHeroBackgroundStateResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<CoupleHeroBackgroundStateResponse>), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiResponse<CoupleHeroBackgroundStateResponse>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<CoupleHeroBackgroundStateResponse>), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<ApiResponse<CoupleHeroBackgroundStateResponse>>> RespondToHeroBackgroundSync(
+        Guid requestId,
+        [FromBody] RespondCoupleHeroBackgroundSyncRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (_currentUserService.UserId is not { } userId)
+        {
+            return UnauthorizedFailure<CoupleHeroBackgroundStateResponse>(
+                ErrorCodes.AuthAccessTokenInvalid,
+                "Access token is invalid.");
+        }
+
+        return ToActionResult(await _coupleService.RespondToHeroBackgroundSyncAsync(userId, requestId, request, cancellationToken));
+    }
+
+    [HttpDelete("current/hero-background")]
+    [ProducesResponseType(typeof(ApiResponse<CoupleHeroBackgroundStateResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<CoupleHeroBackgroundStateResponse>), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<ApiResponse<CoupleHeroBackgroundStateResponse>>> ClearHeroBackground(CancellationToken cancellationToken)
+    {
+        if (_currentUserService.UserId is not { } userId)
+        {
+            return UnauthorizedFailure<CoupleHeroBackgroundStateResponse>(
+                ErrorCodes.AuthAccessTokenInvalid,
+                "Access token is invalid.");
+        }
+
+        return ToActionResult(await _coupleService.ClearHeroBackgroundAsync(userId, cancellationToken));
+    }
 }

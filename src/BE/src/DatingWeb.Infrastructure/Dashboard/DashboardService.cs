@@ -58,7 +58,8 @@ public sealed class DashboardService : IDashboardService
                 couple.Id,
                 couple.DisplayName,
                 couple.RelationshipStartDate,
-                couple.Status
+                couple.Status,
+                member.HeroBackgroundFileId
             })
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -186,6 +187,46 @@ public sealed class DashboardService : IDashboardService
                 milestone.TargetDate.DayNumber - utcToday.DayNumber))
             .ToArray();
 
+        string? heroBackgroundUrl = null;
+        if (activeCouple.HeroBackgroundFileId.HasValue)
+        {
+            var heroFileId = activeCouple.HeroBackgroundFileId.Value;
+            var hasValidHeroFile = await _dbContext.Files
+                .AsNoTracking()
+                .AnyAsync(
+                    file => file.Id == heroFileId
+                        && !file.IsDeleted
+                        && file.Purpose == (byte)FilePurpose.CoupleHeroBackground,
+                    cancellationToken);
+
+            if (hasValidHeroFile)
+            {
+                heroBackgroundUrl = $"/api/files/{heroFileId}/content";
+            }
+        }
+
+        var pendingHeroSync = await (
+            from req in _dbContext.CoupleHeroSyncRequests.AsNoTracking()
+            join file in _dbContext.Files.AsNoTracking() on req.FileId equals file.Id
+            join proposerUser in _dbContext.Users.AsNoTracking() on req.ProposedByUserId equals proposerUser.Id
+            join proposerProfile in _dbContext.UserProfiles.AsNoTracking() on proposerUser.Id equals proposerProfile.UserId into profileJoin
+            from proposer in profileJoin.DefaultIfEmpty()
+            where req.CoupleId == activeCouple.Id
+                && req.Status == CoupleHeroSyncRequestStatus.Pending
+                && !file.IsDeleted
+                && file.Purpose == (byte)FilePurpose.CoupleHeroBackground
+            orderby req.CreatedAt descending
+            select new DashboardHeroSyncRequestResponse(
+                req.Id,
+                req.ProposedByUserId,
+                proposer != null ? proposer.DisplayName : proposerUser.UserName,
+                req.TargetUserId,
+                req.FileId,
+                $"/api/files/{req.FileId}/content",
+                req.Status.ToString(),
+                req.CreatedAt))
+            .FirstOrDefaultAsync(cancellationToken);
+
         return ApplicationResult<DashboardResponse>.Success(
             new DashboardResponse(
                 HasActiveCouple: true,
@@ -202,6 +243,8 @@ public sealed class DashboardService : IDashboardService
                     datePlansCount,
                     foodItemsCount,
                     activePiggyGoalsCount),
-                UpcomingMilestones: upcomingMilestones));
+                UpcomingMilestones: upcomingMilestones,
+                HeroBackgroundUrl: heroBackgroundUrl,
+                PendingHeroSync: pendingHeroSync));
     }
 }

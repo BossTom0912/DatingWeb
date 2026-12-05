@@ -1,11 +1,14 @@
 using DatingWeb.Application.Common;
 using DatingWeb.Application.Couples;
+using DatingWeb.Application.Files;
 using DatingWeb.Contracts.CoupleInvitations;
 using DatingWeb.Contracts.Couples;
 using DatingWeb.Domain.Entities;
 using DatingWeb.Domain.Enums;
 using DatingWeb.Infrastructure.CoupleInvitations;
 using DatingWeb.Infrastructure.Couples;
+using DatingWeb.Infrastructure.Dashboard;
+using DatingWeb.Infrastructure.Files;
 using DatingWeb.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -917,5 +920,252 @@ public class CoupleLifecycleUnitTests
         public FakeTransactionLockHelper(DatingWebDbContext db) => _db = db;
         public Task AcquireCoupleLockAsync(Guid coupleId, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task<ApplicationResult<TResult>> ExecuteWithCoupleLockAsync<TResult>(Guid coupleId, Func<CancellationToken, Task<ApplicationResult<TResult>>> action, CancellationToken cancellationToken = default) => action(cancellationToken);
+    }
+
+    private sealed class FakeRealtimeCoupleNotifier : IRealtimeCoupleNotifier
+    {
+        public List<(Guid[] UserIds, string EventType, object? Payload)> SentEvents { get; } = new();
+
+        public Task NotifyUsersAsync(
+            IEnumerable<Guid> userIds,
+            string eventType,
+            object? payload = null,
+            CancellationToken cancellationToken = default)
+        {
+            SentEvents.Add((userIds.Distinct().ToArray(), eventType, payload));
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FakeHeroFileStorageService(DatingWebDbContext db) : IFileStorageService
+    {
+        public Task<UploadedFileDto> UploadAsync(
+            Stream contentStream,
+            string originalFileName,
+            string contentType,
+            FilePurpose purpose,
+            Guid ownerUserId,
+            CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public Task<FileDownloadResult?> GetContentAsync(
+            Guid fileId,
+            Guid currentUserId,
+            CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public async Task ValidateFileOwnershipAndPurposeAsync(
+            Guid fileId,
+            FilePurpose expectedPurpose,
+            Guid expectedOwnerUserId,
+            CancellationToken cancellationToken = default)
+        {
+            var file = await db.Files.FirstOrDefaultAsync(f => f.Id == fileId && !f.IsDeleted, cancellationToken);
+            if (file is null || file.OwnerUserId != expectedOwnerUserId)
+            {
+                throw new FileOperationException(ApplicationResultStatus.NotFound, ErrorCodes.FileNotFound, "File not found.");
+            }
+
+            if (file.Purpose != (byte)expectedPurpose)
+            {
+                throw new FileOperationException(ApplicationResultStatus.UnprocessableEntity, ErrorCodes.FileAttachInvalidProvenance, "Invalid file purpose.");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task HeroBackground_SetDeclineAcceptAndClear_EnforcesOneSideAndPartnerSyncRules()
+    {
+        await using var db = CreateInMemoryDbContext();
+        var fakeClock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 29, 10, 0, 0, TimeSpan.Zero));
+        var discOptions = Options.Create(new CoupleDisconnectionOptions());
+        var notiWriter = new FakeNotificationWriter();
+        var auditWriter = new FakeAuditWriter();
+        var lockHelper = new FakeTransactionLockHelper(db);
+        var realtime = new FakeRealtimeCoupleNotifier();
+        var fileStorage = new FakeHeroFileStorageService(db);
+        var service = new CoupleService(db, discOptions, fakeClock, notiWriter, auditWriter, lockHelper, realtime, fileStorage);
+
+        var now = fakeClock.GetUtcNow().UtcDateTime;
+        var userA = User.Create("ha@example.com", "HA@EXAMPLE.COM", "hero_a", "HERO_A", "hash", now);
+        var userB = User.Create("hb@example.com", "HB@EXAMPLE.COM", "hero_b", "HERO_B", "hash", now);
+        db.Users.AddRange(userA, userB);
+        db.UserProfiles.AddRange(
+            UserProfile.Create(userA.Id, "Minh", "AURA-HA1", now),
+            UserProfile.Create(userB.Id, "Thảo", "AURA-HB2", now));
+
+        var couple = Couple.Create(new DateOnly(2026, 1, 1), now);
+        db.Couples.Add(couple);
+        db.CoupleMembers.AddRange(
+            CoupleMember.Create(couple.Id, userA.Id, CoupleMemberRole.Owner, now),
+            CoupleMember.Create(couple.Id, userB.Id, CoupleMemberRole.Partner, now));
+
+        var file1 = UploadedFile.Create(
+            Guid.NewGuid(), userA.Id, "hero1.png", "hero1.png", "image/png", 120,
+            FileStorageProviders.Local, "couple-hero-backgrounds/2026/11/hero1.png",
+            (byte)FilePurpose.CoupleHeroBackground, "h1", couple.Id, now);
+        var file2 = UploadedFile.Create(
+            Guid.NewGuid(), userA.Id, "hero2.png", "hero2.png", "image/png", 120,
+            FileStorageProviders.Local, "couple-hero-backgrounds/2026/11/hero2.png",
+            (byte)FilePurpose.CoupleHeroBackground, "h2", couple.Id, now);
+        db.Files.AddRange(file1, file2);
+        await db.SaveChangesAsync();
+
+        // 1. User A uploads hero background -> updates ONLY User A, notifies User B to sync
+        var setRes1 = await service.SetHeroBackgroundAsync(userA.Id, new SetCoupleHeroBackgroundRequest(file1.Id), CancellationToken.None);
+        Assert.True(setRes1.IsSuccess);
+        Assert.Equal($"/api/files/{file1.Id}/content", setRes1.Value!.HeroBackgroundUrl);
+        Assert.NotNull(setRes1.Value.PendingHeroSync);
+        Assert.Equal(userB.Id, setRes1.Value.PendingHeroSync!.TargetUserId);
+        Assert.Equal("Pending", setRes1.Value.PendingHeroSync.Status);
+
+        var memberA = await db.CoupleMembers.SingleAsync(m => m.CoupleId == couple.Id && m.UserId == userA.Id);
+        var memberB = await db.CoupleMembers.SingleAsync(m => m.CoupleId == couple.Id && m.UserId == userB.Id);
+        Assert.Equal(file1.Id, memberA.HeroBackgroundFileId);
+        Assert.Null(memberB.HeroBackgroundFileId);
+
+        Assert.Contains(realtime.SentEvents, e => e.EventType == RealtimeCoupleEvents.HeroBackgroundChanged && e.UserIds.Contains(userB.Id));
+        Assert.Contains(realtime.SentEvents, e => e.EventType == RealtimeCoupleEvents.NotificationChanged && e.UserIds.Contains(userB.Id));
+
+        // 2. User B declines -> User B remains default (null) while User A retains file1
+        realtime.SentEvents.Clear();
+        var declineRes = await service.RespondToHeroBackgroundSyncAsync(
+            userB.Id,
+            setRes1.Value.PendingHeroSync.Id,
+            new RespondCoupleHeroBackgroundSyncRequest(false),
+            CancellationToken.None);
+        Assert.True(declineRes.IsSuccess);
+        Assert.Null(declineRes.Value!.HeroBackgroundUrl);
+        Assert.Null(declineRes.Value.PendingHeroSync);
+
+        Assert.Equal(file1.Id, (await db.CoupleMembers.SingleAsync(m => m.Id == memberA.Id)).HeroBackgroundFileId);
+        Assert.Null((await db.CoupleMembers.SingleAsync(m => m.Id == memberB.Id)).HeroBackgroundFileId);
+        Assert.Contains(realtime.SentEvents, e => e.EventType == RealtimeCoupleEvents.HeroBackgroundChanged && e.UserIds.Contains(userA.Id));
+
+        // 3. User A uploads file2 and User B accepts -> both sides now display file2
+        var setRes2 = await service.SetHeroBackgroundAsync(userA.Id, new SetCoupleHeroBackgroundRequest(file2.Id), CancellationToken.None);
+        Assert.True(setRes2.IsSuccess);
+        var acceptRes = await service.RespondToHeroBackgroundSyncAsync(
+            userB.Id,
+            setRes2.Value!.PendingHeroSync!.Id,
+            new RespondCoupleHeroBackgroundSyncRequest(true),
+            CancellationToken.None);
+        Assert.True(acceptRes.IsSuccess);
+        Assert.Equal($"/api/files/{file2.Id}/content", acceptRes.Value!.HeroBackgroundUrl);
+        Assert.Null(acceptRes.Value.PendingHeroSync);
+        Assert.Equal(file2.Id, (await db.CoupleMembers.SingleAsync(m => m.Id == memberB.Id)).HeroBackgroundFileId);
+
+        // 4. User A clears own hero back to default -> only User A becomes null; User B keeps file2
+        var clearRes = await service.ClearHeroBackgroundAsync(userA.Id, CancellationToken.None);
+        Assert.True(clearRes.IsSuccess);
+        Assert.Null(clearRes.Value!.HeroBackgroundUrl);
+        Assert.Null((await db.CoupleMembers.SingleAsync(m => m.Id == memberA.Id)).HeroBackgroundFileId);
+        Assert.Equal(file2.Id, (await db.CoupleMembers.SingleAsync(m => m.Id == memberB.Id)).HeroBackgroundFileId);
+    }
+
+    [Fact]
+    public async Task RealtimeNotifier_CoupleInvitationAccept_DispatchesCoupleAndInvitationEventsToBothUsers()
+    {
+        await using var db = CreateInMemoryDbContext();
+        var fakeClock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero));
+        var notiWriter = new FakeNotificationWriter();
+        var auditWriter = new FakeAuditWriter();
+        var realtime = new FakeRealtimeCoupleNotifier();
+        var service = new CoupleInvitationService(db, fakeClock, notiWriter, auditWriter, realtime);
+
+        var now = fakeClock.GetUtcNow().UtcDateTime;
+        var userA = Guid.NewGuid();
+        var userB = Guid.NewGuid();
+        db.AppSettings.Add(AppSetting.Create("Invitation.ExpiryDays", "7"));
+        db.UserProfiles.AddRange(
+            UserProfile.Create(userA, "User A", "AURA-RTA", now),
+            UserProfile.Create(userB, "User B", "AURA-RTB", now));
+
+        var inv = CoupleInvitation.Create(userA, userB, "AURA-RTB", now.AddDays(7), now);
+        db.CoupleInvitations.Add(inv);
+        await db.SaveChangesAsync();
+
+        var acceptRes = await service.AcceptAsync(userB, inv.Id, new AcceptCoupleInvitationRequest(null), CancellationToken.None);
+        Assert.True(acceptRes.IsSuccess);
+
+        Assert.Contains(realtime.SentEvents, e =>
+            e.EventType == RealtimeCoupleEvents.CoupleStateChanged
+            && e.UserIds.Contains(userA)
+            && e.UserIds.Contains(userB));
+        Assert.Contains(realtime.SentEvents, e =>
+            e.EventType == RealtimeCoupleEvents.InvitationChanged
+            && e.UserIds.Contains(userA)
+            && e.UserIds.Contains(userB));
+    }
+
+    [Fact]
+    public async Task HeroBackground_PartnerDecline_PreservesExistingCustomBackdrop_AndDisconnectSupersedesPendingSync()
+    {
+        await using var db = CreateInMemoryDbContext();
+        var fakeClock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 29, 14, 0, 0, TimeSpan.Zero));
+        var discOptions = Options.Create(new CoupleDisconnectionOptions { MinReasonLength = 10, MaxReasonLength = 1000, PartnerResponseHours = 72 });
+        var notiWriter = new FakeNotificationWriter();
+        var auditWriter = new FakeAuditWriter();
+        var lockHelper = new FakeTransactionLockHelper(db);
+        var realtime = new FakeRealtimeCoupleNotifier();
+        var fileStorage = new FakeHeroFileStorageService(db);
+        var service = new CoupleService(db, discOptions, fakeClock, notiWriter, auditWriter, lockHelper, realtime, fileStorage);
+
+        var now = fakeClock.GetUtcNow().UtcDateTime;
+        var userA = User.Create("pa@example.com", "PA@EXAMPLE.COM", "p_a", "P_A", "hash", now);
+        var userB = User.Create("pb@example.com", "PB@EXAMPLE.COM", "p_b", "P_B", "hash", now);
+        db.Users.AddRange(userA, userB);
+        db.UserProfiles.AddRange(
+            UserProfile.Create(userA.Id, "Lan", "AURA-PA1", now),
+            UserProfile.Create(userB.Id, "Huy", "AURA-PB2", now));
+
+        var couple = Couple.Create(new DateOnly(2026, 2, 14), now);
+        db.Couples.Add(couple);
+        db.CoupleMembers.AddRange(
+            CoupleMember.Create(couple.Id, userA.Id, CoupleMemberRole.Owner, now),
+            CoupleMember.Create(couple.Id, userB.Id, CoupleMemberRole.Partner, now));
+
+        var file1 = UploadedFile.Create(Guid.NewGuid(), userA.Id, "h1.png", "h1.png", "image/png", 120,
+            FileStorageProviders.Local, "couple-hero-backgrounds/2026/11/p1.png", (byte)FilePurpose.CoupleHeroBackground, "p1", couple.Id, now);
+        var file2 = UploadedFile.Create(Guid.NewGuid(), userA.Id, "h2.png", "h2.png", "image/png", 120,
+            FileStorageProviders.Local, "couple-hero-backgrounds/2026/11/p2.png", (byte)FilePurpose.CoupleHeroBackground, "p2", couple.Id, now);
+        var file3 = UploadedFile.Create(Guid.NewGuid(), userA.Id, "h3.png", "h3.png", "image/png", 120,
+            FileStorageProviders.Local, "couple-hero-backgrounds/2026/11/p3.png", (byte)FilePurpose.CoupleHeroBackground, "p3", couple.Id, now);
+        db.Files.AddRange(file1, file2, file3);
+        await db.SaveChangesAsync();
+
+        // 1. User A sets file1 and User B accepts -> both have file1
+        var s1 = await service.SetHeroBackgroundAsync(userA.Id, new SetCoupleHeroBackgroundRequest(file1.Id), CancellationToken.None);
+        Assert.True(s1.IsSuccess);
+        var a1 = await service.RespondToHeroBackgroundSyncAsync(userB.Id, s1.Value!.PendingHeroSync!.Id, new RespondCoupleHeroBackgroundSyncRequest(true), CancellationToken.None);
+        Assert.True(a1.IsSuccess);
+        Assert.Equal($"/api/files/{file1.Id}/content", a1.Value!.HeroBackgroundUrl);
+
+        // 2. User A changes to file2 -> User B declines -> User B MUST preserve file1 (not wiped to null!)
+        realtime.SentEvents.Clear();
+        var s2 = await service.SetHeroBackgroundAsync(userA.Id, new SetCoupleHeroBackgroundRequest(file2.Id), CancellationToken.None);
+        Assert.True(s2.IsSuccess);
+        var declineB = await service.RespondToHeroBackgroundSyncAsync(userB.Id, s2.Value!.PendingHeroSync!.Id, new RespondCoupleHeroBackgroundSyncRequest(false), CancellationToken.None);
+        Assert.True(declineB.IsSuccess);
+        Assert.Equal($"/api/files/{file1.Id}/content", declineB.Value!.HeroBackgroundUrl);
+        Assert.Null(declineB.Value.PendingHeroSync);
+
+        var memberB = await db.CoupleMembers.SingleAsync(m => m.CoupleId == couple.Id && m.UserId == userB.Id);
+        Assert.Equal(file1.Id, memberB.HeroBackgroundFileId);
+        Assert.Contains(realtime.SentEvents, e => e.EventType == RealtimeCoupleEvents.HeroBackgroundChanged && e.UserIds.Contains(userB.Id));
+        Assert.Contains(realtime.SentEvents, e => e.EventType == RealtimeCoupleEvents.HeroBackgroundChanged && e.UserIds.Contains(userA.Id));
+
+        // 3. User A opens another pending sync (file3), then couple disconnects -> pending sync is Superseded
+        var s3 = await service.SetHeroBackgroundAsync(userA.Id, new SetCoupleHeroBackgroundRequest(file3.Id), CancellationToken.None);
+        Assert.True(s3.IsSuccess);
+        var req3Id = s3.Value!.PendingHeroSync!.Id;
+
+        var discCreate = await service.CreateDisconnectionRequestAsync(userA.Id, new CreateCoupleDisconnectionRequest("Ly do chia tay hop le tren 10 ky tu."), CancellationToken.None);
+        Assert.True(discCreate.IsSuccess);
+        var discApprove = await service.RespondToDisconnectionRequestAsync(userB.Id, discCreate.Value!.Id, new RespondToCoupleDisconnectionRequest(true, "Dong y ly do chia tay."), CancellationToken.None);
+        Assert.True(discApprove.IsSuccess);
+
+        var req3 = await db.CoupleHeroSyncRequests.SingleAsync(r => r.Id == req3Id);
+        Assert.Equal(CoupleHeroSyncRequestStatus.Superseded, req3.Status);
     }
 }

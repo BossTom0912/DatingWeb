@@ -61,4 +61,19 @@ public interface ICoupleService
         Guid requestId,
         ReviewCoupleDisconnectionRequestByAdmin request,
         CancellationToken cancellationToken);
+
+    Task<ApplicationResult<CoupleHeroBackgroundStateResponse>> SetHeroBackgroundAsync(
+        Guid userId,
+        SetCoupleHeroBackgroundRequest request,
+        CancellationToken cancellationToken);
+
+    Task<ApplicationResult<CoupleHeroBackgroundStateResponse>> RespondToHeroBackgroundSyncAsync(
+        Guid userId,
+        Guid requestId,
+        RespondCoupleHeroBackgroundSyncRequest request,
+        CancellationToken cancellationToken);
+
+    Task<ApplicationResult<CoupleHeroBackgroundStateResponse>> ClearHeroBackgroundAsync(
+        Guid userId,
+        CancellationToken cancellationToken);
 }

@@ -6,7 +6,9 @@ public sealed record DashboardResponse(
     DashboardPartnerResponse? Partner,
     int DaysTogether,
     DashboardSummariesResponse Summaries,
-    IReadOnlyList<DashboardMilestoneResponse> UpcomingMilestones);
+    IReadOnlyList<DashboardMilestoneResponse> UpcomingMilestones,
+    string? HeroBackgroundUrl = null,
+    DashboardHeroSyncRequestResponse? PendingHeroSync = null);
 
 public sealed record DashboardCoupleResponse(
     Guid Id,
@@ -32,3 +34,13 @@ public sealed record DashboardMilestoneResponse(
     string Title,
     DateOnly TargetDate,
     int DaysUntil);
+
+public sealed record DashboardHeroSyncRequestResponse(
+    Guid Id,
+    Guid ProposedByUserId,
+    string ProposedByDisplayName,
+    Guid TargetUserId,
+    Guid FileId,
+    string ImageUrl,
+    string Status,
+    DateTime CreatedAt);

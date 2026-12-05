@@ -62,6 +62,9 @@ public static class ErrorCodes
     public const string CoupleDisconnectionRequestNotUnderAdminReview = "COUPLE_DISCONNECTION_REQUEST_NOT_UNDER_ADMIN_REVIEW";
     public const string CoupleDisconnectionWithdrawNotAllowed = "COUPLE_DISCONNECTION_WITHDRAW_NOT_ALLOWED";
     public const string CoupleDisconnectionCooldownActive = "COUPLE_DISCONNECTION_COOLDOWN_ACTIVE";
+    public const string CoupleHeroSyncRequestNotFound = "COUPLE_HERO_SYNC_REQUEST_NOT_FOUND";
+    public const string CoupleHeroSyncTargetOnly = "COUPLE_HERO_SYNC_TARGET_ONLY";
+    public const string CoupleHeroSyncNotPending = "COUPLE_HERO_SYNC_NOT_PENDING";
 
     public const string FileNotFound = "FILE_NOT_FOUND";
     public const string FileAccessDenied = "FILE_ACCESS_DENIED";
@@ -121,6 +124,8 @@ public static class ErrorCodes
     public const string PiggyGoalConcurrencyConflict = "PIGGY_GOAL_CONCURRENCY_CONFLICT";
     public const string PiggyTransactionNotFound = "PIGGY_TRANSACTION_NOT_FOUND";
     public const string PiggyCoupleReadonly = "PIGGY_COUPLE_READONLY";
+    public const string PiggyGoalLinkedToActiveDatePlan = "PIGGY_GOAL_LINKED_TO_ACTIVE_DATE_PLAN";
+    public const string PiggyGoalHasTransactions = "PIGGY_GOAL_HAS_TRANSACTIONS";
 
     public const string NotificationNotFound = "NOTIFICATION_NOT_FOUND";
     public const string NotificationNotOwner = "NOTIFICATION_NOT_OWNER";

@@ -671,4 +671,59 @@ public class MemoryAndFileUnitTests
         await db.SaveChangesAsync();
         return (a, b, couple);
     }
+
+    [Fact]
+    public async Task CoupleHeroBackground_UploadAndReadIsolation_AllowsAuthorizedAndDeniesDeclinedOrOutsider()
+    {
+        using var db = TestDbContextFactory.Create(nameof(CoupleHeroBackground_UploadAndReadIsolation_AllowsAuthorizedAndDeniesDeclinedOrOutsider));
+        var (userA, userB, couple) = await SeedCoupleAsync(db);
+        var outsider = await SeedActiveUserAsync(db, "out");
+        var service = CreateFileStorageService(db, new FailingContentStore());
+
+        using var ms = new MemoryStream(ValidPngBytes());
+        var uploadResult = await service.UploadAsync(ms, "hero.png", "image/png", "CoupleHeroBackground", userA.Id);
+        Assert.True(uploadResult.IsSuccess);
+        var fileId = uploadResult.Value!.Id;
+
+        var uploadedFile = await db.Files.SingleAsync(f => f.Id == fileId);
+        Assert.StartsWith("couple-hero-backgrounds/", uploadedFile.StoragePath);
+
+        // Before attaching to couple: uploader can read, outsider and unconnected partner cannot yet read.
+        Assert.True((await service.GetContentAsync(fileId, userA.Id)).IsSuccess);
+        Assert.False((await service.GetContentAsync(fileId, userB.Id)).IsSuccess);
+        Assert.False((await service.GetContentAsync(fileId, outsider.Id)).IsSuccess);
+
+        // While sync request is Pending targeting UserB: UserB can preview, outsider still cannot.
+        var syncReq = CoupleHeroSyncRequest.Create(couple.Id, userA.Id, userB.Id, fileId, DateTime.UtcNow);
+        db.CoupleHeroSyncRequests.Add(syncReq);
+        var memberA = await db.CoupleMembers.SingleAsync(m => m.CoupleId == couple.Id && m.UserId == userA.Id);
+        memberA.SetHeroBackgroundFile(fileId);
+        await db.SaveChangesAsync();
+
+        Assert.True((await service.GetContentAsync(fileId, userB.Id)).IsSuccess);
+        Assert.False((await service.GetContentAsync(fileId, outsider.Id)).IsSuccess);
+
+        // After UserB declines: UserB can no longer read UserA's private hero file; UserA retains access.
+        syncReq.Decline(DateTime.UtcNow);
+        await db.SaveChangesAsync();
+
+        Assert.False((await service.GetContentAsync(fileId, userB.Id)).IsSuccess);
+        Assert.True((await service.GetContentAsync(fileId, userA.Id)).IsSuccess);
+
+        // If UserB later accepts (i.e. partner's HeroBackgroundFileId is set): UserB can read again.
+        var memberB = await db.CoupleMembers.SingleAsync(m => m.CoupleId == couple.Id && m.UserId == userB.Id);
+        memberB.SetHeroBackgroundFile(fileId);
+        await db.SaveChangesAsync();
+
+        Assert.True((await service.GetContentAsync(fileId, userB.Id)).IsSuccess);
+
+        // Even if a Pending sync row remains, once the couple becomes Disconnected, UserB loses preview read access.
+        memberB.SetHeroBackgroundFile(null);
+        var pendingAfter = CoupleHeroSyncRequest.Create(couple.Id, userA.Id, userB.Id, fileId, DateTime.UtcNow);
+        db.CoupleHeroSyncRequests.Add(pendingAfter);
+        couple.Disconnect(DateTime.UtcNow);
+        await db.SaveChangesAsync();
+
+        Assert.False((await service.GetContentAsync(fileId, userB.Id)).IsSuccess);
+    }
 }

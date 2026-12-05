@@ -30,8 +30,7 @@ public sealed class FilesController : ApiControllerBase
     [ProducesResponseType(typeof(ApiResponse<UploadedFileDto>), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ApiResponse<UploadedFileDto>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<UploadedFileDto>>> Upload(
-        [FromForm] IFormFile? file,
-        [FromForm] string? purpose,
+        [FromForm] UploadFileRequest request,
         CancellationToken cancellationToken)
     {
         if (_currentUserService.UserId is not { } userId)
@@ -41,12 +40,13 @@ public sealed class FilesController : ApiControllerBase
                 "Access token is invalid.");
         }
 
+        var file = request.File;
         await using var contentStream = file?.OpenReadStream();
         var result = await _fileApplicationService.UploadAsync(
             contentStream,
             file?.FileName,
             file?.ContentType,
-            purpose,
+            request.Purpose,
             userId,
             cancellationToken);
 
@@ -80,5 +80,15 @@ public sealed class FilesController : ApiControllerBase
         Response.Headers.CacheControl = "private, no-store";
 
         return File(result.Value.Stream, result.Value.ContentType);
+    }
+
+    /// <summary>
+    /// Multipart form payload for file uploads; wrapped in a class so Swashbuckle can generate the schema without throwing on [FromForm] alongside IFormFile.
+    /// </summary>
+    public sealed class UploadFileRequest
+    {
+        public IFormFile? File { get; set; }
+
+        public string? Purpose { get; set; }
     }
 }
