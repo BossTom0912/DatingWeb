@@ -52,6 +52,12 @@ internal static class FileValidationHelper
             return true;
         }
 
+        if (string.Equals(trimmed, nameof(FilePurpose.CoupleHeroBackground), StringComparison.OrdinalIgnoreCase))
+        {
+            purpose = FilePurpose.CoupleHeroBackground;
+            return true;
+        }
+
         return false;
     }
 

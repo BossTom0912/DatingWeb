@@ -37,7 +37,9 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             var expectedTables = new[]
             {
                 "Users", "UserProfiles", "Couples", "CoupleMembers",
+                "CoupleHeroSyncRequests",
                 "CoupleDisconnectionRequests", "CoupleInvitations",
+                "DatePlans", "DatePlanLocations",
                 "AuditLogs", "Notifications", "NotificationSettings",
                 "IdempotencyRecords", "SchemaVersions"
             };
@@ -139,11 +141,28 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             await using var piggyTxConCmd = new SqlCommand(checkPiggyTxConstraints, conn);
             Assert.Equal(3, (int)(await piggyTxConCmd.ExecuteScalarAsync())!);
 
-            // 9. Verify schema versions tracked
+            // 9. Verify G10 extensions: PiggyBankGoals.DatePlanId, Name NVARCHAR(200), UX_PiggyBankGoals_DatePlanId, FK_PiggyBankGoals_DatePlans
+            var checkDatePlanIdCol = "SELECT is_nullable FROM sys.columns WHERE object_id = OBJECT_ID(N'app.PiggyBankGoals') AND name = N'DatePlanId'";
+            await using var dpIdCmd = new SqlCommand(checkDatePlanIdCol, conn);
+            Assert.True((bool)(await dpIdCmd.ExecuteScalarAsync())!);
+
+            var checkPiggyNameLen = "SELECT max_length FROM sys.columns WHERE object_id = OBJECT_ID(N'app.PiggyBankGoals') AND name = N'Name'";
+            await using var nameLenCmd = new SqlCommand(checkPiggyNameLen, conn);
+            Assert.Equal((short)400, (short)(await nameLenCmd.ExecuteScalarAsync())!);
+
+            var checkPiggyDpIdx = "SELECT COUNT(1) FROM sys.indexes WHERE name = N'UX_PiggyBankGoals_DatePlanId' AND object_id = OBJECT_ID(N'app.PiggyBankGoals')";
+            await using var piggyDpIdxCmd = new SqlCommand(checkPiggyDpIdx, conn);
+            Assert.Equal(1, (int)(await piggyDpIdxCmd.ExecuteScalarAsync())!);
+
+            var checkPiggyDpFk = "SELECT COUNT(1) FROM sys.foreign_keys WHERE name = N'FK_PiggyBankGoals_DatePlans' AND parent_object_id = OBJECT_ID(N'app.PiggyBankGoals')";
+            await using var piggyDpFkCmd = new SqlCommand(checkPiggyDpFk, conn);
+            Assert.Equal(1, (int)(await piggyDpFkCmd.ExecuteScalarAsync())!);
+
+            // 10. Verify schema versions tracked
             var checkVersions = "SELECT COUNT(1) FROM app.SchemaVersions";
             await using var verCmd = new SqlCommand(checkVersions, conn);
             var versionCount = (int)(await verCmd.ExecuteScalarAsync())!;
-            Assert.True(versionCount >= 9, "SchemaVersions should track all applied scripts.");
+            Assert.Equal(11, versionCount);
         }
         finally
         {
@@ -363,7 +382,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 }
                 await vReader.CloseAsync();
 
-                Assert.Equal(9, versions.Count);
+                Assert.Equal(11, versions.Count);
                 Assert.Equal("DB_DATINGWEB_V1.sql", versions[0]);
                 Assert.Equal("2026-07-13-add-pending-registrations.sql", versions[1]);
                 Assert.Equal("2026-07-15-add-couple-disconnection-requests.sql", versions[2]);
@@ -373,6 +392,8 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 Assert.Equal("migrations/2026-11-20-04-g04-food-roulette.sql", versions[6]);
                 Assert.Equal("migrations/2026-11-20-05-g05-date-planner.sql", versions[7]);
                 Assert.Equal("migrations/2026-11-20-06-g06-piggy-bank.sql", versions[8]);
+                Assert.Equal("migrations/2026-11-29-07-g09-hero-sync-and-dateplan-locations.sql", versions[9]);
+                Assert.Equal("migrations/2026-11-29-08-g10-piggy-dateplan-sync.sql", versions[10]);
 
                 // Verify legacy V1 spin snapshot was backfilled from FoodItems.Name and UX_FoodItems_Couple_Name exists
                 var spinCheck = "SELECT SelectedFoodItemNameSnapshot FROM app.FoodRouletteSpins WHERE Note = 'Legacy spin'";
@@ -461,7 +482,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 var checkVersions = "SELECT COUNT(1) FROM app.SchemaVersions";
                 await using var verCmd = new SqlCommand(checkVersions, conn);
                 var versionCount = (int)(await verCmd.ExecuteScalarAsync())!;
-                Assert.Equal(9, versionCount);
+                Assert.Equal(11, versionCount);
 
                 // 3. Direct SQL script rerun: execute raw batches of G01..G06 migration scripts a second time directly
                 // Proves the SQL script itself is idempotent (IF NOT EXISTS checks for tables, columns, indexes, FKs)
@@ -525,10 +546,30 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                     await rawCmd.ExecuteNonQueryAsync(); // Must not throw object already exists error
                 }
 
-                // Verify version count remains exactly 9 after direct script execution
+                var g07ScriptPath = Path.Combine(_scriptsPath, "migrations", "2026-11-29-07-g09-hero-sync-and-dateplan-locations.sql");
+                var g07Content = await File.ReadAllTextAsync(g07ScriptPath);
+                var g07Batches = SqlMigrationRunner.SanitizeAndSplitBatches(g07Content, targetDb);
+
+                foreach (var batch in g07Batches)
+                {
+                    await using var rawCmd = new SqlCommand(batch, conn);
+                    await rawCmd.ExecuteNonQueryAsync(); // Must not throw object already exists error
+                }
+
+                var g08ScriptPath = Path.Combine(_scriptsPath, "migrations", "2026-11-29-08-g10-piggy-dateplan-sync.sql");
+                var g08Content = await File.ReadAllTextAsync(g08ScriptPath);
+                var g08Batches = SqlMigrationRunner.SanitizeAndSplitBatches(g08Content, targetDb);
+
+                foreach (var batch in g08Batches)
+                {
+                    await using var rawCmd = new SqlCommand(batch, conn);
+                    await rawCmd.ExecuteNonQueryAsync(); // Must not throw object already exists error
+                }
+
+                // Verify version count remains exactly 11 after direct script execution
                 var checkVersionsAfter = "SELECT COUNT(1) FROM app.SchemaVersions";
                 await using var verCmdAfter = new SqlCommand(checkVersionsAfter, conn);
-                Assert.Equal(9, (int)(await verCmdAfter.ExecuteScalarAsync())!);
+                Assert.Equal(11, (int)(await verCmdAfter.ExecuteScalarAsync())!);
             }
         }
         finally
@@ -1188,7 +1229,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             {
                 await finalConn.OpenAsync();
                 await using var verCmd = new SqlCommand("SELECT COUNT(1) FROM app.SchemaVersions", finalConn);
-                Assert.Equal(9, (int)(await verCmd.ExecuteScalarAsync())!);
+                Assert.Equal(11, (int)(await verCmd.ExecuteScalarAsync())!);
             }
         }
         finally
@@ -1373,7 +1414,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             {
                 await finalConn.OpenAsync();
                 await using var verCmd = new SqlCommand("SELECT COUNT(1) FROM app.SchemaVersions", finalConn);
-                Assert.Equal(9, (int)(await verCmd.ExecuteScalarAsync())!);
+                Assert.Equal(11, (int)(await verCmd.ExecuteScalarAsync())!);
             }
         }
         finally

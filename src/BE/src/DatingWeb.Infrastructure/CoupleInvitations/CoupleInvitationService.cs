@@ -19,17 +19,20 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
     private readonly TimeProvider _timeProvider;
     private readonly INotificationWriter? _notificationWriter;
     private readonly IAuditWriter? _auditWriter;
+    private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
 
     public CoupleInvitationService(
         DatingWebDbContext dbContext,
         TimeProvider? timeProvider = null,
         INotificationWriter? notificationWriter = null,
-        IAuditWriter? auditWriter = null)
+        IAuditWriter? auditWriter = null,
+        IRealtimeCoupleNotifier? realtimeNotifier = null)
     {
         _dbContext = dbContext;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _notificationWriter = notificationWriter;
         _auditWriter = auditWriter;
+        _realtimeNotifier = realtimeNotifier;
     }
 
     public async Task<ApplicationResult<CoupleInvitationSummaryResponse>> SendAsync(
@@ -225,6 +228,11 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
         }
 
         var response = await BuildSummaryAsync(invitation.Id, cancellationToken);
+        await _realtimeNotifier.NotifyEventsAsync(
+            [receiverProfile.UserId],
+            [RealtimeCoupleEvents.InvitationChanged, RealtimeCoupleEvents.NotificationChanged],
+            new { invitationId = invitation.Id },
+            CancellationToken.None);
         return ApplicationResult<CoupleInvitationSummaryResponse>.Success(response, ApplicationResultStatus.Created);
     }
 
@@ -481,6 +489,12 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
                 "Invitation accept conflict.");
         }
 
+        await _realtimeNotifier.NotifyEventsAsync(
+            [invitation.SenderUserId, receiverUserId],
+            [RealtimeCoupleEvents.CoupleStateChanged, RealtimeCoupleEvents.InvitationChanged, RealtimeCoupleEvents.NotificationChanged],
+            new { coupleId = couple.Id, invitationId = invitation.Id },
+            CancellationToken.None);
+
         return ApplicationResult<CoupleSummaryResponse>.Success(
             new CoupleSummaryResponse(
                 couple.Id,
@@ -598,6 +612,12 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
             throw;
         }
 
+        await _realtimeNotifier.NotifyEventsAsync(
+            [invitation.SenderUserId],
+            [RealtimeCoupleEvents.InvitationChanged, RealtimeCoupleEvents.NotificationChanged],
+            new { invitationId = invitation.Id, status = "Rejected" },
+            CancellationToken.None);
+
         return ApplicationResult<CoupleInvitationSummaryResponse>.Success(
             await BuildSummaryAsync(invitation.Id, cancellationToken));
     }
@@ -697,6 +717,15 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
                     "Invitation is not pending.");
             }
             throw;
+        }
+
+        if (invitation.ReceiverUserId.HasValue)
+        {
+            await _realtimeNotifier.NotifyEventsAsync(
+                [invitation.ReceiverUserId.Value],
+                [RealtimeCoupleEvents.InvitationChanged, RealtimeCoupleEvents.NotificationChanged],
+                new { invitationId = invitation.Id, status = "Cancelled" },
+                CancellationToken.None);
         }
 
         return ApplicationResult<CoupleInvitationSummaryResponse>.Success(

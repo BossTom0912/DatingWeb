@@ -16,6 +16,7 @@ public sealed class CoupleDisconnectionExpiryProcessor : ICoupleDisconnectionExp
     private readonly IAuditWriter _auditWriter;
     private readonly ITransactionLockHelper _transactionLockHelper;
     private readonly ILogger<CoupleDisconnectionExpiryProcessor> _logger;
+    private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
 
     public CoupleDisconnectionExpiryProcessor(
         DatingWebDbContext dbContext,
@@ -23,7 +24,8 @@ public sealed class CoupleDisconnectionExpiryProcessor : ICoupleDisconnectionExp
         INotificationWriter notificationWriter,
         IAuditWriter auditWriter,
         ITransactionLockHelper transactionLockHelper,
-        ILogger<CoupleDisconnectionExpiryProcessor> logger)
+        ILogger<CoupleDisconnectionExpiryProcessor> logger,
+        IRealtimeCoupleNotifier? realtimeNotifier = null)
     {
         _dbContext = dbContext;
         _timeProvider = timeProvider;
@@ -31,6 +33,7 @@ public sealed class CoupleDisconnectionExpiryProcessor : ICoupleDisconnectionExp
         _auditWriter = auditWriter;
         _transactionLockHelper = transactionLockHelper;
         _logger = logger;
+        _realtimeNotifier = realtimeNotifier;
     }
 
     public async Task<int> ProcessExpiredRequestsAsync(CancellationToken cancellationToken = default)
@@ -123,6 +126,15 @@ public sealed class CoupleDisconnectionExpiryProcessor : ICoupleDisconnectionExp
                 await _dbContext.SaveChangesAsync(cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
                 processedCount++;
+
+                if (_realtimeNotifier is not null && memberUserIds.Count > 0)
+                {
+                    await _realtimeNotifier.NotifyEventsAsync(
+                        memberUserIds,
+                        [RealtimeCoupleEvents.DisconnectionChanged, RealtimeCoupleEvents.NotificationChanged],
+                        new { requestId = request.Id, coupleId = request.CoupleId, status = "Expired" },
+                        CancellationToken.None);
+                }
             }
             catch (Exception ex)
             {

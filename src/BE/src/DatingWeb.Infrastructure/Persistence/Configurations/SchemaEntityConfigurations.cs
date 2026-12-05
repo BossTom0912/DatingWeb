@@ -237,8 +237,15 @@ public sealed class CoupleMemberConfiguration : IEntityTypeConfiguration<CoupleM
             .HasSentinel((CoupleMemberStatus)0);
 
         builder.Property(member => member.Nickname).HasMaxLength(120);
+        builder.Property(member => member.HeroBackgroundFileId);
         builder.Property(member => member.JoinedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
         builder.Property(member => member.LeftAt).HasColumnType("datetime2");
+
+        builder.HasOne<UploadedFile>()
+            .WithMany()
+            .HasForeignKey(member => member.HeroBackgroundFileId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_CoupleMembers_HeroBackgroundFile");
 
         builder.HasIndex(member => new { member.CoupleId, member.UserId })
             .IsUnique()
@@ -696,11 +703,12 @@ public sealed class PiggyBankGoalConfiguration : IEntityTypeConfiguration<PiggyB
         });
         builder.ConfigureSequentialGuidKey("PK_PiggyBankGoals");
 
-        builder.Property(goal => goal.Name).HasMaxLength(180).IsRequired();
+        builder.Property(goal => goal.Name).HasMaxLength(PiggyBankGoal.MaxNameLength).IsRequired();
         builder.Property(goal => goal.TargetAmount).HasColumnType("decimal(18,2)");
         builder.Property(goal => goal.CurrentAmount).HasColumnType("decimal(18,2)").HasDefaultValue(0m);
         builder.Property(goal => goal.CurrencyCode).HasColumnType("char(3)").HasMaxLength(3).IsFixedLength().HasDefaultValue("VND");
         builder.Property(goal => goal.TargetDate).HasColumnType("date");
+        builder.Property(goal => goal.DatePlanId);
         builder.Property(goal => goal.Status)
             .HasConversion<byte>()
             .HasDefaultValue(PiggyBankGoalStatus.Active)
@@ -714,11 +722,22 @@ public sealed class PiggyBankGoalConfiguration : IEntityTypeConfiguration<PiggyB
             .HasFilter("[IsDeleted] = 0")
             .HasDatabaseName("IX_PiggyBankGoals_Couple");
 
+        builder.HasIndex(goal => goal.DatePlanId)
+            .IsUnique()
+            .HasFilter("[DatePlanId] IS NOT NULL AND [IsDeleted] = 0 AND [Status] <> 3")
+            .HasDatabaseName("UX_PiggyBankGoals_DatePlanId");
+
         builder.HasOne<Couple>()
             .WithMany()
             .HasForeignKey(goal => goal.CoupleId)
             .OnDelete(DeleteBehavior.NoAction)
             .HasConstraintName("FK_PiggyBankGoals_Couples");
+
+        builder.HasOne<DatePlan>()
+            .WithMany()
+            .HasForeignKey(goal => goal.DatePlanId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_PiggyBankGoals_DatePlans");
 
         builder.HasOne<User>()
             .WithMany()
@@ -1116,5 +1135,75 @@ public sealed class IdempotencyRecordConfiguration : IEntityTypeConfiguration<Id
         builder.HasIndex(record => record.CreatedAt)
             .IsDescending()
             .HasDatabaseName("IX_IdempotencyRecords_CreatedAt");
+    }
+}
+
+public sealed class CoupleHeroSyncRequestConfiguration : IEntityTypeConfiguration<CoupleHeroSyncRequest>
+{
+    public void Configure(EntityTypeBuilder<CoupleHeroSyncRequest> builder)
+    {
+        builder.ToTable("CoupleHeroSyncRequests", "app");
+        builder.ConfigureSequentialGuidKey("PK_CoupleHeroSyncRequests");
+
+        builder.Property(r => r.Status)
+            .HasConversion<byte>()
+            .HasDefaultValue(CoupleHeroSyncRequestStatus.Pending)
+            .HasSentinel((CoupleHeroSyncRequestStatus)0);
+        builder.Property(r => r.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
+        builder.Property(r => r.RespondedAt).HasColumnType("datetime2");
+
+        builder.HasIndex(r => r.CoupleId)
+            .IsUnique()
+            .HasFilter("[Status] = 1")
+            .HasDatabaseName("UX_CoupleHeroSyncRequests_Couple_Pending");
+
+        builder.HasIndex(r => new { r.TargetUserId, r.Status, r.CreatedAt })
+            .IsDescending(false, false, true)
+            .HasDatabaseName("IX_CoupleHeroSyncRequests_Target_Status");
+
+        builder.HasOne<Couple>()
+            .WithMany()
+            .HasForeignKey(r => r.CoupleId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_CoupleHeroSyncRequests_Couples");
+
+        builder.HasOne<User>()
+            .WithMany()
+            .HasForeignKey(r => r.ProposedByUserId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_CoupleHeroSyncRequests_ProposedBy");
+
+        builder.HasOne<User>()
+            .WithMany()
+            .HasForeignKey(r => r.TargetUserId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_CoupleHeroSyncRequests_TargetUser");
+
+        builder.HasOne<UploadedFile>()
+            .WithMany()
+            .HasForeignKey(r => r.FileId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_CoupleHeroSyncRequests_Files");
+    }
+}
+
+public sealed class DatePlanLocationConfiguration : IEntityTypeConfiguration<DatePlanLocation>
+{
+    public void Configure(EntityTypeBuilder<DatePlanLocation> builder)
+    {
+        builder.ToTable("DatePlanLocations", "app");
+        builder.ConfigureSequentialGuidKey("PK_DatePlanLocations");
+
+        builder.Property(loc => loc.Name).HasMaxLength(250).IsRequired();
+        builder.Property(loc => loc.SortOrder).HasDefaultValue(0);
+
+        builder.HasIndex(loc => new { loc.DatePlanId, loc.SortOrder })
+            .HasDatabaseName("IX_DatePlanLocations_DatePlan");
+
+        builder.HasOne<DatePlan>()
+            .WithMany()
+            .HasForeignKey(loc => loc.DatePlanId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_DatePlanLocations_DatePlans");
     }
 }

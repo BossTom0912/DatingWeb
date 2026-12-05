@@ -590,4 +590,96 @@ public class DatePlannerUnitTests
             .SingleAsync(a => a.EntityName == "DatePlanDiaryNote" && a.EntityId == privDiary.Id && a.Action == "DatePlanDiaryNote.Created");
         Assert.DoesNotContain("SECRET_UNIT_PRIVATE_DIARY_TEXT", diaryAudit.NewValueJson ?? string.Empty);
     }
+
+    [Fact]
+    public async Task DatePlan_MultiLocation_CreateUpdateSearchAndLegacyFallback_WorkAtomically()
+    {
+        await using var db = CreateInMemoryDbContext();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 29, 8, 0, 0, TimeSpan.Zero));
+        var (userA, _, _) = await SeedCoupleAsync(db);
+        var svc = CreateService(db, clock);
+        var plannedAt = new DateTime(2026, 12, 20, 11, 30, 0, DateTimeKind.Utc);
+
+        var created = await svc.CreateAsync(userA, new CreateDatePlanRequest(
+            Title: "Đà Lạt",
+            Description: "Lộ trình 3 điểm",
+            PlannedAt: plannedAt,
+            LocationName: null,
+            Locations: ["  Chợ Đà Lạt  ", "Đồi Chè Cầu Đất", "   ", "Quảng Trường Lâm Viên"],
+            BudgetAmount: 3500000m,
+            CurrencyCode: "VND",
+            Status: "Planned"));
+
+        Assert.True(created.IsSuccess);
+        Assert.Equal("Chợ Đà Lạt", created.Value!.LocationName);
+        Assert.Equal(["Chợ Đà Lạt", "Đồi Chè Cầu Đất", "Quảng Trường Lâm Viên"], created.Value.Locations);
+
+        // Search must match secondary locations stored in DatePlanLocations
+        var secondarySearch = await svc.ListAsync(userA, new DatePlanQuery { Search = "Cầu Đất" });
+        Assert.True(secondarySearch.IsSuccess);
+        var summary = Assert.Single(secondarySearch.Value!.Items);
+        Assert.Equal("Chợ Đà Lạt", summary.LocationName);
+        Assert.Equal(["Chợ Đà Lạt", "Đồi Chè Cầu Đất", "Quảng Trường Lâm Viên"], summary.Locations);
+
+        // Updating replaces ordered locations atomically
+        var updated = await svc.UpdateAsync(userA, created.Value.Id, new UpdateDatePlanRequest(
+            Title: "Đà Lạt v2",
+            Description: "Đổi lộ trình",
+            PlannedAt: plannedAt,
+            LocationName: null,
+            BudgetAmount: 3500000m,
+            CurrencyCode: "VND",
+            Locations: ["Hồ Xuân Hương", "Thung Lũng Tình Yêu"]));
+
+        Assert.True(updated.IsSuccess);
+        Assert.Equal("Hồ Xuân Hương", updated.Value!.LocationName);
+        Assert.Equal(["Hồ Xuân Hương", "Thung Lũng Tình Yêu"], updated.Value.Locations);
+
+        var persistedLocations = await db.DatePlanLocations
+            .AsNoTracking()
+            .Where(l => l.DatePlanId == created.Value.Id)
+            .OrderBy(l => l.SortOrder)
+            .Select(l => l.Name)
+            .ToListAsync();
+        Assert.Equal(["Hồ Xuân Hương", "Thung Lũng Tình Yêu"], persistedLocations);
+
+        var oldSearch = await svc.ListAsync(userA, new DatePlanQuery { Search = "Cầu Đất" });
+        Assert.Empty(oldSearch.Value!.Items);
+
+        // Legacy single locationName without Locations array falls back cleanly
+        var legacy = await svc.CreateAsync(userA, new CreateDatePlanRequest(
+            Title: "Cafe Cuối Tuần",
+            PlannedAt: plannedAt,
+            LocationName: "Phúc Long"));
+        Assert.True(legacy.IsSuccess);
+        Assert.Equal("Phúc Long", legacy.Value!.LocationName);
+        Assert.Equal(["Phúc Long"], legacy.Value.Locations);
+    }
+
+    [Fact]
+    public async Task DatePlan_MultiLocation_ValidationLimits_ReturnExpectedErrors()
+    {
+        await using var db = CreateInMemoryDbContext();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 29, 8, 0, 0, TimeSpan.Zero));
+        var (userA, _, _) = await SeedCoupleAsync(db);
+        var svc = CreateService(db, clock);
+        var plannedAt = new DateTime(2026, 12, 20, 11, 30, 0, DateTimeKind.Utc);
+
+        var tooMany = Enumerable.Range(1, 31).Select(i => $"Stop {i}").ToArray();
+        var tooManyRes = await svc.CreateAsync(userA, new CreateDatePlanRequest(
+            "Too Many Stops",
+            PlannedAt: plannedAt,
+            Locations: tooMany));
+        Assert.False(tooManyRes.IsSuccess);
+        Assert.Equal(ErrorCodes.ValidationOutOfRange, tooManyRes.Error?.Code);
+        Assert.Equal("locations", tooManyRes.Error?.Field);
+
+        var tooLongRes = await svc.CreateAsync(userA, new CreateDatePlanRequest(
+            "Too Long Stop",
+            PlannedAt: plannedAt,
+            Locations: ["Valid Stop", new string('A', 251)]));
+        Assert.False(tooLongRes.IsSuccess);
+        Assert.Equal(ErrorCodes.ValidationMaxLength, tooLongRes.Error?.Code);
+        Assert.Equal("locations", tooLongRes.Error?.Field);
+    }
 }

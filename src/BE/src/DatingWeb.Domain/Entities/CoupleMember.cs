@@ -10,8 +10,14 @@ public sealed class CoupleMember : Entity
     public CoupleMemberRole MemberRole { get; private set; } = CoupleMemberRole.Partner;
     public CoupleMemberStatus Status { get; private set; } = CoupleMemberStatus.Active;
     public string? Nickname { get; private set; }
+    public Guid? HeroBackgroundFileId { get; private set; }
     public DateTime JoinedAt { get; private set; }
     public DateTime? LeftAt { get; private set; }
+
+    public void SetHeroBackgroundFile(Guid? fileId)
+    {
+        HeroBackgroundFileId = fileId;
+    }
 
     public static CoupleMember Create(
         Guid coupleId,

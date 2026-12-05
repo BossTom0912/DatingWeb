@@ -57,6 +57,7 @@ public static class DependencyInjection
             .Validate(options => options.MaxAvatarBytes > 0, "FileStorage:MaxAvatarBytes must be positive.")
             .Validate(options => options.MaxMemoryImageBytes > 0, "FileStorage:MaxMemoryImageBytes must be positive.")
             .Validate(options => options.MaxDatePlanCoverBytes > 0, "FileStorage:MaxDatePlanCoverBytes must be positive.")
+            .Validate(options => options.MaxCoupleHeroBackgroundBytes > 0, "FileStorage:MaxCoupleHeroBackgroundBytes must be positive.")
             .Validate(options => options.MaxImagesPerMemory > 0, "FileStorage:MaxImagesPerMemory must be positive.")
             .Validate(options => options.AllowedExtensions is { Length: > 0 }, "FileStorage:AllowedExtensions must not be empty.")
             .Validate(options => options.AllowedContentTypes is { Length: > 0 }, "FileStorage:AllowedContentTypes must not be empty.")

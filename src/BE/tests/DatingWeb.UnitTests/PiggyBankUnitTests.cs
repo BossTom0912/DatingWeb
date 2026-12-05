@@ -3,12 +3,16 @@ using System.Text.Json;
 using DatingWeb.Api.Controllers;
 using DatingWeb.Application.Auth;
 using DatingWeb.Application.Common;
+using DatingWeb.Application.DatePlans;
+using DatingWeb.Application.Files;
 using DatingWeb.Application.PiggyBank;
 using DatingWeb.Contracts.Common;
+using DatingWeb.Contracts.DatePlans;
 using DatingWeb.Contracts.PiggyBank;
 using DatingWeb.Domain.Entities;
 using DatingWeb.Domain.Enums;
 using DatingWeb.Infrastructure.Common;
+using DatingWeb.Infrastructure.DatePlans;
 using DatingWeb.Infrastructure.Persistence;
 using DatingWeb.Infrastructure.PiggyBank;
 using Microsoft.AspNetCore.Http;
@@ -188,7 +192,7 @@ public class PiggyBankUnitTests
         Assert.Equal(ErrorCodes.ValidationRequired,
             (await defaultSvc.CreateGoalAsync(userA, new CreatePiggyBankGoalRequest("   ", 100m, "VND"))).Error?.Code);
         Assert.Equal(ErrorCodes.ValidationMaxLength,
-            (await defaultSvc.CreateGoalAsync(userA, new CreatePiggyBankGoalRequest(new string('A', 181), 100m, "VND"))).Error?.Code);
+            (await defaultSvc.CreateGoalAsync(userA, new CreatePiggyBankGoalRequest(new string('A', 201), 100m, "VND"))).Error?.Code);
         Assert.Equal(ErrorCodes.PiggyAmountInvalid,
             (await defaultSvc.CreateGoalAsync(userA, new CreatePiggyBankGoalRequest("Goal", 0m, "VND"))).Error?.Code);
         Assert.Equal(ErrorCodes.PiggyAmountInvalid,
@@ -369,5 +373,254 @@ public class PiggyBankUnitTests
         var contentResult = Assert.IsType<ContentResult>(replayActionResult.Result);
         Assert.Equal(StatusCodes.Status201Created, contentResult.StatusCode);
         Assert.Equal("HIT-IDEMPOTENT", ctx4.Response.Headers["X-Cache-Lookup"].ToString());
+    }
+
+    private sealed class StubFileStorageService : IFileStorageService
+    {
+        public Task<UploadedFileDto> UploadAsync(Stream contentStream, string originalFileName, string contentType, FilePurpose purpose, Guid ownerUserId, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public Task<FileDownloadResult?> GetContentAsync(Guid fileId, Guid currentUserId, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public Task ValidateFileOwnershipAndPurposeAsync(Guid fileId, FilePurpose expectedPurpose, Guid expectedOwnerUserId, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+    }
+
+    private sealed class CapturingRealtimeNotifier : IRealtimeCoupleNotifier
+    {
+        public List<(Guid[] UserIds, string EventType, object? Payload)> SentEvents { get; } = new();
+
+        public Task NotifyUsersAsync(IEnumerable<Guid> userIds, string eventType, object? payload = null, CancellationToken cancellationToken = default)
+        {
+            SentEvents.Add((userIds.Distinct().ToArray(), eventType, payload));
+            return Task.CompletedTask;
+        }
+    }
+
+    private static (DatePlanService DatePlanService, PiggyBankService PiggyService, CapturingRealtimeNotifier Realtime) CreateIntegratedServices(
+        DatingWebDbContext db,
+        FakeTimeProvider clock)
+    {
+        var realtime = new CapturingRealtimeNotifier();
+        var guard = new CoupleAccessGuard(db);
+        var locks = new TransactionLockHelper(db);
+        var audit = new AuditWriter(db, clock);
+        var mapper = new DbExceptionMapper();
+        var paging = new PagingOptions();
+
+        var dpSvc = new DatePlanService(
+            db,
+            guard,
+            locks,
+            new StubFileStorageService(),
+            audit,
+            mapper,
+            paging,
+            Options.Create(new DatePlannerOptions()),
+            clock,
+            realtime);
+
+        var piggySvc = new PiggyBankService(
+            db,
+            guard,
+            locks,
+            new IdempotencyService(db, clock),
+            audit,
+            mapper,
+            paging,
+            Options.Create(new PiggyBankOptions()),
+            clock,
+            realtime);
+
+        return (dpSvc, piggySvc, realtime);
+    }
+
+    [Fact]
+    public async Task DatePlanSync_AndStandaloneGoals_EnforceLifecycleReopenCurrencyAndCancelledWithdrawRules()
+    {
+        await using var db = CreateInMemoryDbContext();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 29, 10, 0, 0, TimeSpan.Zero));
+        var (userA, userB, _) = await SeedActiveCoupleAsync(db, clock.GetUtcNow().UtcDateTime);
+        var (dpSvc, piggySvc, realtime) = CreateIntegratedServices(db, clock);
+
+        // 1. Standalone custom Piggy Bank goal (no Date Plan needed)
+        var standaloneRes = await piggySvc.CreateGoalAsync(
+            userA,
+            new CreatePiggyBankGoalRequest("Quỹ du lịch riêng", 2_000_000m, "VND", new DateOnly(2027, 1, 1)),
+            CancellationToken.None);
+        Assert.True(standaloneRes.IsSuccess);
+        Assert.Null(standaloneRes.Value!.DatePlanId);
+        Assert.Contains(realtime.SentEvents, e => e.EventType == RealtimeCoupleEvents.PiggyBankChanged && e.UserIds.Contains(userB));
+
+        // 2. Date Plan without budget -> does NOT create an empty Piggy Bank goal
+        realtime.SentEvents.Clear();
+        var noBudgetRes = await dpSvc.CreateAsync(
+            userA,
+            new CreateDatePlanRequest("Cà phê cuối tuần", PlannedAt: clock.GetUtcNow().UtcDateTime.AddDays(3)),
+            CancellationToken.None);
+        Assert.True(noBudgetRes.IsSuccess);
+        Assert.Null(noBudgetRes.Value!.LinkedPiggyGoal);
+
+        // 3. Date Plan "Đà Lạt" with BudgetAmount + multiple Locations -> auto-creates synchronized Piggy Bank goal
+        realtime.SentEvents.Clear();
+        var daLatPlannedAt = new DateTime(2026, 12, 10, 11, 0, 0, DateTimeKind.Utc);
+        var createPlanRes = await dpSvc.CreateAsync(
+            userA,
+            new CreateDatePlanRequest(
+                Title: "Đà Lạt",
+                Description: "Chuyến đi 3 ngày",
+                PlannedAt: daLatPlannedAt,
+                LocationName: "Chợ Đà Lạt",
+                BudgetAmount: 5_000_000m,
+                CurrencyCode: "VND",
+                Status: "Planned",
+                Locations: ["Chợ Đà Lạt", "Hồ Xuân Hương"]),
+            CancellationToken.None);
+        Assert.True(createPlanRes.IsSuccess);
+        var daLatPlan = createPlanRes.Value!;
+        Assert.NotNull(daLatPlan.LinkedPiggyGoal);
+        Assert.Equal(["Chợ Đà Lạt", "Hồ Xuân Hương"], daLatPlan.Locations);
+        Assert.Equal(5_000_000m, daLatPlan.LinkedPiggyGoal!.TargetAmount);
+        Assert.Equal("VND", daLatPlan.LinkedPiggyGoal.CurrencyCode);
+        Assert.Equal("Active", daLatPlan.LinkedPiggyGoal.Status);
+        Assert.Contains(realtime.SentEvents, e => e.EventType == RealtimeCoupleEvents.DatePlanChanged);
+        Assert.Contains(realtime.SentEvents, e => e.EventType == RealtimeCoupleEvents.PiggyBankChanged);
+
+        var linkedGoalId = daLatPlan.LinkedPiggyGoal.GoalId;
+        var goalDetailRes = await piggySvc.GetGoalByIdAsync(userB, linkedGoalId, CancellationToken.None);
+        Assert.True(goalDetailRes.IsSuccess);
+        Assert.Equal(daLatPlan.Id, goalDetailRes.Value!.DatePlanId);
+        Assert.Equal("Đà Lạt", goalDetailRes.Value.DatePlanTitle);
+        Assert.Equal("Planned", goalDetailRes.Value.DatePlanStatus);
+
+        // 4. Direct PUT / Archive on active-linked goal is blocked (Single Source of Truth on DatePlan)
+        var directEditBlocked = await piggySvc.UpdateGoalAsync(
+            userA,
+            linkedGoalId,
+            new UpdatePiggyBankGoalRequest("Đổi trực tiếp", 999m, "VND", null, goalDetailRes.Value.RowVersion),
+            CancellationToken.None);
+        Assert.False(directEditBlocked.IsSuccess);
+        Assert.Equal(ErrorCodes.PiggyGoalLinkedToActiveDatePlan, directEditBlocked.Error?.Code);
+
+        var directArchiveBlocked = await piggySvc.ArchiveGoalAsync(userA, linkedGoalId, new ArchivePiggyBankGoalRequest(goalDetailRes.Value.RowVersion), CancellationToken.None);
+        Assert.False(directArchiveBlocked.IsSuccess);
+        Assert.Equal(ErrorCodes.PiggyGoalLinkedToActiveDatePlan, directArchiveBlocked.Error?.Code);
+
+        // 5. Normal ledger mechanics work -> reaching 5,000,000 completes the linked goal
+        var tx1 = await piggySvc.CreateTransactionAsync(
+            userB,
+            linkedGoalId,
+            Guid.NewGuid().ToString(),
+            new CreatePiggyBankTransactionRequest(5_000_000m, "Contribution", null, "Đóng đủ quỹ Đà Lạt", goalDetailRes.Value.RowVersion));
+        Assert.True(tx1.IsSuccess);
+        Assert.Equal("Completed", tx1.Value!.Result.Status);
+
+        var planAfterComplete = await dpSvc.GetByIdAsync(userA, daLatPlan.Id, CancellationToken.None);
+        Assert.Equal("Completed", planAfterComplete.Value!.LinkedPiggyGoal!.Status);
+
+        // 6. Changing CurrencyCode OR clearing budget on DatePlan with existing transactions returns 409 conflict
+        var currencyLockFail = await dpSvc.UpdateAsync(
+            userA,
+            daLatPlan.Id,
+            new UpdateDatePlanRequest(
+                Title: "Đà Lạt",
+                PlannedAt: daLatPlannedAt,
+                BudgetAmount: 5_000_000m,
+                CurrencyCode: "USD"),
+            CancellationToken.None);
+        Assert.False(currencyLockFail.IsSuccess);
+        Assert.Equal(ErrorCodes.PiggyGoalCurrencyLocked, currencyLockFail.Error?.Code);
+
+        var clearBudgetWithTxFail = await dpSvc.UpdateAsync(
+            userA,
+            daLatPlan.Id,
+            new UpdateDatePlanRequest(
+                Title: "Đà Lạt",
+                PlannedAt: daLatPlannedAt,
+                BudgetAmount: null,
+                CurrencyCode: null),
+            CancellationToken.None);
+        Assert.False(clearBudgetWithTxFail.IsSuccess);
+        Assert.Equal(ErrorCodes.PiggyGoalHasTransactions, clearBudgetWithTxFail.Error?.Code);
+
+        // 7. Raising budget reopens Completed goal -> Active cleanly!
+        var raiseBudgetRes = await dpSvc.UpdateAsync(
+            userA,
+            daLatPlan.Id,
+            new UpdateDatePlanRequest(
+                Title: "Đà Lạt Mùa Hoa",
+                PlannedAt: daLatPlannedAt.AddDays(1),
+                BudgetAmount: 7_500_000m,
+                CurrencyCode: "VND"),
+            CancellationToken.None);
+        Assert.True(raiseBudgetRes.IsSuccess);
+        Assert.Equal("Active", raiseBudgetRes.Value!.LinkedPiggyGoal!.Status);
+        Assert.Equal(7_500_000m, raiseBudgetRes.Value.LinkedPiggyGoal.TargetAmount);
+
+        var reopenedGoal = await piggySvc.GetGoalByIdAsync(userA, linkedGoalId, CancellationToken.None);
+        Assert.Equal("Đà Lạt Mùa Hoa", reopenedGoal.Value!.Name);
+        Assert.Equal("Active", reopenedGoal.Value.Status);
+
+        // Top up remaining 2,500,000 to hit Completed again, then Cancel the Date Plan
+        var tx2 = await piggySvc.CreateTransactionAsync(
+            userA,
+            linkedGoalId,
+            Guid.NewGuid().ToString(),
+            new CreatePiggyBankTransactionRequest(2_500_000m, "Contribution", null, "Bổ sung", reopenedGoal.Value.RowVersion));
+        Assert.True(tx2.IsSuccess);
+        Assert.Equal("Completed", tx2.Value!.Result.Status);
+
+        var cancelPlanRes = await dpSvc.TransitionStatusAsync(
+            userA,
+            daLatPlan.Id,
+            new TransitionDatePlanStatusRequest("Cancelled"),
+            CancellationToken.None);
+        Assert.True(cancelPlanRes.IsSuccess);
+
+        // 8. When linked DatePlan is Cancelled, Withdrawal / Decrease is allowed on Completed goal, while Contribution remains blocked
+        var goalForWithdraw = (await piggySvc.GetGoalByIdAsync(userA, linkedGoalId, CancellationToken.None)).Value!;
+        var contribBlocked = await piggySvc.CreateTransactionAsync(
+            userA,
+            linkedGoalId,
+            Guid.NewGuid().ToString(),
+            new CreatePiggyBankTransactionRequest(100_000m, "Contribution", null, "Cấm nạp", goalForWithdraw.RowVersion));
+        Assert.False(contribBlocked.IsSuccess);
+        Assert.Equal(ErrorCodes.PiggyGoalCompletedTransactionBlocked, contribBlocked.Error?.Code);
+
+        var withdrawAfterCancel = await piggySvc.CreateTransactionAsync(
+            userA,
+            linkedGoalId,
+            Guid.NewGuid().ToString(),
+            new CreatePiggyBankTransactionRequest(1_000_000m, "Withdrawal", null, "Hoàn quỹ vì hủy kèo", goalForWithdraw.RowVersion));
+        Assert.True(withdrawAfterCancel.IsSuccess);
+        Assert.Equal(6_500_000m, withdrawAfterCancel.Value!.Result.CurrentAmount);
+
+        var decreaseAfterCancel = await piggySvc.CreateTransactionAsync(
+            userB,
+            linkedGoalId,
+            Guid.NewGuid().ToString(),
+            new CreatePiggyBankTransactionRequest(500_000m, "Adjustment", "Decrease", "Điều chỉnh giảm", withdrawAfterCancel.Value.Result.RowVersion));
+        Assert.True(decreaseAfterCancel.IsSuccess);
+        Assert.Equal(6_000_000m, decreaseAfterCancel.Value!.Result.CurrentAmount);
+
+        // 9. Clearing budget on an unused linked goal (0 transactions) archives that goal cleanly
+        var unusedPlanRes = await dpSvc.CreateAsync(
+            userA,
+            new CreateDatePlanRequest("Hẹn tối", PlannedAt: clock.GetUtcNow().UtcDateTime.AddDays(5), BudgetAmount: 1_000_000m, CurrencyCode: "VND"),
+            CancellationToken.None);
+        Assert.True(unusedPlanRes.IsSuccess);
+        var unusedGoalId = unusedPlanRes.Value!.LinkedPiggyGoal!.GoalId;
+
+        var clearUnusedRes = await dpSvc.UpdateAsync(
+            userA,
+            unusedPlanRes.Value.Id,
+            new UpdateDatePlanRequest("Hẹn tối", PlannedAt: clock.GetUtcNow().UtcDateTime.AddDays(5), BudgetAmount: null, CurrencyCode: null),
+            CancellationToken.None);
+        Assert.True(clearUnusedRes.IsSuccess);
+        Assert.Null(clearUnusedRes.Value!.LinkedPiggyGoal);
+
+        var archivedUnusedGoal = await piggySvc.GetGoalByIdAsync(userA, unusedGoalId, CancellationToken.None);
+        Assert.Equal("Archived", archivedUnusedGoal.Value!.Status);
     }
 }

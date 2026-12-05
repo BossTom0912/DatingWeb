@@ -46,6 +46,7 @@ public sealed class DatePlanService : IDatePlanService
     private readonly PagingOptions _pagingOptions;
     private readonly DatePlannerOptions _datePlannerOptions;
     private readonly TimeProvider _timeProvider;
+    private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
 
     public DatePlanService(
         DatingWebDbContext dbContext,
@@ -56,7 +57,8 @@ public sealed class DatePlanService : IDatePlanService
         IDbExceptionMapper dbExceptionMapper,
         PagingOptions pagingOptions,
         IOptions<DatePlannerOptions> datePlannerOptions,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        IRealtimeCoupleNotifier? realtimeNotifier = null)
     {
         _dbContext = dbContext;
         _coupleAccessGuard = coupleAccessGuard;
@@ -67,6 +69,7 @@ public sealed class DatePlanService : IDatePlanService
         _pagingOptions = pagingOptions;
         _datePlannerOptions = datePlannerOptions.Value;
         _timeProvider = timeProvider;
+        _realtimeNotifier = realtimeNotifier;
     }
 
     public async Task<ApplicationResult<PagedResult<DatePlanSummaryResponse>>> ListAsync(
@@ -182,7 +185,8 @@ public sealed class DatePlanService : IDatePlanService
             plansQuery = plansQuery.Where(p =>
                 p.Title.Contains(searchTerm)
                 || (p.Description != null && p.Description.Contains(searchTerm))
-                || (p.LocationName != null && p.LocationName.Contains(searchTerm)));
+                || (p.LocationName != null && p.LocationName.Contains(searchTerm))
+                || _dbContext.DatePlanLocations.Any(l => l.DatePlanId == p.Id && l.Name.Contains(searchTerm)));
         }
 
         var totalItems = await plansQuery.CountAsync(cancellationToken);
@@ -252,6 +256,7 @@ public sealed class DatePlanService : IDatePlanService
             request.Description,
             request.PlannedAt,
             request.LocationName,
+            request.Locations,
             request.BudgetAmount,
             request.CurrencyCode,
             request.CoverFileId);
@@ -306,7 +311,8 @@ public sealed class DatePlanService : IDatePlanService
 
         try
         {
-            return await _transactionLockHelper.ExecuteWithCoupleLockAsync(
+            var createdLinkedGoal = false;
+            var result = await _transactionLockHelper.ExecuteWithCoupleLockAsync(
                 coupleId,
                 async ct =>
                 {
@@ -354,6 +360,37 @@ public sealed class DatePlanService : IDatePlanService
                     }
 
                     _dbContext.DatePlans.Add(plan);
+                    await ReplacePlanLocationsAsync(plan.Id, input.Locations, ct);
+
+                    if (input.BudgetAmount.HasValue && input.CurrencyCode is not null)
+                    {
+                        var localDate = ConvertUtcToPlanLocalDate(input.PlannedAtUtc);
+                        var linkedGoal = PiggyBankGoal.Create(
+                            coupleId,
+                            input.Title,
+                            input.BudgetAmount.Value,
+                            input.CurrencyCode,
+                            localDate,
+                            userId,
+                            now,
+                            plan.Id);
+
+                        if (!_dbContext.Database.IsSqlServer())
+                        {
+                            linkedGoal.AdvanceRowVersionForNonSqlProvider();
+                        }
+
+                        _dbContext.PiggyBankGoals.Add(linkedGoal);
+                        _auditWriter.Stage(
+                            userId,
+                            "PiggyBankGoal.Created",
+                            "PiggyBankGoal",
+                            linkedGoal.Id,
+                            null,
+                            SerializeLinkedGoalAuditSnapshot(linkedGoal),
+                            eventId: Guid.NewGuid());
+                        createdLinkedGoal = true;
+                    }
 
                     _auditWriter.Stage(
                         userId,
@@ -361,7 +398,7 @@ public sealed class DatePlanService : IDatePlanService
                         "DatePlan",
                         plan.Id,
                         null,
-                        SerializePlanAuditSnapshot(plan),
+                        SerializePlanAuditSnapshot(plan, input.Locations),
                         eventId: Guid.NewGuid());
 
                     await _dbContext.SaveChangesAsync(ct);
@@ -370,6 +407,13 @@ public sealed class DatePlanService : IDatePlanService
                     return ApplicationResult<DatePlanDetailResponse>.Success(detail, ApplicationResultStatus.Created);
                 },
                 cancellationToken);
+
+            if (result.IsSuccess && result.Value is not null)
+            {
+                await NotifyDatePlanRealtimeAsync(coupleId, result.Value.Id, "PlanCreated", notifyPiggyChanged: createdLinkedGoal);
+            }
+
+            return result;
         }
         catch (Exception ex)
         {
@@ -388,6 +432,7 @@ public sealed class DatePlanService : IDatePlanService
             request.Description,
             request.PlannedAt,
             request.LocationName,
+            request.Locations,
             request.BudgetAmount,
             request.CurrencyCode,
             request.CoverFileId);
@@ -402,6 +447,7 @@ public sealed class DatePlanService : IDatePlanService
         }
 
         var input = validated.Value;
+        var syncedPiggyGoal = false;
 
         return await ExecutePlanMutationAsync(
             userId,
@@ -422,8 +468,6 @@ public sealed class DatePlanService : IDatePlanService
                         $"Date plan in {plan.Status} status cannot be modified.");
                 }
 
-                var oldSnapshot = SerializePlanAuditSnapshot(plan);
-
                 if (input.CoverFileId.HasValue && input.CoverFileId.Value != plan.CoverFileId)
                 {
                     var bindFailure = await ValidateAndBindCoverFileAsync<DatePlanDetailResponse>(
@@ -439,6 +483,38 @@ public sealed class DatePlanService : IDatePlanService
                     }
                 }
 
+                // Canonical lock order: Couples (ExecutePlanMutationAsync) -> DatePlans -> PiggyBankGoals
+                var linkedGoal = await AcquireLockedLinkedPiggyGoalAsync(plan.Id, ct);
+                var linkedTxCount = linkedGoal is null
+                    ? 0
+                    : await _dbContext.PiggyBankTransactions.AsNoTracking().CountAsync(t => t.GoalId == linkedGoal.Id, ct);
+
+                if (linkedGoal is not null && input.BudgetAmount.HasValue && input.CurrencyCode is not null)
+                {
+                    if (linkedTxCount > 0 && !string.Equals(input.CurrencyCode, linkedGoal.CurrencyCode, StringComparison.Ordinal))
+                    {
+                        return ApplicationResult<DatePlanDetailResponse>.Failure(
+                            ApplicationResultStatus.Conflict,
+                            ErrorCodes.PiggyGoalCurrencyLocked,
+                            "Currency code cannot be changed because the linked Piggy Bank goal already has recorded transactions.",
+                            "currencyCode");
+                    }
+                }
+                else if (linkedGoal is not null && !input.BudgetAmount.HasValue)
+                {
+                    if (linkedTxCount > 0 || linkedGoal.CurrentAmount > 0m)
+                    {
+                        return ApplicationResult<DatePlanDetailResponse>.Failure(
+                            ApplicationResultStatus.Conflict,
+                            ErrorCodes.PiggyGoalHasTransactions,
+                            "Cannot clear budget while the linked Piggy Bank goal has recorded transactions or balance.",
+                            "budgetAmount");
+                    }
+                }
+
+                var previousLocations = await ReplacePlanLocationsAsync(plan.Id, input.Locations, ct);
+                var oldSnapshot = SerializePlanAuditSnapshot(plan, previousLocations);
+
                 plan.Update(
                     input.Title,
                     input.Description,
@@ -450,13 +526,91 @@ public sealed class DatePlanService : IDatePlanService
                     userId,
                     now);
 
+                var localDate = ConvertUtcToPlanLocalDate(input.PlannedAtUtc);
+                if (linkedGoal is null && input.BudgetAmount.HasValue && input.CurrencyCode is not null)
+                {
+                    var newLinkedGoal = PiggyBankGoal.Create(
+                        plan.CoupleId,
+                        input.Title,
+                        input.BudgetAmount.Value,
+                        input.CurrencyCode,
+                        localDate,
+                        userId,
+                        now,
+                        plan.Id);
+
+                    if (!_dbContext.Database.IsSqlServer())
+                    {
+                        newLinkedGoal.AdvanceRowVersionForNonSqlProvider();
+                    }
+
+                    _dbContext.PiggyBankGoals.Add(newLinkedGoal);
+                    _auditWriter.Stage(
+                        userId,
+                        "PiggyBankGoal.Created",
+                        "PiggyBankGoal",
+                        newLinkedGoal.Id,
+                        null,
+                        SerializeLinkedGoalAuditSnapshot(newLinkedGoal),
+                        eventId: Guid.NewGuid());
+                    syncedPiggyGoal = true;
+                }
+                else if (linkedGoal is not null && input.BudgetAmount.HasValue && input.CurrencyCode is not null)
+                {
+                    var oldGoalSnapshot = SerializeLinkedGoalAuditSnapshot(linkedGoal);
+                    linkedGoal.UpdateDetails(
+                        input.Title,
+                        input.BudgetAmount.Value,
+                        input.CurrencyCode,
+                        localDate,
+                        hasTransactions: linkedTxCount > 0,
+                        now,
+                        allowReopenCompletedGoal: true);
+
+                    if (!_dbContext.Database.IsSqlServer())
+                    {
+                        linkedGoal.AdvanceRowVersionForNonSqlProvider();
+                    }
+
+                    _dbContext.Entry(linkedGoal).Property(g => g.UpdatedAt).IsModified = true;
+                    _auditWriter.Stage(
+                        userId,
+                        "PiggyBankGoal.Updated",
+                        "PiggyBankGoal",
+                        linkedGoal.Id,
+                        oldGoalSnapshot,
+                        SerializeLinkedGoalAuditSnapshot(linkedGoal),
+                        eventId: Guid.NewGuid());
+                    syncedPiggyGoal = true;
+                }
+                else if (linkedGoal is not null && !input.BudgetAmount.HasValue)
+                {
+                    var oldGoalSnapshot = SerializeLinkedGoalAuditSnapshot(linkedGoal);
+                    linkedGoal.Archive(now);
+                    if (!_dbContext.Database.IsSqlServer())
+                    {
+                        linkedGoal.AdvanceRowVersionForNonSqlProvider();
+                    }
+
+                    _dbContext.Entry(linkedGoal).Property(g => g.UpdatedAt).IsModified = true;
+                    _auditWriter.Stage(
+                        userId,
+                        "PiggyBankGoal.Archived",
+                        "PiggyBankGoal",
+                        linkedGoal.Id,
+                        oldGoalSnapshot,
+                        SerializeLinkedGoalAuditSnapshot(linkedGoal),
+                        eventId: Guid.NewGuid());
+                    syncedPiggyGoal = true;
+                }
+
                 _auditWriter.Stage(
                     userId,
                     "DatePlan.Updated",
                     "DatePlan",
                     plan.Id,
                     oldSnapshot,
-                    SerializePlanAuditSnapshot(plan),
+                    SerializePlanAuditSnapshot(plan, input.Locations),
                     eventId: Guid.NewGuid());
 
                 await _dbContext.SaveChangesAsync(ct);
@@ -464,7 +618,8 @@ public sealed class DatePlanService : IDatePlanService
                 var detail = await BuildDetailResponseAsync(plan, userId, ct);
                 return ApplicationResult<DatePlanDetailResponse>.Success(detail);
             },
-            cancellationToken);
+            cancellationToken,
+            () => syncedPiggyGoal);
     }
 
     public async Task<ApplicationResult<DatePlanDetailResponse>> TransitionStatusAsync(
@@ -490,6 +645,8 @@ public sealed class DatePlanService : IDatePlanService
                 "status must be one of Draft, Planned, Done, Cancelled, Archived.",
                 "status");
         }
+
+        var hasLinkedGoal = false;
 
         return await ExecutePlanMutationAsync(
             userId,
@@ -525,9 +682,11 @@ public sealed class DatePlanService : IDatePlanService
                 await _dbContext.SaveChangesAsync(ct);
 
                 var detail = await BuildDetailResponseAsync(plan, userId, ct);
+                hasLinkedGoal = detail.LinkedPiggyGoal is not null;
                 return ApplicationResult<DatePlanDetailResponse>.Success(detail);
             },
-            cancellationToken);
+            cancellationToken,
+            () => hasLinkedGoal);
     }
 
     public async Task<ApplicationResult<DatePlanActivityResponse>> AddActivityAsync(
@@ -1233,7 +1392,8 @@ public sealed class DatePlanService : IDatePlanService
         Guid userId,
         Guid datePlanId,
         Func<DatePlan, DateTime, CancellationToken, Task<ApplicationResult<T>>> action,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<bool>? notifyPiggyChanged = null)
     {
         var preLookup = await _dbContext.DatePlans
             .AsNoTracking()
@@ -1257,7 +1417,7 @@ public sealed class DatePlanService : IDatePlanService
 
         try
         {
-            return await _transactionLockHelper.ExecuteWithCoupleLockAsync(
+            var result = await _transactionLockHelper.ExecuteWithCoupleLockAsync(
                 preLookup.CoupleId,
                 async ct =>
                 {
@@ -1291,6 +1451,17 @@ public sealed class DatePlanService : IDatePlanService
                     return await action(plan, now, ct);
                 },
                 cancellationToken);
+
+            if (result.IsSuccess)
+            {
+                await NotifyDatePlanRealtimeAsync(
+                    preLookup.CoupleId,
+                    datePlanId,
+                    "PlanUpdated",
+                    notifyPiggyChanged?.Invoke() == true);
+            }
+
+            return result;
         }
         catch (Exception ex)
         {
@@ -1350,7 +1521,7 @@ public sealed class DatePlanService : IDatePlanService
         try
         {
             var strategy = _dbContext.Database.CreateExecutionStrategy();
-            return await strategy.ExecuteAsync(async () =>
+            var txResult = await strategy.ExecuteAsync(async () =>
             {
                 var existingTransaction = _dbContext.Database.CurrentTransaction;
                 IDbContextTransaction? transaction = null;
@@ -1454,6 +1625,13 @@ public sealed class DatePlanService : IDatePlanService
                     }
                 }
             });
+
+            if (txResult.IsSuccess)
+            {
+                await NotifyDatePlanRealtimeAsync(prePlan.CoupleId, datePlanId, "DiaryUpdated", notifyPiggyChanged: false);
+            }
+
+            return txResult;
         }
         catch (Exception ex)
         {
@@ -1470,6 +1648,74 @@ public sealed class DatePlanService : IDatePlanService
                 .SqlQueryRaw<byte>(sql, datePlanId)
                 .ToListAsync(cancellationToken);
         }
+    }
+
+    private async Task<PiggyBankGoal?> AcquireLockedLinkedPiggyGoalAsync(
+        Guid datePlanId,
+        CancellationToken cancellationToken)
+    {
+        if (_dbContext.Database.IsSqlServer())
+        {
+            return await _dbContext.PiggyBankGoals
+                .FromSqlRaw(
+                    "SELECT * FROM app.PiggyBankGoals WITH (UPDLOCK, ROWLOCK) WHERE DatePlanId = {0} AND IsDeleted = 0 AND Status <> 3",
+                    datePlanId)
+                .SingleOrDefaultAsync(cancellationToken);
+        }
+
+        return await _dbContext.PiggyBankGoals
+            .SingleOrDefaultAsync(
+                g => g.DatePlanId == datePlanId && !g.IsDeleted && g.Status != PiggyBankGoalStatus.Archived,
+                cancellationToken);
+    }
+
+    private DateOnly ConvertUtcToPlanLocalDate(DateTime utcDateTime)
+    {
+        var timeZone = _datePlannerOptions.ResolveTimeZone();
+        return DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(NormalizeUtc(utcDateTime), timeZone));
+    }
+
+    private static string SerializeLinkedGoalAuditSnapshot(PiggyBankGoal goal)
+    {
+        return JsonSerializer.Serialize(new
+        {
+            goal.CoupleId,
+            goal.DatePlanId,
+            goal.Name,
+            goal.TargetAmount,
+            goal.CurrentAmount,
+            goal.CurrencyCode,
+            goal.TargetDate,
+            Status = goal.Status.ToString()
+        });
+    }
+
+    private async Task NotifyDatePlanRealtimeAsync(
+        Guid coupleId,
+        Guid datePlanId,
+        string action,
+        bool notifyPiggyChanged)
+    {
+        if (_realtimeNotifier is null)
+        {
+            return;
+        }
+
+        var memberUserIds = await _dbContext.CoupleMembers
+            .AsNoTracking()
+            .Where(m => m.CoupleId == coupleId && m.Status == CoupleMemberStatus.Active)
+            .Select(m => m.UserId)
+            .ToArrayAsync(CancellationToken.None);
+
+        IReadOnlyCollection<string> eventTypes = notifyPiggyChanged
+            ? [RealtimeCoupleEvents.DatePlanChanged, RealtimeCoupleEvents.PiggyBankChanged]
+            : [RealtimeCoupleEvents.DatePlanChanged];
+
+        await _realtimeNotifier.NotifyEventsAsync(
+            memberUserIds,
+            eventTypes,
+            new { coupleId, datePlanId, action },
+            CancellationToken.None);
     }
 
     private async Task<ApplicationResult<T>?> EnsurePartnerEditAllowedAsync<T>(
@@ -1529,6 +1775,7 @@ public sealed class DatePlanService : IDatePlanService
         string? Description,
         DateTime PlannedAtUtc,
         string? LocationName,
+        IReadOnlyList<string> Locations,
         decimal? BudgetAmount,
         string? CurrencyCode,
         Guid? CoverFileId);
@@ -1538,6 +1785,7 @@ public sealed class DatePlanService : IDatePlanService
         string? description,
         DateTime? plannedAt,
         string? locationName,
+        IReadOnlyList<string>? locations,
         decimal? budgetAmount,
         string? currencyCode,
         Guid? coverFileId)
@@ -1580,15 +1828,18 @@ public sealed class DatePlanService : IDatePlanService
                 "plannedAt");
         }
 
-        var normalizedLocation = NormalizeOptional(locationName);
-        if (normalizedLocation is not null && normalizedLocation.Length > MaxLocationNameLength)
+        var locationResult = NormalizeLocations(locationName, locations);
+        if (!locationResult.IsSuccess || locationResult.Value is null)
         {
             return ApplicationResult<ValidatedPlanInput>.Failure(
-                ApplicationResultStatus.ValidationError,
-                ErrorCodes.ValidationMaxLength,
-                $"Location name cannot exceed {MaxLocationNameLength} characters.",
-                "locationName");
+                locationResult.Status,
+                locationResult.Error!.Code,
+                locationResult.Error.Message,
+                locationResult.Error.Field);
         }
+
+        var normalizedLocations = locationResult.Value;
+        var primaryLocation = normalizedLocations.Count > 0 ? normalizedLocations[0] : null;
 
         var normalizedCurrency = NormalizeOptional(currencyCode);
         if (budgetAmount.HasValue != (normalizedCurrency is not null))
@@ -1643,10 +1894,85 @@ public sealed class DatePlanService : IDatePlanService
             trimmedTitle,
             normalizedDescription,
             NormalizeUtc(plannedAt.Value),
-            normalizedLocation,
+            primaryLocation,
+            normalizedLocations,
             budgetAmount,
             normalizedCurrency,
             coverFileId));
+    }
+
+    private static ApplicationResult<IReadOnlyList<string>> NormalizeLocations(
+        string? singleLocationName,
+        IReadOnlyList<string>? rawLocations)
+    {
+        const int maxLocationsPerPlan = 30;
+        var hasLocationsArray = rawLocations is not null;
+
+        var items = hasLocationsArray
+            ? rawLocations!
+                .Where(static item => !string.IsNullOrWhiteSpace(item))
+                .Select(static item => item.Trim())
+                .ToArray()
+            : Array.Empty<string>();
+
+        // Legacy single-field fallback when client omits Locations or sends an empty list alongside LocationName.
+        if (items.Length == 0)
+        {
+            var single = NormalizeOptional(singleLocationName);
+            if (single is not null)
+            {
+                items = [single];
+            }
+        }
+
+        if (items.Length > maxLocationsPerPlan)
+        {
+            return ApplicationResult<IReadOnlyList<string>>.Failure(
+                ApplicationResultStatus.ValidationError,
+                ErrorCodes.ValidationOutOfRange,
+                $"Cannot specify more than {maxLocationsPerPlan} locations.",
+                "locations");
+        }
+
+        var errorField = hasLocationsArray ? "locations" : "locationName";
+        foreach (var item in items)
+        {
+            if (item.Length > MaxLocationNameLength)
+            {
+                return ApplicationResult<IReadOnlyList<string>>.Failure(
+                    ApplicationResultStatus.ValidationError,
+                    ErrorCodes.ValidationMaxLength,
+                    $"Location name cannot exceed {MaxLocationNameLength} characters.",
+                    errorField);
+            }
+        }
+
+        return ApplicationResult<IReadOnlyList<string>>.Success(items);
+    }
+
+    private async Task<IReadOnlyList<string>> ReplacePlanLocationsAsync(
+        Guid datePlanId,
+        IReadOnlyList<string> newLocations,
+        CancellationToken cancellationToken)
+    {
+        var existing = await _dbContext.DatePlanLocations
+            .Where(l => l.DatePlanId == datePlanId)
+            .OrderBy(l => l.SortOrder)
+            .ThenBy(l => l.Id)
+            .ToListAsync(cancellationToken);
+
+        var previousNames = existing.Select(l => l.Name).ToArray();
+        if (existing.Count > 0)
+        {
+            _dbContext.DatePlanLocations.RemoveRange(existing);
+        }
+
+        for (var i = 0; i < newLocations.Count; i++)
+        {
+            _dbContext.DatePlanLocations.Add(DatePlanLocation.Create(datePlanId, newLocations[i], i));
+        }
+
+        return previousNames;
     }
 
     private sealed record ValidatedActivityInput(
@@ -1899,7 +2225,9 @@ public sealed class DatePlanService : IDatePlanService
         Dictionary<Guid, int> ActivityCounts,
         Dictionary<Guid, int> ChecklistTotalCounts,
         Dictionary<Guid, int> ChecklistCompletedCounts,
-        Dictionary<Guid, int> VisibleDiaryCounts);
+        Dictionary<Guid, int> VisibleDiaryCounts,
+        Dictionary<Guid, IReadOnlyList<string>> LocationsByPlanId,
+        Dictionary<Guid, LinkedPiggyGoalSummary> LinkedPiggyGoalsByPlanId);
 
     private async Task<PlanSummaryCounts> LoadPlanSummaryCountsAsync(
         Guid[] planIds,
@@ -1912,7 +2240,9 @@ public sealed class DatePlanService : IDatePlanService
                 new Dictionary<Guid, int>(),
                 new Dictionary<Guid, int>(),
                 new Dictionary<Guid, int>(),
-                new Dictionary<Guid, int>());
+                new Dictionary<Guid, int>(),
+                new Dictionary<Guid, IReadOnlyList<string>>(),
+                new Dictionary<Guid, LinkedPiggyGoalSummary>());
         }
 
         var activityCounts = await _dbContext.DatePlanActivities
@@ -1947,7 +2277,40 @@ public sealed class DatePlanService : IDatePlanService
             .Select(g => new { g.Key, Count = g.Count() })
             .ToDictionaryAsync(x => x.Key, x => x.Count, cancellationToken);
 
-        return new PlanSummaryCounts(activityCounts, checklistTotals, checklistCompleted, visibleDiaryCounts);
+        var locationRows = await _dbContext.DatePlanLocations
+            .AsNoTracking()
+            .Where(l => planIds.Contains(l.DatePlanId))
+            .OrderBy(l => l.DatePlanId)
+            .ThenBy(l => l.SortOrder)
+            .ThenBy(l => l.Id)
+            .Select(l => new { l.DatePlanId, l.Name })
+            .ToListAsync(cancellationToken);
+
+        var locationsByPlanId = locationRows
+            .GroupBy(l => l.DatePlanId)
+            .ToDictionary(
+                g => g.Key,
+                IReadOnlyList<string> (g) => g.Select(x => x.Name).ToArray());
+
+        var linkedGoals = await _dbContext.PiggyBankGoals
+            .AsNoTracking()
+            .Where(g => g.DatePlanId.HasValue
+                        && planIds.Contains(g.DatePlanId.Value)
+                        && !g.IsDeleted
+                        && g.Status != PiggyBankGoalStatus.Archived)
+            .ToListAsync(cancellationToken);
+
+        var linkedPiggyGoalsByPlanId = linkedGoals
+            .GroupBy(g => g.DatePlanId!.Value)
+            .ToDictionary(g => g.Key, g => ToLinkedPiggySummary(g.First())!);
+
+        return new PlanSummaryCounts(
+            activityCounts,
+            checklistTotals,
+            checklistCompleted,
+            visibleDiaryCounts,
+            locationsByPlanId,
+            linkedPiggyGoalsByPlanId);
     }
 
     private async Task<DatePlanDetailResponse> BuildDetailResponseAsync(
@@ -1980,6 +2343,24 @@ public sealed class DatePlanService : IDatePlanService
             .ThenBy(n => n.Id)
             .ToListAsync(cancellationToken);
 
+        var locationNames = await _dbContext.DatePlanLocations
+            .AsNoTracking()
+            .Where(l => l.DatePlanId == plan.Id)
+            .OrderBy(l => l.SortOrder)
+            .ThenBy(l => l.Id)
+            .Select(l => l.Name)
+            .ToListAsync(cancellationToken);
+
+        var linkedGoalEntity = await _dbContext.PiggyBankGoals
+            .AsNoTracking()
+            .FirstOrDefaultAsync(
+                g => g.DatePlanId == plan.Id && !g.IsDeleted && g.Status != PiggyBankGoalStatus.Archived,
+                cancellationToken);
+
+        IReadOnlyList<string> resolvedLocations = locationNames.Count > 0
+            ? locationNames
+            : (plan.LocationName is not null ? [plan.LocationName] : Array.Empty<string>());
+
         var timeZone = _datePlannerOptions.ResolveTimeZone();
         var plannedAtUtc = NormalizeUtc(plan.PlannedAt);
         var localDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(plannedAtUtc, timeZone));
@@ -2005,7 +2386,9 @@ public sealed class DatePlanService : IDatePlanService
             NormalizeUtc(plan.UpdatedAt),
             activities.Select(ToActivityResponse).ToArray(),
             checklistItems.Select(i => ToChecklistItemResponse(i, plan.ProgressPercent)).ToArray(),
-            diaryNotes.Select(ToDiaryNoteResponse).ToArray());
+            diaryNotes.Select(ToDiaryNoteResponse).ToArray(),
+            resolvedLocations,
+            ToLinkedPiggySummary(linkedGoalEntity));
     }
 
     private DatePlanSummaryResponse ToSummaryResponse(
@@ -2015,6 +2398,11 @@ public sealed class DatePlanService : IDatePlanService
     {
         var plannedAtUtc = NormalizeUtc(plan.PlannedAt);
         var localDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(plannedAtUtc, timeZone));
+        IReadOnlyList<string> resolvedLocations =
+            counts.LocationsByPlanId.TryGetValue(plan.Id, out var locs) && locs.Count > 0
+                ? locs
+                : (plan.LocationName is not null ? [plan.LocationName] : Array.Empty<string>());
+        counts.LinkedPiggyGoalsByPlanId.TryGetValue(plan.Id, out var linkedGoal);
 
         return new DatePlanSummaryResponse(
             plan.Id,
@@ -2038,7 +2426,24 @@ public sealed class DatePlanService : IDatePlanService
             counts.ActivityCounts.TryGetValue(plan.Id, out var aCount) ? aCount : 0,
             counts.ChecklistTotalCounts.TryGetValue(plan.Id, out var cTotal) ? cTotal : 0,
             counts.ChecklistCompletedCounts.TryGetValue(plan.Id, out var cDone) ? cDone : 0,
-            counts.VisibleDiaryCounts.TryGetValue(plan.Id, out var dCount) ? dCount : 0);
+            counts.VisibleDiaryCounts.TryGetValue(plan.Id, out var dCount) ? dCount : 0,
+            resolvedLocations,
+            linkedGoal);
+    }
+
+    private static LinkedPiggyGoalSummary? ToLinkedPiggySummary(PiggyBankGoal? goal)
+    {
+        if (goal is null || goal.IsDeleted || goal.Status == PiggyBankGoalStatus.Archived)
+        {
+            return null;
+        }
+
+        return new LinkedPiggyGoalSummary(
+            goal.Id,
+            goal.CurrentAmount,
+            goal.TargetAmount,
+            goal.CurrencyCode,
+            goal.Status.ToString());
     }
 
     private static DatePlanActivityResponse ToActivityResponse(DatePlanActivity activity)
@@ -2199,7 +2604,9 @@ public sealed class DatePlanService : IDatePlanService
         return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
     }
 
-    private static string SerializePlanAuditSnapshot(DatePlan plan)
+    private static string SerializePlanAuditSnapshot(
+        DatePlan plan,
+        IReadOnlyList<string>? locations = null)
     {
         return JsonSerializer.Serialize(new
         {
@@ -2208,6 +2615,9 @@ public sealed class DatePlanService : IDatePlanService
             plan.Description,
             plan.PlannedAt,
             plan.LocationName,
+            Locations = locations is not null && locations.Count > 0
+                ? locations
+                : (plan.LocationName is not null ? [plan.LocationName] : Array.Empty<string>()),
             plan.BudgetAmount,
             plan.CurrencyCode,
             plan.CoverFileId,

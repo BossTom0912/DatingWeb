@@ -5,11 +5,12 @@ namespace DatingWeb.Domain.Entities;
 
 public sealed class PiggyBankGoal : Entity
 {
-    public const int MaxNameLength = 180;
+    public const int MaxNameLength = 200;
     public const int CurrencyCodeLength = 3;
     public const decimal MaxMoneyAmount = 9999999999999999.99m;
 
     public Guid CoupleId { get; private set; }
+    public Guid? DatePlanId { get; private set; }
     public string Name { get; private set; } = string.Empty;
     public decimal TargetAmount { get; private set; }
     public decimal CurrentAmount { get; private set; }
@@ -29,7 +30,8 @@ public sealed class PiggyBankGoal : Entity
         string currencyCode,
         DateOnly? targetDate,
         Guid createdByUserId,
-        DateTime createdAtUtc)
+        DateTime createdAtUtc,
+        Guid? datePlanId = null)
     {
         var trimmedName = ValidateRequiredName(name);
         ValidatePositiveMoney(targetAmount, nameof(targetAmount));
@@ -39,6 +41,7 @@ public sealed class PiggyBankGoal : Entity
         {
             Id = Guid.NewGuid(),
             CoupleId = coupleId,
+            DatePlanId = datePlanId,
             Name = trimmedName,
             TargetAmount = targetAmount,
             CurrentAmount = 0m,
@@ -57,7 +60,8 @@ public sealed class PiggyBankGoal : Entity
         string currencyCode,
         DateOnly? targetDate,
         bool hasTransactions,
-        DateTime updatedAtUtc)
+        DateTime updatedAtUtc,
+        bool allowReopenCompletedGoal = false)
     {
         if (IsDeleted)
         {
@@ -84,10 +88,14 @@ public sealed class PiggyBankGoal : Entity
         TargetDate = targetDate;
         UpdatedAt = EnsureUtc(updatedAtUtc);
 
-        // Preserve Completed status unconditionally (no reopen flow); promote Active if target is already reached.
+        // Standalone goals preserve Completed status (D06); linked DatePlan goals can reopen when budget increases above CurrentAmount.
         if (Status == PiggyBankGoalStatus.Active && CurrentAmount >= TargetAmount)
         {
             Status = PiggyBankGoalStatus.Completed;
+        }
+        else if (allowReopenCompletedGoal && Status == PiggyBankGoalStatus.Completed && CurrentAmount < TargetAmount)
+        {
+            Status = PiggyBankGoalStatus.Active;
         }
     }
 

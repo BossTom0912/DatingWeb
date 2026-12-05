@@ -13,8 +13,8 @@ from docx.shared import Inches, Pt, RGBColor
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_DIR = ROOT / "docs" / "requirement"
 OUTPUT_PATH = OUTPUT_DIR / "DatingWeb_Requirement_Document_V1.docx"
-REVIEW_DATE = "17/11/2026"
-REVIEW_COMMIT = "d4593de"
+REVIEW_DATE = "03/12/2026"
+REVIEW_COMMIT = "d378b45 (+ working diff G09/G10)"
 
 
 def set_cell_shading(cell, fill: str) -> None:
@@ -167,8 +167,8 @@ def add_title_page(doc: Document) -> None:
     run.font.size = Pt(16)
     run.font.color.rgb = RGBColor(0, 0, 0)
 
-    add_paragraph(doc, "Tiến độ backend và các luồng cần hoàn thiện")
-    add_paragraph(doc, "Phần lớn Auth, Profile và Couple core đã có API/service. Luồng USER chưa hoàn thiện toàn bộ; các tính năng couple và kiểm thử tích hợp còn cần triển khai.")
+    add_paragraph(doc, "Tiến độ toàn hệ thống (Backend + Frontend) và đối chiếu phạm vi Phase 1 / Phase 2 / Phase 3")
+    add_paragraph(doc, "Phase 1 & Phase 2 (G00–G08) đã triển khai và merge vào main; G09 (SignalR, Hero Background Sync, DatePlan Multi-Locations) và G10 (Piggy Bank <-> DatePlan Sync) đã có code trong working tree. Phase 3 (Report/Support, Manager/Admin UI & quản trị vận hành đầy đủ) chưa triển khai.")
 
     doc.add_paragraph()
     add_table(
@@ -181,9 +181,9 @@ def add_title_page(doc: Document) -> None:
             ["Ngày cập nhật", REVIEW_DATE],
             ["Commit đối chiếu", REVIEW_COMMIT + " trên nhánh main"],
             ["Vai trò thực hiện", "Solo project: FE, BE, PM, BA, Tester"],
-            ["Backend", ".NET 8, ASP.NET Core, SQL Server, Clean Architecture"],
-            ["Frontend", "React/Vite prototype tại src/FE/aura-of-intimacy"],
-            ["Trạng thái", "Cuối Phase 1; Phase 2 chưa có API nghiệp vụ đầy đủ. Tiến độ được đánh giá riêng cho backend."],
+            ["Backend", ".NET 8, ASP.NET Core, SQL Server, SignalR, Clean Architecture"],
+            ["Frontend", "React/Vite (TypeScript) tại src/FE/aura-of-intimacy"],
+            ["Trạng thái", "Hoàn thiện code Phase 1 & Phase 2 (G00–G08 merged; G09–G10 uncommitted); Unit test 187/187 PASS, FE build PASS; Integration test BLOCKED (thiếu Docker/TEST_SQL_CONNECTION_STRING); Phase 3 (Manager/Admin) chưa triển khai."],
         ],
         [1.9, 4.4],
     )
@@ -534,39 +534,37 @@ def add_testing_and_approval(doc: Document) -> None:
 
 
 def add_implementation_progress(doc: Document) -> None:
-    add_heading(doc, "14. Trạng Thái Triển Khai Ngày 17 11 2026")
-    add_paragraph(doc, f"Mốc đối chiếu: {REVIEW_DATE}, nhánh main, commit {REVIEW_COMMIT} ngày 09/11/2026. Phần đánh giá tiến độ chỉ xét backend; giao diện hoặc dữ liệu localStorage không được dùng làm bằng chứng backend đã hoàn thiện.")
-    add_labeled_paragraph(doc, "Đánh giá", "Phần lớn Auth, Profile, Aura ID và Couple core đã có API/service. Dự án đang cuối Phase 1; chưa thể đánh dấu toàn bộ luồng USER hoặc MVP đã hoàn thiện. Dashboard tổng hợp, các feature couple và bằng chứng E2E còn thiếu.")
-    add_paragraph(doc, "Trạng thái triển khai gồm Đã có API/service, Một phần và Chỉ có nền tảng dữ liệu. Trạng thái kiểm chứng được ghi độc lập: build đạt không thay thế test nghiệp vụ, SQL Server, SMTP, phân quyền hoặc concurrency.")
-    add_table(doc, ["Nhóm", "Triển khai BE", "Phần còn thiếu", "Kiểm chứng"], [
-        ["Nền tảng", "Một phần", "Có 5 layer, DbContext, mappings, JWT, policy, Swagger và SQL scripts. Chưa có EF migrations được lưu.", "Build đạt; chưa xác minh khởi tạo DB mới."],
-        ["Auth và OTP", "Đã có API/service", "Register, verify, resend, login, refresh, logout, logout-all đã có. Chưa có Admin force logout.", "Chưa xác minh SMTP/SQL và E2E hiện tại."],
-        ["Profile và Aura ID", "Đã có API/service", "Get/update profile, lookup/regenerate Aura ID đã có; cần test ownership, pending invitation và avatar file.", "Chưa có kết quả test nghiệp vụ hiện tại."],
-        ["Invitation", "Đã có API/service", "Send/list/accept/reject/cancel đã có. Cần kiểm thử duplicate, expiry và concurrent accept.", "Chưa chạy lại E2E/concurrency."],
-        ["Couple và disconnect", "Một phần", "Current couple và request/respond/escalate/Admin decision đã có. Thiếu history, withdraw, expiry/cooldown, notification và audit đầy đủ.", "Có script E2E; chưa chạy trong đợt này."],
-        ["Dashboard tổng hợp", "Một phần", "Current couple trả members, ngày bắt đầu và days together. Chưa có GET /api/dashboard, feature summaries và milestone tổng hợp.", "Chưa có API tổng hợp để nghiệm thu."],
-        ["Memory Map", "Chỉ có nền tảng dữ liệu", "Có entity/mapping; thiếu CRUD, favorite, list/filter và upload/ownership service.", "Chưa kiểm thử API nghiệp vụ."],
-        ["Food Roulette", "Chỉ có nền tảng dữ liệu", "Có entity/mapping; thiếu CRUD, quay món và đọc lịch sử spin.", "Chưa kiểm thử API nghiệp vụ."],
-        ["Date Planner", "Chỉ có nền tảng dữ liệu", "Có entity/mapping; thiếu plan, activity, checklist, diary và status APIs.", "Chưa kiểm thử API nghiệp vụ."],
-        ["Piggy Bank", "Chỉ có nền tảng dữ liệu", "Có entity/mapping và RowVersion goal; thiếu goal/ledger service và transaction/concurrency handling.", "Chưa kiểm thử API nghiệp vụ."],
-        ["Notification", "Chỉ có nền tảng dữ liệu", "Có entity/mapping, tạo NotificationSetting khi verify; chưa có list/read API và sinh event notification.", "Chưa kiểm thử luồng notification."],
-        ["Report và Support", "Chỉ có nền tảng dữ liệu", "Chưa có API/service cho USER hoặc queue/decision/reply của Manager. Giữ ở Phase 3.", "Chưa có flow nghiệp vụ để nghiệm thu."],
-        ["Admin và Manager", "Một phần", "Có role/policy và Admin disconnect decision; thiếu quản trị user/setting/report/support/audit đầy đủ.", "Chưa kiểm thử quyền vận hành hiện tại."],
-    ], [1.15, 1.15, 2.8, 1.4])
+    add_heading(doc, "14. Trạng Thái Triển Khai Ngày 03 12 2026")
+    add_paragraph(doc, f"Mốc đối chiếu: {REVIEW_DATE}, nhánh main, commit {REVIEW_COMMIT}. Đánh giá bao gồm cả Backend (.NET 8) và Frontend (React/Vite) theo các đợt G00–G10.")
+    add_labeled_paragraph(doc, "Đánh giá", "Toàn bộ luồng USER Phase 1 & Phase 2 (G00–G08) đã được triển khai trên BE và tích hợp FE; working tree hiện có thêm G09 (SignalR real-time sync, Hero Background Sync, DatePlan Multi-Locations) và G10 (liên kết Piggy Bank <-> DatePlan budget). Tuy nhiên, Phase 3 (giao diện + API/flow cho MANAGER và ADMIN ngoài Admin disconnect decision) chưa được triển khai, và bộ Integration Tests trên SQL Server thật hiện đang BLOCKED do môi trường thiếu Docker/TEST_SQL_CONNECTION_STRING.")
+    add_table(doc, ["Nhóm", "Triển khai BE & FE", "Phần còn thiếu / Ghi chú", "Kiểm chứng"], [
+        ["Nền tảng & Schema", "Đã có (G01 + G09/G10)", "5 layer, DbContext, SQL versioned scripts (01–08), SqlMigrationRunner, Idempotency, AuditWriter. Vẫn dùng SQL scripts (không dùng EF migrations).", "Build BE 0 lỗi; UnitTest SqlMigrationRunner PASS; Integration QA23 BLOCKED."],
+        ["Auth và OTP", "Đã có API/service + FE", "Register, verify OTP, resend, login, JWT + refresh rotation, logout, logout-all. Chưa có Admin force-logout UI/endpoint riêng.", "Unit tests PASS; Integration QA01 BLOCKED."],
+        ["Profile và Aura ID", "Đã có API/service + FE", "Get/update profile, lookup/regenerate Aura ID, avatar upload/auth-image blob.", "Build + FE typecheck PASS."],
+        ["Invitation", "Đã có API/service + FE", "Send/list/accept/reject/cancel, expiry rule, notification + SignalR InvitationChanged.", "Unit tests PASS; Integration BLOCKED."],
+        ["Couple, Disconnect & Hero Sync", "Đã có API/service + FE", "Current couple, history, detail, request/respond/escalate/withdraw, expiry worker, cooldown, Admin decision API, và Hero Background Sync (G09).", "Unit tests PASS; chưa có FE UI cho Admin decision."],
+        ["Dashboard tổng hợp", "Đã có API/service + FE", "GET /api/dashboard tổng hợp couple, daysTogether, summaries và upcoming milestones (G07).", "Unit tests PASS; Integration QA20_21 BLOCKED."],
+        ["Memory Map & Files", "Đã có API/service + FE", "CRUD, favorite, privacy visibility, Upload/Content authorization (bao gồm CoupleHeroBackground).", "MemoryAndFileUnitTests PASS."],
+        ["Food Roulette", "Đã có API/service + FE", "Categories, CRUD món ăn, spin xác suất đều + Idempotency-Key, spin history.", "FoodRouletteUnitTests PASS."],
+        ["Date Planner", "Đã có API/service + FE", "Plan CRUD + multi-locations (G09), activities, checklist, diary notes, status lifecycle, budget sync Piggy Bank (G10).", "DatePlannerUnitTests PASS."],
+        ["Piggy Bank", "Đã có API/service + FE", "Goal CRUD, append-only ledger (Contribution/Withdrawal/Adjustment), RowVersion concurrency, Idempotency-Key, liên kết DatePlanId (G10).", "PiggyBankUnitTests PASS."],
+        ["Notification & Realtime", "Đã có API/service + FE", "DB notification list/read/read-all, notification settings, SignalR CoupleSyncHub (/hubs/couple-sync) và FE realtimeClient.", "NotificationWriterTests PASS; FE build PASS."],
+        ["Report và Support", "Chỉ có nền tảng dữ liệu", "Có Entity/Table/Enums/Permissions; chưa có Controller, Service, DTO và FE UI cho cả USER lẫn MANAGER (Phase 3).", "Chưa có flow nghiệp vụ để nghiệm thu."],
+        ["Admin và Manager", "Một phần nhỏ (BE only)", "BE có Role/Permission seed (USER/MANAGER/ADMIN) và AdminCoupleDisconnectionRequestsController. Thiếu toàn bộ Manager/Admin UI, Report/Support, User/Role/Settings/Audit APIs.", "Chưa có FE flow cho Manager/Admin."],
+    ], [1.15, 1.25, 2.65, 1.45])
     add_heading(doc, "14.1 Bằng chứng và giới hạn kiểm chứng", 2)
     add_bullets(doc, [
-        "Build backend đã được chạy trong lần review ngày 17/11/2026: dotnet build DatingWeb.sln --no-restore --nologo; thành công, 0 warning, 0 error. Kết quả này chỉ chứng minh biên dịch.",
-        "tests/e2e/couple-disconnect-e2e.ps1 có kịch bản login hai user, pair, request disconnect, partner approve và xác nhận cả hai không còn current couple. Chưa chạy trong đợt này; chưa có biến tài khoản E2E trong phiên review.",
-        "Chưa xác minh cấu hình SQL Server/SMTP hiệu lực hoặc gửi OTP thành công ở môi trường hiện tại. Không suy diễn SMTP đang lỗi chỉ từ trạng thái ghi ngày 09/11; thông tin cấu hình local không được đưa vào tài liệu.",
-        "Repository chưa có project unit/integration test cho BE. Script E2E hiện có chưa bao phủ partner reject, Admin decision, history, read-only, truy cập chéo couple và concurrency.",
-        "Nguồn đối chiếu code: DatingWeb.Api/Controllers; Infrastructure/Auth, Profile, CoupleInvitations và Couples; Persistence/Configurations và các enum/entity trong Domain.",
-        "Nguồn yêu cầu: mvp-scope-v1.md, backend-business-rules-v1.md, api-contract-v1.md, use-cases-detail-v1.md, acceptance-criteria-v1.md và non-functional-requirements-v1.md. Nội dung yêu cầu được đối chiếu với code trước khi gắn nhãn đã có.",
+        "Build Backend (03/12/2026): dotnet build DatingWeb.sln --no-restore thành công, 0 Warning(s), 0 Error(s).",
+        "Unit Tests Backend (03/12/2026): dotnet test DatingWeb.UnitTests.csproj --no-build đạt 187/187 PASS (Failed: 0, Skipped: 0).",
+        "Integration Tests Backend (03/12/2026): BLOCKED — Testcontainers không thể khởi động do Docker chưa chạy và biến môi trường TEST_SQL_CONNECTION_STRING chưa được cấu hình.",
+        "Frontend Build & Typecheck (03/12/2026): tsc --noEmit (exit code 0) và npm run build (vite build) thành công trong 2.77s.",
+        "Working tree hiện tại có 48 file sửa đổi và các file mới thuộc G09/G10 chưa commit; AgentReport/INDEX.md chưa được đồng bộ lại trạng thái mới nhất.",
     ])
 
 
 def add_remaining_flows(doc: Document) -> None:
     add_heading(doc, "15. Các Luồng BE Cần Hoàn Thiện")
-    add_paragraph(doc, "Các flow dưới đây là mục tiêu triển khai Phase 1/2 đã duyệt; contract DTO/validation chi tiết do G00 hoàn thiện trước khi code. Quyết định tại mục 16 và docs/implementation/approved-decisions-phase12.md thay thế phần định hướng V1 tương ứng. API chưa triển khai vẫn là yêu cầu, không phải bằng chứng endpoint đã hoạt động.")
+    add_paragraph(doc, "Cập nhật 03/12/2026: các mục 15.1 (History/Withdraw/Expiry/Cooldown), 15.2 (Dashboard tổng hợp), 15.3 (Memory Map, Food Roulette, Date Planner, Piggy Bank) và 15.4.1 (Notification DB + SignalR) đã được triển khai trên BE và tích hợp FE qua các đợt G00–G10. Các luồng còn lại chưa triển khai gồm 15.4.2 (Report/Support và toàn bộ giao diện + API vận hành cho Manager/Admin ở Phase 3) và 15.5 (kiểm chứng lại Integration Tests trên SQL Server thật + E2E QA cuối).")
 
     add_heading(doc, "15.1 Lịch sử couple và các nhánh disconnect", 2)
     add_labeled_paragraph(doc, "Hiện trạng", "Đã có current couple, tạo request, partner respond, requester escalate và Admin decision. Chưa có controller/service history hoặc withdraw; enum Withdrawn/Expired không có phương thức chuyển trạng thái tương ứng. Chưa có expiry job/rule, cooldown sau AdminRejected, sinh notification hoặc ghi AuditLog cho quyết định.")

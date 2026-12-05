@@ -21,6 +21,7 @@ public sealed class DatingWebDbContext : DbContext
     public DbSet<PendingRegistration> PendingRegistrations => Set<PendingRegistration>();
     public DbSet<Couple> Couples => Set<Couple>();
     public DbSet<CoupleMember> CoupleMembers => Set<CoupleMember>();
+    public DbSet<CoupleHeroSyncRequest> CoupleHeroSyncRequests => Set<CoupleHeroSyncRequest>();
     public DbSet<CoupleDisconnectionRequest> CoupleDisconnectionRequests => Set<CoupleDisconnectionRequest>();
     public DbSet<CoupleInvitation> CoupleInvitations => Set<CoupleInvitation>();
     public DbSet<CoupleSetting> CoupleSettings => Set<CoupleSetting>();
@@ -33,6 +34,7 @@ public sealed class DatingWebDbContext : DbContext
     public DbSet<FoodItem> FoodItems => Set<FoodItem>();
     public DbSet<FoodRouletteSpin> FoodRouletteSpins => Set<FoodRouletteSpin>();
     public DbSet<DatePlan> DatePlans => Set<DatePlan>();
+    public DbSet<DatePlanLocation> DatePlanLocations => Set<DatePlanLocation>();
     public DbSet<DatePlanActivity> DatePlanActivities => Set<DatePlanActivity>();
     public DbSet<DatePlanChecklistItem> DatePlanChecklistItems => Set<DatePlanChecklistItem>();
     public DbSet<DatePlanDiaryNote> DatePlanDiaryNotes => Set<DatePlanDiaryNote>();

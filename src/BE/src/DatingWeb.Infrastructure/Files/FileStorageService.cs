@@ -56,7 +56,7 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
             return ApplicationResult<UploadedFileDto>.Failure(
                 ApplicationResultStatus.ValidationError,
                 ErrorCodes.ValidationInvalidFormat,
-                "Purpose must be Avatar, MemoryImage, or DatePlanCover.",
+                "Purpose must be Avatar, MemoryImage, DatePlanCover, or CoupleHeroBackground.",
                 "purpose");
         }
 
@@ -125,7 +125,7 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
             throw new FileOperationException(
                 ApplicationResultStatus.ValidationError,
                 ErrorCodes.ValidationInvalidFormat,
-                "Purpose must be Avatar, MemoryImage, or DatePlanCover.",
+                "Purpose must be Avatar, MemoryImage, DatePlanCover, or CoupleHeroBackground.",
                 "purpose");
         }
 
@@ -165,6 +165,7 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
             FilePurpose.Avatar => "avatars",
             FilePurpose.MemoryImage => "memory-images",
             FilePurpose.DatePlanCover => "date-plan-covers",
+            FilePurpose.CoupleHeroBackground => "couple-hero-backgrounds",
             _ => "other"
         };
         var storagePath = $"{purposeFolder}/{now:yyyy}/{now:MM}/{storedFileName}";
@@ -323,6 +324,8 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
                 || file.BoundEntityId.HasValue
                 || await _dbContext.MemoryImages.AsNoTracking().AnyAsync(mi => mi.FileId == fileId, cancellationToken)
                 || await _dbContext.DatePlans.AsNoTracking().AnyAsync(dp => dp.CoverFileId == fileId, cancellationToken)
+                || await _dbContext.CoupleMembers.AsNoTracking().AnyAsync(cm => cm.HeroBackgroundFileId == fileId, cancellationToken)
+                || await _dbContext.CoupleHeroSyncRequests.AsNoTracking().AnyAsync(sr => sr.FileId == fileId, cancellationToken)
                 || await _dbContext.UserProfiles.AsNoTracking().AnyAsync(up => up.AvatarFileId == fileId && up.UserId != expectedOwnerUserId, cancellationToken);
 
             if (attachedElsewhere)
@@ -388,6 +391,8 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
 
             var isAttached = await _dbContext.MemoryImages.AsNoTracking().AnyAsync(mi => mi.FileId == fileId, cancellationToken)
                 || await _dbContext.DatePlans.AsNoTracking().AnyAsync(dp => dp.CoverFileId == fileId, cancellationToken)
+                || await _dbContext.CoupleMembers.AsNoTracking().AnyAsync(cm => cm.HeroBackgroundFileId == fileId, cancellationToken)
+                || await _dbContext.CoupleHeroSyncRequests.AsNoTracking().AnyAsync(sr => sr.FileId == fileId, cancellationToken)
                 || await _dbContext.UserProfiles.AsNoTracking().AnyAsync(up => up.AvatarFileId == fileId, cancellationToken);
 
             if (isAttached)
@@ -540,7 +545,38 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
                 .AnyAsync(cm => cm.CoupleId == datePlanAttachment.CoupleId && cm.UserId == currentUserId, cancellationToken);
         }
 
-        // 4. Unattached file (any purpose, including Avatar): ONLY uploader can read
+        // 4. Check CoupleHeroBackground attachment or pending partner sync preview
+        var isAttachedHeroMember = await (
+            from cm in _dbContext.CoupleMembers.AsNoTracking()
+            join c in _dbContext.Couples.AsNoTracking() on cm.CoupleId equals c.Id
+            where cm.HeroBackgroundFileId == file.Id
+                && cm.UserId == currentUserId
+                && !c.IsDeleted
+            select cm.Id)
+            .AnyAsync(cancellationToken);
+
+        if (isAttachedHeroMember)
+        {
+            return file.Purpose == (byte)FilePurpose.CoupleHeroBackground;
+        }
+
+        var isPendingHeroSyncTarget = await (
+            from sr in _dbContext.CoupleHeroSyncRequests.AsNoTracking()
+            join c in _dbContext.Couples.AsNoTracking() on sr.CoupleId equals c.Id
+            where sr.FileId == file.Id
+                && sr.Status == CoupleHeroSyncRequestStatus.Pending
+                && sr.TargetUserId == currentUserId
+                && c.Status == CoupleStatus.Active
+                && !c.IsDeleted
+            select sr.Id)
+            .AnyAsync(cancellationToken);
+
+        if (isPendingHeroSyncTarget)
+        {
+            return file.Purpose == (byte)FilePurpose.CoupleHeroBackground;
+        }
+
+        // 5. Unattached or owner-uploaded file: ONLY uploader can read
         return file.OwnerUserId.HasValue && file.OwnerUserId.Value == currentUserId;
     }
 }

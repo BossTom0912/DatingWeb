@@ -4,8 +4,10 @@ using DatingWeb.Application.Couples;
 using DatingWeb.Application.Files;
 using DatingWeb.Contracts.Common;
 using DatingWeb.Contracts.Couples;
+using DatingWeb.Contracts.Dashboard;
 using DatingWeb.Domain.Entities;
 using DatingWeb.Domain.Enums;
+using DatingWeb.Infrastructure.Common;
 using DatingWeb.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -20,6 +22,9 @@ public sealed class CoupleService : ICoupleService
     private readonly INotificationWriter _notificationWriter;
     private readonly IAuditWriter _auditWriter;
     private readonly ITransactionLockHelper _transactionLockHelper;
+    private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
+    private readonly IFileStorageService? _fileStorageService;
+    private readonly IDbExceptionMapper _dbExceptionMapper;
 
     public CoupleService(
         DatingWebDbContext dbContext,
@@ -27,7 +32,10 @@ public sealed class CoupleService : ICoupleService
         TimeProvider timeProvider,
         INotificationWriter notificationWriter,
         IAuditWriter auditWriter,
-        ITransactionLockHelper transactionLockHelper)
+        ITransactionLockHelper transactionLockHelper,
+        IRealtimeCoupleNotifier? realtimeNotifier = null,
+        IFileStorageService? fileStorageService = null,
+        IDbExceptionMapper? dbExceptionMapper = null)
     {
         _dbContext = dbContext;
         _disconnectionOptions = disconnectionOptions.Value;
@@ -35,6 +43,9 @@ public sealed class CoupleService : ICoupleService
         _notificationWriter = notificationWriter;
         _auditWriter = auditWriter;
         _transactionLockHelper = transactionLockHelper;
+        _realtimeNotifier = realtimeNotifier;
+        _fileStorageService = fileStorageService;
+        _dbExceptionMapper = dbExceptionMapper ?? new DbExceptionMapper();
     }
 
     public async Task<ApplicationResult<CurrentCoupleResponse>> GetCurrentAsync(Guid userId, CancellationToken cancellationToken)
@@ -433,6 +444,12 @@ public sealed class CoupleService : ICoupleService
         await _dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
+        await _realtimeNotifier.NotifyEventsAsync(
+            [context.Value.PartnerUserId],
+            [RealtimeCoupleEvents.DisconnectionChanged, RealtimeCoupleEvents.NotificationChanged],
+            new { requestId = request.Id, coupleId = context.Value.CoupleId },
+            CancellationToken.None);
+
         return ApplicationResult<CoupleDisconnectionRequestResponse>.Success(
             await ToResponseAsync(request, userId, now, cancellationToken),
             ApplicationResultStatus.Created);
@@ -572,6 +589,16 @@ public sealed class CoupleService : ICoupleService
 
         await _dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+
+        IReadOnlyCollection<string> realtimeEvents = command.Approve
+            ? [RealtimeCoupleEvents.CoupleStateChanged, RealtimeCoupleEvents.DisconnectionChanged, RealtimeCoupleEvents.NotificationChanged]
+            : [RealtimeCoupleEvents.DisconnectionChanged, RealtimeCoupleEvents.NotificationChanged];
+        await _realtimeNotifier.NotifyEventsAsync(
+            [request.RequestedByUserId, userId],
+            realtimeEvents,
+            new { requestId = request.Id, coupleId = request.CoupleId, approved = command.Approve },
+            CancellationToken.None);
+
         return ApplicationResult<CoupleDisconnectionRequestResponse>.Success(await ToResponseAsync(request, userId, now, cancellationToken));
     }
 
@@ -696,6 +723,16 @@ public sealed class CoupleService : ICoupleService
 
         await _dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+
+        if (partnerUserId.HasValue)
+        {
+            await _realtimeNotifier.NotifyEventsAsync(
+                [partnerUserId.Value],
+                [RealtimeCoupleEvents.DisconnectionChanged, RealtimeCoupleEvents.NotificationChanged],
+                new { requestId = request.Id, coupleId = request.CoupleId },
+                CancellationToken.None);
+        }
+
         return ApplicationResult<CoupleDisconnectionRequestResponse>.Success(await ToResponseAsync(request, userId, now, cancellationToken));
     }
 
@@ -828,6 +865,16 @@ public sealed class CoupleService : ICoupleService
 
         await _dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+
+        if (partnerUserId.HasValue)
+        {
+            await _realtimeNotifier.NotifyEventsAsync(
+                [partnerUserId.Value],
+                [RealtimeCoupleEvents.DisconnectionChanged, RealtimeCoupleEvents.NotificationChanged],
+                new { requestId = request.Id, coupleId = request.CoupleId },
+                CancellationToken.None);
+        }
+
         return ApplicationResult<CoupleDisconnectionRequestResponse>.Success(await ToResponseAsync(request, userId, now, cancellationToken));
     }
 
@@ -938,6 +985,16 @@ public sealed class CoupleService : ICoupleService
 
         await _dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+
+        IReadOnlyCollection<string> realtimeEvents = command.Approve
+            ? [RealtimeCoupleEvents.CoupleStateChanged, RealtimeCoupleEvents.DisconnectionChanged, RealtimeCoupleEvents.NotificationChanged]
+            : [RealtimeCoupleEvents.DisconnectionChanged, RealtimeCoupleEvents.NotificationChanged];
+        await _realtimeNotifier.NotifyEventsAsync(
+            memberUserIds,
+            realtimeEvents,
+            new { requestId = request.Id, coupleId = request.CoupleId, approved = command.Approve },
+            CancellationToken.None);
+
         return ApplicationResult<CoupleDisconnectionRequestResponse>.Success(await ToResponseAsync(request, adminUserId, now, cancellationToken));
     }
 
@@ -991,6 +1048,15 @@ public sealed class CoupleService : ICoupleService
         var members = await _dbContext.CoupleMembers.Where(candidate => candidate.CoupleId == couple.Id && candidate.Status == CoupleMemberStatus.Active).ToArrayAsync(cancellationToken);
         couple.Disconnect(now);
         foreach (var member in members) member.Leave(now);
+
+        var openHeroSyncRequests = await _dbContext.CoupleHeroSyncRequests
+            .Where(sr => sr.CoupleId == couple.Id && sr.Status == CoupleHeroSyncRequestStatus.Pending)
+            .ToListAsync(cancellationToken);
+        foreach (var openHeroSync in openHeroSyncRequests)
+        {
+            openHeroSync.Supersede(now);
+        }
+
         return null;
     }
 
@@ -1116,5 +1182,442 @@ public sealed class CoupleService : ICoupleService
             canWithdraw,
             canEscalate,
             rowVersion);
+    }
+
+    private sealed record HeroMutationOutcome(
+        CoupleHeroBackgroundStateResponse State,
+        Guid[] RealtimeTargets,
+        string[] EventTypes,
+        object? Payload);
+
+    public async Task<ApplicationResult<CoupleHeroBackgroundStateResponse>> SetHeroBackgroundAsync(
+        Guid userId,
+        SetCoupleHeroBackgroundRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request.FileId == Guid.Empty)
+        {
+            return ApplicationResult<CoupleHeroBackgroundStateResponse>.Failure(
+                ApplicationResultStatus.UnprocessableEntity,
+                ErrorCodes.FileAttachInvalidProvenance,
+                "fileId cannot be an empty GUID.",
+                "fileId");
+        }
+
+        return await ExecuteActiveCoupleHeroMutationAsync(
+            userId,
+            async (coupleContext, userMember, ct) =>
+            {
+                var (coupleId, partnerUserId) = coupleContext;
+
+                if (_fileStorageService is not null)
+                {
+                    try
+                    {
+                        await _fileStorageService.ValidateFileOwnershipAndPurposeAsync(
+                            request.FileId,
+                            FilePurpose.CoupleHeroBackground,
+                            userId,
+                            ct);
+                    }
+                    catch (FileOperationException ex)
+                    {
+                        return ex.ToFailure<HeroMutationOutcome>();
+                    }
+                }
+
+                var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+                var openSyncRequests = await _dbContext.CoupleHeroSyncRequests
+                    .Where(r => r.CoupleId == coupleId && r.Status == CoupleHeroSyncRequestStatus.Pending)
+                    .ToListAsync(ct);
+
+                foreach (var open in openSyncRequests)
+                {
+                    open.Supersede(now);
+                }
+
+                var syncRequest = CoupleHeroSyncRequest.Create(coupleId, userId, partnerUserId, request.FileId, now);
+                _dbContext.CoupleHeroSyncRequests.Add(syncRequest);
+
+                var uploadedFile = await _dbContext.Files
+                    .FirstOrDefaultAsync(f => f.Id == request.FileId && !f.IsDeleted, ct);
+                uploadedFile?.MarkBound(coupleId, syncRequest.Id);
+
+                // Update only the uploader's side immediately; partner keeps their own/default backdrop until they accept.
+                userMember.SetHeroBackgroundFile(request.FileId);
+
+                var proposerName = await _dbContext.UserProfiles.AsNoTracking()
+                    .Where(p => p.UserId == userId)
+                    .Select(p => p.DisplayName)
+                    .FirstOrDefaultAsync(ct) ?? "Your partner";
+
+                var eventId = Guid.NewGuid();
+                await _notificationWriter.StageEventNotificationsAsync(
+                    eventId,
+                    "HeroBackground.SyncRequested",
+                    new[]
+                    {
+                        new NotificationDispatchItem(
+                            partnerUserId,
+                            1,
+                            "New Home background photo",
+                            $"{proposerName} uploaded a new Home background photo. Accept to sync or keep your current backdrop.",
+                            $"{{\"heroSyncRequestId\":\"{syncRequest.Id}\",\"coupleId\":\"{coupleId}\"}}")
+                    },
+                    ct);
+
+                _auditWriter.Stage(
+                    userId,
+                    "Couple.HeroBackground.Updated",
+                    "CoupleHeroSyncRequest",
+                    syncRequest.Id,
+                    null,
+                    System.Text.Json.JsonSerializer.Serialize(new { CoupleId = coupleId, FileId = request.FileId, TargetUserId = partnerUserId }),
+                    eventId);
+
+                await _dbContext.SaveChangesAsync(ct);
+
+                var state = await BuildHeroBackgroundStateAsync(coupleId, userId, ct);
+                return ApplicationResult<HeroMutationOutcome>.Success(new HeroMutationOutcome(
+                    state,
+                    [partnerUserId, userId],
+                    [RealtimeCoupleEvents.HeroBackgroundChanged, RealtimeCoupleEvents.NotificationChanged],
+                    new { coupleId, heroSyncRequestId = syncRequest.Id }));
+            },
+            cancellationToken);
+    }
+
+    public async Task<ApplicationResult<CoupleHeroBackgroundStateResponse>> RespondToHeroBackgroundSyncAsync(
+        Guid userId,
+        Guid requestId,
+        RespondCoupleHeroBackgroundSyncRequest request,
+        CancellationToken cancellationToken)
+    {
+        var lookup = await _dbContext.CoupleHeroSyncRequests
+            .AsNoTracking()
+            .Where(r => r.Id == requestId)
+            .Select(r => new { r.Id, r.CoupleId })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (lookup is null)
+        {
+            return ApplicationResult<CoupleHeroBackgroundStateResponse>.Failure(
+                ApplicationResultStatus.NotFound,
+                ErrorCodes.CoupleHeroSyncRequestNotFound,
+                "Hero background sync request was not found.");
+        }
+
+        var isCoupleMember = await _dbContext.CoupleMembers.AsNoTracking()
+            .AnyAsync(m => m.CoupleId == lookup.CoupleId && m.UserId == userId, cancellationToken);
+
+        if (!isCoupleMember)
+        {
+            return ApplicationResult<CoupleHeroBackgroundStateResponse>.Failure(
+                ApplicationResultStatus.NotFound,
+                ErrorCodes.CoupleHeroSyncRequestNotFound,
+                "Hero background sync request was not found.");
+        }
+
+        try
+        {
+            var txResult = await _transactionLockHelper.ExecuteWithCoupleLockAsync<HeroMutationOutcome>(
+                lookup.CoupleId,
+                async ct =>
+                {
+                    _dbContext.ChangeTracker.Clear();
+
+                    var isActiveCouple = await _dbContext.Couples.AsNoTracking()
+                        .AnyAsync(c => c.Id == lookup.CoupleId && c.Status == CoupleStatus.Active && !c.IsDeleted, ct);
+
+                    var responderMember = await _dbContext.CoupleMembers
+                        .SingleOrDefaultAsync(
+                            m => m.CoupleId == lookup.CoupleId && m.UserId == userId && m.Status == CoupleMemberStatus.Active,
+                            ct);
+
+                    if (!isActiveCouple || responderMember is null)
+                    {
+                        return ApplicationResult<HeroMutationOutcome>.Failure(
+                            ApplicationResultStatus.Conflict,
+                            ErrorCodes.CoupleDisconnectedReadonly,
+                            "Couple is disconnected, cannot update hero background.");
+                    }
+
+                    var syncRequest = await _dbContext.CoupleHeroSyncRequests
+                        .SingleOrDefaultAsync(r => r.Id == requestId && r.CoupleId == lookup.CoupleId, ct);
+
+                    if (syncRequest is null)
+                    {
+                        return ApplicationResult<HeroMutationOutcome>.Failure(
+                            ApplicationResultStatus.NotFound,
+                            ErrorCodes.CoupleHeroSyncRequestNotFound,
+                            "Hero background sync request was not found.");
+                    }
+
+                    if (syncRequest.TargetUserId != userId)
+                    {
+                        return ApplicationResult<HeroMutationOutcome>.Failure(
+                            ApplicationResultStatus.Forbidden,
+                            ErrorCodes.CoupleHeroSyncTargetOnly,
+                            "Only the invited partner can respond to this hero background sync request.");
+                    }
+
+                    if (syncRequest.Status != CoupleHeroSyncRequestStatus.Pending)
+                    {
+                        return ApplicationResult<HeroMutationOutcome>.Failure(
+                            ApplicationResultStatus.Conflict,
+                            ErrorCodes.CoupleHeroSyncNotPending,
+                            "Hero background sync request is no longer pending.");
+                    }
+
+                    var now = _timeProvider.GetUtcNow().UtcDateTime;
+                    if (request.Approve)
+                    {
+                        syncRequest.Accept(now);
+                        responderMember.SetHeroBackgroundFile(syncRequest.FileId);
+                    }
+                    else
+                    {
+                        // Preserve responder's existing custom or default backdrop when declining a new proposal.
+                        syncRequest.Decline(now);
+                    }
+
+                    var responderName = await _dbContext.UserProfiles.AsNoTracking()
+                        .Where(p => p.UserId == userId)
+                        .Select(p => p.DisplayName)
+                        .FirstOrDefaultAsync(ct) ?? "Your partner";
+
+                    var eventId = Guid.NewGuid();
+                    await _notificationWriter.StageEventNotificationsAsync(
+                        eventId,
+                        "HeroBackground.SyncResponded",
+                        new[]
+                        {
+                            new NotificationDispatchItem(
+                                syncRequest.ProposedByUserId,
+                                1,
+                                request.Approve ? "Home background synced" : "Partner kept their Home background",
+                                request.Approve
+                                    ? $"{responderName} accepted your Home background photo."
+                                    : $"{responderName} declined syncing the new Home background photo.",
+                                $"{{\"heroSyncRequestId\":\"{syncRequest.Id}\",\"coupleId\":\"{syncRequest.CoupleId}\",\"approved\":{request.Approve.ToString().ToLowerInvariant()}}}")
+                        },
+                        ct);
+
+                    _auditWriter.Stage(
+                        userId,
+                        request.Approve ? "Couple.HeroBackground.SyncAccepted" : "Couple.HeroBackground.SyncDeclined",
+                        "CoupleHeroSyncRequest",
+                        syncRequest.Id,
+                        System.Text.Json.JsonSerializer.Serialize(new { Status = "Pending" }),
+                        System.Text.Json.JsonSerializer.Serialize(new { Status = syncRequest.Status.ToString(), Approved = request.Approve }),
+                        eventId);
+
+                    await _dbContext.SaveChangesAsync(ct);
+
+                    var state = await BuildHeroBackgroundStateAsync(syncRequest.CoupleId, userId, ct);
+                    return ApplicationResult<HeroMutationOutcome>.Success(new HeroMutationOutcome(
+                        state,
+                        [syncRequest.ProposedByUserId, userId],
+                        [RealtimeCoupleEvents.HeroBackgroundChanged, RealtimeCoupleEvents.NotificationChanged],
+                        new { coupleId = syncRequest.CoupleId, heroSyncRequestId = syncRequest.Id, approved = request.Approve }));
+                },
+                cancellationToken);
+
+            if (!txResult.IsSuccess || txResult.Value is null)
+            {
+                return ApplicationResult<CoupleHeroBackgroundStateResponse>.Failure(
+                    txResult.Status,
+                    txResult.Error!.Code,
+                    txResult.Error.Message,
+                    txResult.Error.Field);
+            }
+
+            await _realtimeNotifier.NotifyEventsAsync(
+                txResult.Value.RealtimeTargets,
+                txResult.Value.EventTypes,
+                txResult.Value.Payload,
+                CancellationToken.None);
+
+            return ApplicationResult<CoupleHeroBackgroundStateResponse>.Success(txResult.Value.State);
+        }
+        catch (Exception ex)
+        {
+            return MapExceptionFailure<CoupleHeroBackgroundStateResponse>(ex);
+        }
+    }
+
+    public async Task<ApplicationResult<CoupleHeroBackgroundStateResponse>> ClearHeroBackgroundAsync(
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        return await ExecuteActiveCoupleHeroMutationAsync(
+            userId,
+            async (coupleContext, userMember, ct) =>
+            {
+                var (coupleId, partnerUserId) = coupleContext;
+                var now = _timeProvider.GetUtcNow().UtcDateTime;
+                userMember.SetHeroBackgroundFile(null);
+
+                var openProposalsByUser = await _dbContext.CoupleHeroSyncRequests
+                    .Where(r => r.CoupleId == coupleId
+                        && r.ProposedByUserId == userId
+                        && r.Status == CoupleHeroSyncRequestStatus.Pending)
+                    .ToListAsync(ct);
+
+                foreach (var pending in openProposalsByUser)
+                {
+                    pending.Supersede(now);
+                }
+
+                _auditWriter.Stage(
+                    userId,
+                    "Couple.HeroBackground.Cleared",
+                    "CoupleMember",
+                    userMember.Id,
+                    null,
+                    System.Text.Json.JsonSerializer.Serialize(new { CoupleId = coupleId }),
+                    Guid.NewGuid());
+
+                await _dbContext.SaveChangesAsync(ct);
+
+                var state = await BuildHeroBackgroundStateAsync(coupleId, userId, ct);
+                return ApplicationResult<HeroMutationOutcome>.Success(new HeroMutationOutcome(
+                    state,
+                    [userId, partnerUserId],
+                    [RealtimeCoupleEvents.HeroBackgroundChanged],
+                    new { coupleId }));
+            },
+            cancellationToken);
+    }
+
+    private async Task<ApplicationResult<CoupleHeroBackgroundStateResponse>> ExecuteActiveCoupleHeroMutationAsync(
+        Guid userId,
+        Func<(Guid CoupleId, Guid PartnerUserId), CoupleMember, CancellationToken, Task<ApplicationResult<HeroMutationOutcome>>> mutation,
+        CancellationToken cancellationToken)
+    {
+        var initialContext = await GetActiveCoupleContextAsync(userId, cancellationToken);
+        if (initialContext is null)
+        {
+            return await ActiveCoupleRequiredFailureAsync<CoupleHeroBackgroundStateResponse>(userId, cancellationToken);
+        }
+
+        var lockedCoupleId = initialContext.Value.CoupleId;
+
+        try
+        {
+            var txResult = await _transactionLockHelper.ExecuteWithCoupleLockAsync<HeroMutationOutcome>(
+                lockedCoupleId,
+                async ct =>
+                {
+                    _dbContext.ChangeTracker.Clear();
+
+                    var activeContext = await GetActiveCoupleContextAsync(userId, ct);
+                    if (activeContext is null || activeContext.Value.CoupleId != lockedCoupleId)
+                    {
+                        return await ActiveCoupleRequiredFailureAsync<HeroMutationOutcome>(userId, ct);
+                    }
+
+                    var userMember = await _dbContext.CoupleMembers
+                        .SingleOrDefaultAsync(
+                            m => m.CoupleId == lockedCoupleId && m.UserId == userId && m.Status == CoupleMemberStatus.Active,
+                            ct);
+
+                    if (userMember is null)
+                    {
+                        return ApplicationResult<HeroMutationOutcome>.Failure(
+                            ApplicationResultStatus.NotFound,
+                            ErrorCodes.CoupleMemberNotFound,
+                            "Active couple member was not found.");
+                    }
+
+                    return await mutation((activeContext.Value.CoupleId, activeContext.Value.PartnerUserId), userMember, ct);
+                },
+                cancellationToken);
+
+            if (!txResult.IsSuccess || txResult.Value is null)
+            {
+                return ApplicationResult<CoupleHeroBackgroundStateResponse>.Failure(
+                    txResult.Status,
+                    txResult.Error!.Code,
+                    txResult.Error.Message,
+                    txResult.Error.Field);
+            }
+
+            await _realtimeNotifier.NotifyEventsAsync(
+                txResult.Value.RealtimeTargets,
+                txResult.Value.EventTypes,
+                txResult.Value.Payload,
+                CancellationToken.None);
+
+            return ApplicationResult<CoupleHeroBackgroundStateResponse>.Success(txResult.Value.State);
+        }
+        catch (Exception ex)
+        {
+            return MapExceptionFailure<CoupleHeroBackgroundStateResponse>(ex);
+        }
+    }
+
+    private ApplicationResult<T> MapExceptionFailure<T>(Exception ex)
+    {
+        var status = _dbExceptionMapper.GetStatusCode(ex);
+        var error = _dbExceptionMapper.Map(ex);
+        return ApplicationResult<T>.Failure(status, error.Code, error.Message);
+    }
+
+    private async Task<ApplicationResult<T>> ActiveCoupleRequiredFailureAsync<T>(Guid userId, CancellationToken cancellationToken)
+    {
+        var hasAnyCouple = await _dbContext.CoupleMembers.AsNoTracking()
+            .AnyAsync(m => m.UserId == userId, cancellationToken);
+
+        return hasAnyCouple
+            ? ApplicationResult<T>.Failure(ApplicationResultStatus.Conflict, ErrorCodes.CoupleDisconnectedReadonly, "Couple is disconnected, cannot update hero background.")
+            : ApplicationResult<T>.Failure(ApplicationResultStatus.NotFound, ErrorCodes.CoupleNotFound, CoupleDisconnectionMessages.ActiveCoupleNotFound);
+    }
+
+    private async Task<CoupleHeroBackgroundStateResponse> BuildHeroBackgroundStateAsync(
+        Guid coupleId,
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        var heroFileId = await _dbContext.CoupleMembers.AsNoTracking()
+            .Where(m => m.CoupleId == coupleId && m.UserId == userId && m.Status == CoupleMemberStatus.Active)
+            .Select(m => m.HeroBackgroundFileId)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        string? heroUrl = null;
+        if (heroFileId.HasValue)
+        {
+            var valid = await _dbContext.Files.AsNoTracking()
+                .AnyAsync(f => f.Id == heroFileId.Value && !f.IsDeleted && f.Purpose == (byte)FilePurpose.CoupleHeroBackground, cancellationToken);
+            if (valid)
+            {
+                heroUrl = $"/api/files/{heroFileId.Value}/content";
+            }
+        }
+
+        var pendingSync = await (
+            from req in _dbContext.CoupleHeroSyncRequests.AsNoTracking()
+            join file in _dbContext.Files.AsNoTracking() on req.FileId equals file.Id
+            join proposerUser in _dbContext.Users.AsNoTracking() on req.ProposedByUserId equals proposerUser.Id
+            join proposerProfile in _dbContext.UserProfiles.AsNoTracking() on proposerUser.Id equals proposerProfile.UserId into profileJoin
+            from proposer in profileJoin.DefaultIfEmpty()
+            where req.CoupleId == coupleId
+                && req.Status == CoupleHeroSyncRequestStatus.Pending
+                && !file.IsDeleted
+                && file.Purpose == (byte)FilePurpose.CoupleHeroBackground
+            orderby req.CreatedAt descending
+            select new DashboardHeroSyncRequestResponse(
+                req.Id,
+                req.ProposedByUserId,
+                proposer != null ? proposer.DisplayName : proposerUser.UserName,
+                req.TargetUserId,
+                req.FileId,
+                $"/api/files/{req.FileId}/content",
+                req.Status.ToString(),
+                req.CreatedAt))
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return new CoupleHeroBackgroundStateResponse(heroUrl, pendingSync);
     }
 }
