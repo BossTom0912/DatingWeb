@@ -1,6 +1,7 @@
 # .NET
 **/[Bb]in/
 **/[Oo]bj/
+src/build-check-*/
 .vs/
 *.user
 *.suo
