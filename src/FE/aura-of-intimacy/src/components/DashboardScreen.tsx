@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { ChangeEvent, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Heart,
   Calendar,
@@ -14,15 +15,22 @@ import {
   Loader2,
   RefreshCw,
   History,
+  Check,
+  X,
+  Clock,
+  RotateCcw,
 } from 'lucide-react';
 import { Couple, MemoryLocation, SavingsGoal, SavingsTransaction } from '../types';
+import { couplesApi, filesApi } from '../api/endpoints';
+import { sessionManager } from '../api/sessionManager';
 import {
+  CoupleHeroBackgroundStateResponse,
   CoupleHistorySummaryResponse,
   DashboardResponse,
   PiggyBankGoalSummaryResponse,
 } from '../api/types';
 import { formatDateOnlyDisplay } from '../utils/dateTime';
-import { formatMoney } from '../api/adapters';
+import { formatApiErrorMessage, formatMoney, isAbortError } from '../api/adapters';
 import AuthImage from './AuthImage';
 
 interface DashboardScreenProps {
@@ -30,11 +38,13 @@ interface DashboardScreenProps {
   daysTogether: number;
   isDemoMode: boolean;
   isReadOnlyHistory: boolean;
+  currentUserId: string | null;
   contextKey: string;
   dashboardData: DashboardResponse | null;
   isLoading: boolean;
   error: string | null;
   onRetry: () => void;
+  onHeroBackgroundUpdated: (state?: CoupleHeroBackgroundStateResponse) => void;
   visitedMemories: MemoryLocation[];
   serverPiggyGoals: PiggyBankGoalSummaryResponse[];
   coupleHistory: CoupleHistorySummaryResponse[];
@@ -49,16 +59,64 @@ interface DashboardScreenProps {
   onOpenPairing: () => void;
 }
 
+/**
+ * Pure abstract non-scenery Aura velvet backdrop with gentle continuous light motion,
+ * displayed when a user has not set (or declined syncing) a custom hero background.
+ */
+function AnimatedDefaultHeroBackdrop({ reduceMotion }: { reduceMotion: boolean }) {
+  return (
+    <div
+      className="absolute inset-0 overflow-hidden bg-gradient-to-br from-[#3b2029] via-[#6e4651] to-[#8c4b55]"
+      aria-hidden="true"
+    >
+      <motion.div
+        className="absolute -top-24 -left-20 h-80 w-80 rounded-full bg-[#ffb8c6]/35 blur-3xl"
+        animate={
+          reduceMotion
+            ? undefined
+            : { x: [0, 56, -18, 0], y: [0, 32, 12, 0], scale: [1, 1.16, 0.94, 1] }
+        }
+        transition={{ duration: 15, repeat: Infinity, ease: 'easeInOut' }}
+      />
+      <motion.div
+        className="absolute -bottom-28 -right-16 h-96 w-96 rounded-full bg-[#ffdca8]/30 blur-3xl"
+        animate={
+          reduceMotion
+            ? undefined
+            : { x: [0, -64, 20, 0], y: [0, -40, 14, 0], scale: [1, 1.18, 0.92, 1] }
+        }
+        transition={{ duration: 18, repeat: Infinity, ease: 'easeInOut' }}
+      />
+      <motion.div
+        className="absolute top-1/3 left-1/2 -translate-x-1/2 h-64 w-96 rounded-full bg-[#d98796]/25 blur-3xl"
+        animate={
+          reduceMotion
+            ? undefined
+            : { opacity: [0.45, 0.8, 0.45], scale: [0.95, 1.12, 0.95] }
+        }
+        transition={{ duration: 11, repeat: Infinity, ease: 'easeInOut' }}
+      />
+      <motion.div
+        className="absolute inset-0 bg-[radial-gradient(circle_at_30%_30%,rgba(255,255,255,0.14),transparent_52%),radial-gradient(circle_at_75%_70%,rgba(254,252,207,0.12),transparent_55%)]"
+        animate={reduceMotion ? undefined : { opacity: [0.7, 1, 0.7] }}
+        transition={{ duration: 9, repeat: Infinity, ease: 'easeInOut' }}
+      />
+    </div>
+  );
+}
+
 export default function DashboardScreen({
   couple,
   daysTogether,
   isDemoMode,
   isReadOnlyHistory,
+  currentUserId,
   contextKey,
   dashboardData,
   isLoading,
   error,
   onRetry,
+  onHeroBackgroundUpdated,
   visitedMemories,
   serverPiggyGoals,
   coupleHistory,
@@ -71,6 +129,12 @@ export default function DashboardScreen({
   onAddMemoryClick,
   onOpenPairing,
 }: DashboardScreenProps) {
+  const shouldReduceMotion = Boolean(useReducedMotion());
+  const heroFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [isHeroMutating, setIsHeroMutating] = useState(false);
+  const [heroActionNotice, setHeroActionNotice] = useState<string | null>(null);
+  const [heroActionError, setHeroActionError] = useState<string | null>(null);
+
   const soloSince = new Date(couple.soloSince ?? couple.startDate);
   const soloSinceLabel = Number.isNaN(soloSince.getTime())
     ? 'hôm nay'
@@ -81,6 +145,95 @@ export default function DashboardScreen({
   const [depositAmount, setDepositAmount] = useState('');
   const [depositNote, setDepositNote] = useState('');
   const [depositor, setDepositor] = useState(couple.name1);
+
+  const canManageHeroBackground =
+    !isDemoMode && !isReadOnlyHistory && Boolean(dashboardData?.hasActiveCouple);
+  const effectiveHeroBackgroundUrl =
+    !isDemoMode && !isReadOnlyHistory ? (dashboardData?.heroBackgroundUrl ?? null) : null;
+  const pendingHeroSync =
+    !isDemoMode && !isReadOnlyHistory && dashboardData?.pendingHeroSync?.status === 'Pending'
+      ? dashboardData.pendingHeroSync
+      : null;
+
+  const handleHeroFileSelect = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !canManageHeroBackground) return;
+
+    const gen = sessionManager.getGeneration();
+    setIsHeroMutating(true);
+    setHeroActionError(null);
+    setHeroActionNotice(null);
+    try {
+      const uploaded = await filesApi.upload(file, 'CoupleHeroBackground');
+      if (gen !== sessionManager.getGeneration()) return;
+      const updatedState = await couplesApi.setHeroBackground(uploaded.id);
+      if (gen !== sessionManager.getGeneration()) return;
+      onHeroBackgroundUpdated(updatedState);
+      setHeroActionNotice('Đã cập nhật ảnh nền phía bạn và gửi thông báo đồng bộ cho người ấy.');
+    } catch (err) {
+      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
+      setHeroActionError(formatApiErrorMessage(err, 'Không thể tải hoặc cập nhật ảnh nền trang chủ.'));
+    } finally {
+      if (gen === sessionManager.getGeneration()) {
+        setIsHeroMutating(false);
+      }
+    }
+  };
+
+  React.useEffect(() => {
+    setHeroActionNotice(null);
+    setHeroActionError(null);
+  }, [contextKey]);
+
+  const handleRespondHeroSync = async (approve: boolean) => {
+    if (!pendingHeroSync || !canManageHeroBackground) return;
+    const hadOwnHeroBeforeRespond = Boolean(effectiveHeroBackgroundUrl);
+    const gen = sessionManager.getGeneration();
+    setIsHeroMutating(true);
+    setHeroActionError(null);
+    setHeroActionNotice(null);
+    try {
+      const updatedState = await couplesApi.respondToHeroBackgroundSync(pendingHeroSync.id, approve);
+      if (gen !== sessionManager.getGeneration()) return;
+      onHeroBackgroundUpdated(updatedState);
+      setHeroActionNotice(
+        approve
+          ? 'Đã đồng bộ ảnh nền mới với người ấy!'
+          : hadOwnHeroBeforeRespond
+            ? 'Bạn đã giữ nguyên ảnh nền hiện tại của phía mình.'
+            : 'Bạn đã giữ nền mặc định cho phía mình. Ảnh của người ấy vẫn được giữ nguyên.',
+      );
+    } catch (err) {
+      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
+      setHeroActionError(formatApiErrorMessage(err, 'Không thể phản hồi lời mời đồng bộ ảnh nền.'));
+    } finally {
+      if (gen === sessionManager.getGeneration()) {
+        setIsHeroMutating(false);
+      }
+    }
+  };
+
+  const handleClearHeroBackground = async () => {
+    if (!canManageHeroBackground || !effectiveHeroBackgroundUrl) return;
+    const gen = sessionManager.getGeneration();
+    setIsHeroMutating(true);
+    setHeroActionError(null);
+    setHeroActionNotice(null);
+    try {
+      const updatedState = await couplesApi.clearHeroBackground();
+      if (gen !== sessionManager.getGeneration()) return;
+      onHeroBackgroundUpdated(updatedState);
+      setHeroActionNotice('Đã đưa ảnh nền trang chủ phía bạn về nền mặc định.');
+    } catch (err) {
+      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
+      setHeroActionError(formatApiErrorMessage(err, 'Không thể khôi phục nền mặc định.'));
+    } finally {
+      if (gen === sessionManager.getGeneration()) {
+        setIsHeroMutating(false);
+      }
+    }
+  };
 
   const handleDemoDeposit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -279,14 +432,92 @@ export default function DashboardScreen({
       <section className="mb-12 max-w-5xl mx-auto">
         <div className="relative group select-none">
           <div className="relative overflow-hidden rounded-3xl h-[380px] md:h-[480px] shadow-2xl border-[10px] border-white soft-float transition-all duration-700 hover:rotate-1">
-            <img
-              className="w-full h-full object-cover"
-              src="https://lh3.googleusercontent.com/aida-public/AB6AXuDEYfIz4It4WHlnorKY-VhBdzlqx2yeb0NuIN0jlKZftlDTPKdycY5NQiAXh_OG8pQSlIGF6SAns1UgXnIzYhiPzpX-Ozf0RkQUFms2LHkonGpB6Ga9UYjO5TIJbQOpiz7UwhgghXinLpgM7hxdx_rK4uhQw8PYIfIqrHuYoy5OQrflGosmxswHPqdP06kJeR5l67vfpb5pQlzp1pIiPrd3ozz2x2lqAn1SAc4Ui2kUJAp8ZNaGNdLDKjAxfyCJGomjtdeCJbE_q0hJ"
-              alt="Our Story Portrait"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-primary/60 via-transparent to-transparent" />
+            <AnimatePresence mode="wait">
+              {effectiveHeroBackgroundUrl ? (
+                <motion.div
+                  key={`hero-photo-${effectiveHeroBackgroundUrl}`}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.6 }}
+                  className="absolute inset-0"
+                >
+                  <motion.div
+                    className="w-full h-full"
+                    animate={
+                      shouldReduceMotion
+                        ? undefined
+                        : { scale: [1, 1.06, 1], x: [0, -8, 6, 0], y: [0, -5, 4, 0] }
+                    }
+                    transition={
+                      shouldReduceMotion
+                        ? undefined
+                        : { duration: 22, repeat: Infinity, ease: 'easeInOut' }
+                    }
+                  >
+                    <AuthImage
+                      className="w-full h-full object-cover"
+                      src={effectiveHeroBackgroundUrl}
+                      alt="Ảnh nền kỷ niệm cặp đôi"
+                      contextKey={contextKey}
+                    />
+                  </motion.div>
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="hero-default-canvas"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.6 }}
+                  className="absolute inset-0"
+                >
+                  <AnimatedDefaultHeroBackdrop reduceMotion={shouldReduceMotion} />
+                </motion.div>
+              )}
+            </AnimatePresence>
 
-            <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-8">
+            <div className="absolute inset-0 bg-gradient-to-t from-primary/65 via-primary/15 to-primary/20 pointer-events-none" />
+
+            {canManageHeroBackground && (
+              <div className="absolute top-4 right-4 z-20 flex flex-wrap items-center justify-end gap-2">
+                <input
+                  ref={heroFileInputRef}
+                  type="file"
+                  accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  disabled={isHeroMutating}
+                  onChange={handleHeroFileSelect}
+                />
+                <button
+                  type="button"
+                  disabled={isHeroMutating}
+                  onClick={() => heroFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-white/85 backdrop-blur-md px-3.5 py-2 text-xs font-bold text-primary shadow-md hover:bg-white disabled:opacity-60 cursor-pointer"
+                >
+                  {isHeroMutating ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Camera className="w-3.5 h-3.5" />
+                  )}
+                  <span>{effectiveHeroBackgroundUrl ? 'Đổi ảnh nền' : 'Tải ảnh nền'}</span>
+                </button>
+                {effectiveHeroBackgroundUrl && (
+                  <button
+                    type="button"
+                    disabled={isHeroMutating}
+                    onClick={() => void handleClearHeroBackground()}
+                    className="inline-flex items-center gap-1 rounded-full bg-primary/80 backdrop-blur-md px-3 py-2 text-xs font-bold text-white shadow-md hover:bg-primary disabled:opacity-60 cursor-pointer"
+                    title="Quay lại nền mặc định phía bạn"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Nền mặc định</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="relative z-10 h-full flex flex-col items-center justify-center text-center p-8 pointer-events-none">
               <div className="bg-white/20 backdrop-blur-md rounded-2xl p-6 md:p-8 border border-white/30 text-white transform group-hover:scale-105 transition-all duration-500 shadow-xl max-w-sm">
                 <span className="block font-body text-xs md:text-sm font-bold uppercase tracking-widest mb-2 text-primary-container">
                   {isReadOnlyHistory ? 'Đã đồng hành' : 'Bên nhau được'}
@@ -312,12 +543,99 @@ export default function DashboardScreen({
           </div>
 
           <div
-            className="absolute -bottom-6 -right-6 w-24 h-24 bg-primary-container rounded-full flex items-center justify-center shadow-lg border-4 border-white animate-bounce hidden md:flex"
+            className="absolute -bottom-6 -right-6 w-24 h-24 bg-primary-container rounded-full flex items-center justify-center shadow-lg border-4 border-white animate-bounce hidden md:flex pointer-events-none"
             style={{ animationDuration: '4s' }}
           >
             <Sparkles className="w-8 h-8 text-primary" />
           </div>
         </div>
+
+        {/* Hero Background Notices & Partner Sync Prompt */}
+        {heroActionError && (
+          <div className="mt-4 flex items-center justify-between gap-2 rounded-2xl bg-error-container px-4 py-3 text-xs font-semibold text-on-error-container">
+            <span>{heroActionError}</span>
+            <button
+              type="button"
+              onClick={() => setHeroActionError(null)}
+              className="p-1 hover:opacity-75 cursor-pointer"
+              aria-label="Đóng thông báo lỗi"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {heroActionNotice && (
+          <div className="mt-4 flex items-center justify-between gap-2 rounded-2xl border border-primary/20 bg-primary-container/35 px-4 py-3 text-xs font-semibold text-primary">
+            <span>{heroActionNotice}</span>
+            <button
+              type="button"
+              onClick={() => setHeroActionNotice(null)}
+              className="p-1 hover:opacity-75 cursor-pointer"
+              aria-label="Đóng thông báo"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {canManageHeroBackground &&
+          pendingHeroSync &&
+          currentUserId &&
+          pendingHeroSync.targetUserId.toLowerCase() === currentUserId.toLowerCase() && (
+            <div className="mt-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 rounded-3xl border border-primary/25 bg-white p-4 sm:p-5 shadow-md">
+              <div className="flex items-center gap-3.5">
+                <AuthImage
+                  src={pendingHeroSync.imageUrl}
+                  alt="Ảnh nền mới từ nửa kia"
+                  className="w-16 h-16 rounded-2xl object-cover border border-outline-variant/40 shrink-0"
+                  contextKey={contextKey}
+                />
+                <div>
+                  <p className="font-headline text-sm font-bold text-primary">
+                    {pendingHeroSync.proposedByDisplayName} muốn đồng bộ ảnh nền trang chủ
+                  </p>
+                  <p className="mt-0.5 font-body text-xs text-on-surface-variant">
+                    {effectiveHeroBackgroundUrl
+                      ? 'Bạn có muốn dùng chung ảnh này thay ảnh hiện tại không? Nếu từ chối, máy bạn giữ ảnh hiện tại và người ấy vẫn giữ ảnh mới.'
+                      : 'Bạn có muốn dùng chung ảnh này không? Nếu không đồng ý, máy bạn vẫn giữ nền mặc định và chỉ cập nhật phía người ấy.'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
+                <button
+                  type="button"
+                  disabled={isHeroMutating}
+                  onClick={() => void handleRespondHeroSync(true)}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-xs font-bold text-on-primary shadow-sm hover:bg-primary/95 disabled:opacity-60 cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  Đồng ý dùng chung
+                </button>
+                <button
+                  type="button"
+                  disabled={isHeroMutating}
+                  onClick={() => void handleRespondHeroSync(false)}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-outline-variant bg-surface-container-low px-4 py-2 text-xs font-bold text-on-surface-variant hover:border-primary/40 hover:text-primary disabled:opacity-60 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  {effectiveHeroBackgroundUrl ? 'Từ chối (Giữ ảnh hiện tại)' : 'Từ chối (Giữ mặc định)'}
+                </button>
+              </div>
+            </div>
+          )}
+
+        {canManageHeroBackground &&
+          pendingHeroSync &&
+          currentUserId &&
+          pendingHeroSync.proposedByUserId.toLowerCase() === currentUserId.toLowerCase() && (
+            <div className="mt-4 inline-flex items-center gap-2 rounded-full border border-primary/20 bg-white px-4 py-2 text-xs font-semibold text-on-surface-variant shadow-sm">
+              <Clock className="w-3.5 h-3.5 text-primary shrink-0" />
+              <span>
+                Đã cập nhật ảnh nền phía bạn • Đang chờ {couple.name2 || 'nửa kia'} đồng ý đồng bộ
+              </span>
+            </div>
+          )}
       </section>
 
       {/* Bento Summary Grid */}

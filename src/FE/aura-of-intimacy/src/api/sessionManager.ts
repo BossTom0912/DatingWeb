@@ -29,6 +29,8 @@ type SessionInvalidationListener = (reason?: string) => void;
 
 class SessionContextManager {
   private generation = 1;
+  private authEpoch = 1;
+  private currentAuthUserId: string | null = null;
   private coupleScopeKey = 'none';
   private readonly activeControllers = new Set<AbortController>();
   private readonly blobUrlsToRevoke = new Set<string>();
@@ -43,6 +45,10 @@ class SessionContextManager {
 
   getGeneration(): number {
     return this.generation;
+  }
+
+  getAuthEpoch(): number {
+    return this.authEpoch;
   }
 
   getCoupleScopeKey(): string {
@@ -135,6 +141,11 @@ class SessionContextManager {
   }
 
   setAuthSession(response: AuthTokenResponse): StoredAuthSession {
+    const previousUserId = this.getAuthSession()?.user.id ?? this.currentAuthUserId;
+    if (previousUserId !== response.user.id) {
+      this.authEpoch += 1;
+    }
+    this.currentAuthUserId = response.user.id;
     const session: StoredAuthSession = {
       accessToken: response.accessToken,
       refreshToken: response.refreshToken,
@@ -148,6 +159,8 @@ class SessionContextManager {
   }
 
   clearAuthSession(notifyReason?: string): void {
+    this.authEpoch += 1;
+    this.currentAuthUserId = null;
     localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
     this.refreshPromise = null;
     this.coupleScopeKey = 'none';

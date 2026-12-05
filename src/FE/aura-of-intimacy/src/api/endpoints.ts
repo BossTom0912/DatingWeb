@@ -6,6 +6,7 @@ import {
   CoupleDetailResponse,
   CoupleDisconnectionRequestResponse,
   CoupleHistorySummaryResponse,
+  CoupleHeroBackgroundStateResponse,
   CoupleInvitationBox,
   CoupleInvitationStatus,
   CoupleInvitationSummaryResponse,
@@ -231,6 +232,26 @@ export const couplesApi = {
       `/api/couples/current/disconnection-requests/${requestId}/withdraw`,
       { method: 'POST' },
     ),
+
+  setHeroBackground: (fileId: string) =>
+    apiRequest<CoupleHeroBackgroundStateResponse>('/api/couples/current/hero-background', {
+      method: 'POST',
+      body: JSON.stringify({ fileId }),
+    }),
+
+  respondToHeroBackgroundSync: (requestId: string, approve: boolean) =>
+    apiRequest<CoupleHeroBackgroundStateResponse>(
+      `/api/couples/current/hero-background/sync-requests/${requestId}/respond`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ approve }),
+      },
+    ),
+
+  clearHeroBackground: () =>
+    apiRequest<CoupleHeroBackgroundStateResponse>('/api/couples/current/hero-background', {
+      method: 'DELETE',
+    }),
 };
 
 // 5. Dashboard

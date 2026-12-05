@@ -1,9 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
   ArrowDownCircle,
   ArrowUpCircle,
+  CalendarDays,
+  ExternalLink,
   Loader2,
   Pencil,
   PiggyBank as PiggyIcon,
@@ -16,6 +18,7 @@ import {
 import { Couple, SavingsGoal, SavingsTransaction } from '../types';
 import { piggyBankApi } from '../api/endpoints';
 import { formatApiErrorMessage, formatMoney, isAbortError } from '../api/adapters';
+import { realtimeClient } from '../api/realtimeClient';
 import { sessionManager } from '../api/sessionManager';
 import {
   ApiRequestError,
@@ -36,7 +39,9 @@ interface PiggyBankScreenProps {
   isReadOnlyHistory: boolean;
   selectedCoupleId: string | null;
   contextGeneration: number;
+  initialSelectedGoalId?: string | null;
   onGoalsChanged?: () => void;
+  onOpenDatePlan?: (datePlanId: string) => void;
   // Demo mode props
   savingsGoal: SavingsGoal;
   setSavingsGoal: React.Dispatch<React.SetStateAction<SavingsGoal>>;
@@ -58,7 +63,9 @@ export default function PiggyBankScreen({
   isReadOnlyHistory,
   selectedCoupleId,
   contextGeneration,
+  initialSelectedGoalId,
   onGoalsChanged,
+  onOpenDatePlan,
   savingsGoal,
   setSavingsGoal,
   savingsTransactions,
@@ -83,6 +90,7 @@ export default function PiggyBankScreen({
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
   const [isMutating, setIsMutating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
 
   // Create / Edit Goal Modal
@@ -129,6 +137,7 @@ export default function PiggyBankScreen({
     setSelectedGoal(null);
     setTransactions([]);
     setError(null);
+    setModalError(null);
     setSuccessNotice(null);
     setPendingTxAttempt(null);
     setAmbiguousTxError(null);
@@ -193,12 +202,11 @@ export default function PiggyBankScreen({
         return;
       }
 
+      const preferredCandidate = preferGoalId ?? selectedGoalId ?? initialSelectedGoalId ?? undefined;
       const targetId =
-        preferGoalId && list.some((g) => g.id === preferGoalId)
-          ? preferGoalId
-          : selectedGoalId && list.some((g) => g.id === selectedGoalId)
-            ? selectedGoalId
-            : list[0].id;
+        preferredCandidate && list.some((g) => g.id === preferredCandidate)
+          ? preferredCandidate
+          : list[0].id;
 
       await loadGoalDetailAndTransactions(targetId, 1, false);
     } catch (err) {
@@ -211,6 +219,9 @@ export default function PiggyBankScreen({
     }
   };
 
+  const latestLoadGoalsRef = useRef(loadGoals);
+  latestLoadGoalsRef.current = loadGoals;
+
   useEffect(() => {
     if (!canQueryServer) return;
     const timeoutId = window.setTimeout(() => {
@@ -220,9 +231,30 @@ export default function PiggyBankScreen({
   }, [canQueryServer, statusFilter, includeArchived, searchQuery, sortBy, selectedCoupleId, contextGeneration]);
 
   useEffect(() => {
+    if (!canQueryServer || !initialSelectedGoalId) return;
+    void latestLoadGoalsRef.current(initialSelectedGoalId);
+  }, [canQueryServer, initialSelectedGoalId]);
+
+  useEffect(() => {
+    if (!canQueryServer) return;
+    return realtimeClient.subscribe((event) => {
+      if (event.eventType === 'PiggyBankChanged' || event.eventType === 'DatePlanChanged') {
+        void latestLoadGoalsRef.current();
+      }
+    });
+  }, [canQueryServer]);
+
+  useEffect(() => {
     if (!canQueryServer || !selectedGoalId) return;
     void loadGoalDetailAndTransactions(selectedGoalId, 1, false);
   }, [txTypeFilter]);
+
+  useEffect(() => {
+    if (selectedGoal?.status === 'Completed' && selectedGoal?.datePlanStatus === 'Cancelled') {
+      setTxType((prev) => (prev === 'Contribution' ? 'Withdrawal' : prev));
+      setTxAdjustmentDir('Decrease');
+    }
+  }, [selectedGoal?.id, selectedGoal?.status, selectedGoal?.datePlanStatus]);
 
   const openCreateGoalModal = () => {
     setEditingGoalId(null);
@@ -230,7 +262,7 @@ export default function PiggyBankScreen({
     setGoalTargetAmount('');
     setGoalCurrency('VND');
     setGoalTargetDate('');
-    setError(null);
+    setModalError(null);
     setIsGoalModalOpen(true);
   };
 
@@ -240,7 +272,7 @@ export default function PiggyBankScreen({
     setGoalTargetAmount(String(goal.targetAmount));
     setGoalCurrency(goal.currencyCode);
     setGoalTargetDate(goal.targetDate ?? '');
-    setError(null);
+    setModalError(null);
     setIsGoalModalOpen(true);
   };
 
@@ -251,16 +283,17 @@ export default function PiggyBankScreen({
     const cleanCurrency = goalCurrency.trim().toUpperCase();
 
     if (!cleanName || Number.isNaN(parsedTarget) || parsedTarget <= 0) {
-      setError('Tên mục tiêu không rỗng và số tiền mục tiêu phải lớn hơn 0.');
+      setModalError('Tên mục tiêu không rỗng và số tiền mục tiêu phải lớn hơn 0.');
       return;
     }
     if (!/^[A-Z]{3}$/.test(cleanCurrency)) {
-      setError('Mã tiền tệ phải gồm đúng 3 chữ cái viết hoa (ví dụ: VND, USD).');
+      setModalError('Mã tiền tệ phải gồm đúng 3 chữ cái viết hoa (ví dụ: VND, USD).');
       return;
     }
 
     const gen = sessionManager.getGeneration();
     setIsMutating(true);
+    setModalError(null);
     setError(null);
     setSuccessNotice(null);
     setConcurrencyConflict(null);
@@ -304,7 +337,7 @@ export default function PiggyBankScreen({
           },
         });
       } else {
-        setError(formatApiErrorMessage(err, 'Không thể lưu mục tiêu Heo Đất.'));
+        setModalError(formatApiErrorMessage(err, 'Không thể lưu mục tiêu Heo Đất.'));
       }
     } finally {
       if (gen === sessionManager.getGeneration()) {
@@ -597,11 +630,18 @@ export default function PiggyBankScreen({
     );
   }
 
+  const isLinkedToActiveDatePlan = Boolean(
+    selectedGoal?.datePlanId &&
+      (selectedGoal.datePlanStatus === 'Draft' || selectedGoal.datePlanStatus === 'Planned'),
+  );
+  const isCancelledPlanCompletedWithdrawOnly = Boolean(
+    selectedGoal?.status === 'Completed' && selectedGoal?.datePlanStatus === 'Cancelled',
+  );
   const isGoalLockedForTx =
     !canWriteCouple ||
     !selectedGoal ||
     selectedGoal.status === 'Archived' ||
-    selectedGoal.status === 'Completed';
+    (selectedGoal.status === 'Completed' && !isCancelledPlanCompletedWithdrawOnly);
 
   return (
     <div className="flex-grow max-w-7xl mx-auto pb-20 space-y-8">
@@ -764,6 +804,14 @@ export default function PiggyBankScreen({
                         {g.status}
                       </span>
                     </div>
+                    {g.datePlanId && (
+                      <div className="flex items-center gap-1.5 text-[10px] font-bold text-primary/80">
+                        <CalendarDays className="w-3 h-3 text-secondary shrink-0" />
+                        <span className="truncate">
+                          Gắn Kế hoạch{g.datePlanTitle ? `: ${g.datePlanTitle}` : ''}
+                        </span>
+                      </div>
+                    )}
                     <p className="text-xs font-bold text-on-surface">
                       {formatMoney(g.currentAmount, g.currencyCode)} / {formatMoney(g.targetAmount, g.currencyCode)}
                     </p>
@@ -789,10 +837,17 @@ export default function PiggyBankScreen({
                 <div className="bg-white rounded-3xl p-7 shadow-md border border-primary-container/25 space-y-5">
                   <div className="flex flex-wrap items-start justify-between gap-4">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="rounded-full bg-secondary-container px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-on-secondary-container">
                           {selectedGoal.status}
                         </span>
+                        {selectedGoal.datePlanId && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-primary-container/35 px-3 py-1 text-[10px] font-bold text-primary">
+                            <CalendarDays className="w-3 h-3" />
+                            Kế hoạch: {selectedGoal.datePlanTitle ?? 'Đã liên kết'}
+                            {selectedGoal.datePlanStatus ? ` (${selectedGoal.datePlanStatus})` : ''}
+                          </span>
+                        )}
                         {selectedGoal.isCurrencyLocked && (
                           <span className="rounded-full bg-surface-container px-3 py-1 text-[10px] font-bold text-on-surface-variant">
                             Khóa tiền tệ ({selectedGoal.currencyCode})
@@ -806,27 +861,43 @@ export default function PiggyBankScreen({
                           Mục tiêu ngày: {formatDateOnlyDisplay(selectedGoal.targetDate)}
                         </p>
                       )}
+                      {isLinkedToActiveDatePlan && (
+                        <p className="mt-1.5 text-xs font-medium text-secondary">
+                          Mục tiêu đang đồng bộ tự động với Kế hoạch hẹn hò — chỉnh sửa ngân sách hoặc lưu trữ tại tab Kế hoạch.
+                        </p>
+                      )}
                     </div>
 
-                    {canWriteCouple && selectedGoal.status !== 'Archived' && (
-                      <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {selectedGoal.datePlanId && onOpenDatePlan && (
                         <button
                           type="button"
-                          onClick={() => openEditGoalModal(selectedGoal)}
-                          className="inline-flex items-center gap-1 rounded-full border border-outline-variant bg-white px-3.5 py-2 text-xs font-bold text-primary hover:bg-primary-container/25 cursor-pointer"
+                          onClick={() => onOpenDatePlan(selectedGoal.datePlanId!)}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-secondary/35 bg-secondary-container/25 px-3.5 py-2 text-xs font-bold text-secondary hover:bg-secondary hover:text-on-secondary transition cursor-pointer"
                         >
-                          <Pencil className="w-3.5 h-3.5" /> Sửa mục tiêu
+                          <ExternalLink className="w-3.5 h-3.5" /> Mở Kế hoạch
                         </button>
-                        <button
-                          type="button"
-                          disabled={isMutating}
-                          onClick={() => void handleArchiveGoal()}
-                          className="inline-flex items-center gap-1 rounded-full border border-outline-variant bg-surface-container-low px-3.5 py-2 text-xs font-bold text-on-surface-variant hover:text-error cursor-pointer"
-                        >
-                          <Archive className="w-3.5 h-3.5" /> Lưu trữ
-                        </button>
-                      </div>
-                    )}
+                      )}
+                      {canWriteCouple && selectedGoal.status !== 'Archived' && !isLinkedToActiveDatePlan && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditGoalModal(selectedGoal)}
+                            className="inline-flex items-center gap-1 rounded-full border border-outline-variant bg-white px-3.5 py-2 text-xs font-bold text-primary hover:bg-primary-container/25 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" /> Sửa mục tiêu
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isMutating}
+                            onClick={() => void handleArchiveGoal()}
+                            className="inline-flex items-center gap-1 rounded-full border border-outline-variant bg-surface-container-low px-3.5 py-2 text-xs font-bold text-on-surface-variant hover:text-error cursor-pointer"
+                          >
+                            <Archive className="w-3.5 h-3.5" /> Lưu trữ
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
 
                   <div>
@@ -909,6 +980,12 @@ export default function PiggyBankScreen({
                     </p>
                   ) : (
                     <form onSubmit={handleSubmitTransaction} className="space-y-4">
+                      {isCancelledPlanCompletedWithdrawOnly && (
+                        <p className="rounded-xl bg-secondary-container/30 border border-secondary/25 px-4 py-2.5 text-xs font-semibold text-primary">
+                          Kế hoạch gắn với mục tiêu này đã bị hủy sau khi hoàn thành quỹ. Bạn vẫn có thể Rút quỹ (-) hoặc Điều chỉnh giảm (- Decrease) để hoàn số dư đã tích.
+                        </p>
+                      )}
+
                       {/* Transaction Type Selector */}
                       <div className="grid grid-cols-3 gap-2">
                         {(
@@ -920,18 +997,26 @@ export default function PiggyBankScreen({
                         ).map((opt) => {
                           const Icon = opt.icon;
                           const active = txType === opt.id;
+                          const isDisabledOption =
+                            isCancelledPlanCompletedWithdrawOnly && opt.id === 'Contribution';
                           return (
                             <button
                               key={opt.id}
                               type="button"
+                              disabled={isDisabledOption}
                               onClick={() => {
                                 setTxType(opt.id);
+                                if (isCancelledPlanCompletedWithdrawOnly && opt.id === 'Adjustment') {
+                                  setTxAdjustmentDir('Decrease');
+                                }
                                 setPendingTxAttempt(null);
                               }}
-                              className={`flex items-center justify-center gap-1.5 rounded-full border py-2.5 px-3 text-xs font-bold transition cursor-pointer ${
-                                active
-                                  ? 'bg-primary text-on-primary border-primary shadow-sm'
-                                  : 'bg-surface-container-low text-on-surface-variant border-outline-variant'
+                              className={`flex items-center justify-center gap-1.5 rounded-full border py-2.5 px-3 text-xs font-bold transition ${
+                                isDisabledOption
+                                  ? 'opacity-45 cursor-not-allowed bg-surface-container-low text-on-surface-variant border-outline-variant'
+                                  : active
+                                    ? 'bg-primary text-on-primary border-primary shadow-sm cursor-pointer'
+                                    : 'bg-surface-container-low text-on-surface-variant border-outline-variant cursor-pointer'
                               }`}
                             >
                               <Icon className="w-3.5 h-3.5" />
@@ -950,14 +1035,17 @@ export default function PiggyBankScreen({
                           <div className="grid grid-cols-2 gap-2">
                             <button
                               type="button"
+                              disabled={isCancelledPlanCompletedWithdrawOnly}
                               onClick={() => {
                                 setTxAdjustmentDir('Increase');
                                 setPendingTxAttempt(null);
                               }}
-                              className={`rounded-full border py-2 text-xs font-bold cursor-pointer ${
-                                txAdjustmentDir === 'Increase'
-                                  ? 'bg-secondary text-on-secondary border-secondary'
-                                  : 'bg-white text-on-surface-variant border-outline-variant'
+                              className={`rounded-full border py-2 text-xs font-bold ${
+                                isCancelledPlanCompletedWithdrawOnly
+                                  ? 'opacity-45 cursor-not-allowed bg-surface-container text-on-surface-variant border-outline-variant'
+                                  : txAdjustmentDir === 'Increase'
+                                    ? 'bg-secondary text-on-secondary border-secondary cursor-pointer'
+                                    : 'bg-white text-on-surface-variant border-outline-variant cursor-pointer'
                               }`}
                             >
                               Tăng số dư (+ Increase)
@@ -1122,7 +1210,10 @@ export default function PiggyBankScreen({
               </h3>
               <button
                 type="button"
-                onClick={() => setIsGoalModalOpen(false)}
+                onClick={() => {
+                  setIsGoalModalOpen(false);
+                  setModalError(null);
+                }}
                 className="text-on-surface-variant hover:text-primary p-1 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -1135,7 +1226,7 @@ export default function PiggyBankScreen({
                 <input
                   type="text"
                   required
-                  maxLength={180}
+                  maxLength={200}
                   value={goalName}
                   onChange={(e) => setGoalName(e.target.value)}
                   placeholder="Ví dụ: Quỹ du lịch Đà Lạt"
@@ -1190,9 +1281,9 @@ export default function PiggyBankScreen({
                 />
               </div>
 
-              {error && (
+              {modalError && (
                 <p className="rounded-xl bg-error-container px-4 py-2 text-xs font-semibold text-on-error-container">
-                  {error}
+                  {modalError}
                 </p>
               )}
 
@@ -1206,7 +1297,10 @@ export default function PiggyBankScreen({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIsGoalModalOpen(false)}
+                  onClick={() => {
+                    setIsGoalModalOpen(false);
+                    setModalError(null);
+                  }}
                   className="rounded-full bg-surface-container px-5 py-3 text-xs font-bold text-on-surface-variant cursor-pointer"
                 >
                   Đóng

@@ -21,9 +21,12 @@ import {
   RefreshCw,
   X,
   Wallet,
+  PiggyBank as PiggyIcon,
+  ExternalLink,
 } from 'lucide-react';
 import { DatePlanner, Couple } from '../types';
 import { datePlansApi, filesApi } from '../api/endpoints';
+import { realtimeClient } from '../api/realtimeClient';
 import {
   DATE_PLAN_STATUS_LABELS,
   formatApiErrorMessage,
@@ -58,6 +61,9 @@ interface DatePlannerScreenProps {
   selectedCoupleId: string | null;
   currentUserId: string | null;
   contextGeneration: number;
+  initialSelectedPlanId?: string | null;
+  onPlansChanged?: () => void;
+  onOpenPiggyGoal?: (goalId: string) => void;
   // Demo mode props
   plannerData: DatePlanner | null;
   setPlannerData: React.Dispatch<React.SetStateAction<DatePlanner | null>>;
@@ -70,6 +76,9 @@ export default function DatePlannerScreen({
   selectedCoupleId,
   currentUserId,
   contextGeneration,
+  initialSelectedPlanId,
+  onPlansChanged,
+  onOpenPiggyGoal,
   plannerData,
   setPlannerData,
 }: DatePlannerScreenProps) {
@@ -84,6 +93,7 @@ export default function DatePlannerScreen({
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
   const [isMutating, setIsMutating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   // Plan Create / Edit Modal
   const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
@@ -92,7 +102,7 @@ export default function DatePlannerScreen({
   const [planDescription, setPlanDescription] = useState('');
   const [planDate, setPlanDate] = useState(getLocalDateOnlyToday());
   const [planTime, setPlanTime] = useState('18:30');
-  const [planLocation, setPlanLocation] = useState('');
+  const [planLocations, setPlanLocations] = useState<string[]>(['']);
   const [planBudget, setPlanBudget] = useState('');
   const [planCurrency, setPlanCurrency] = useState('VND');
   const [planStatusOnCreate, setPlanStatusOnCreate] = useState<'Draft' | 'Planned'>('Planned');
@@ -129,6 +139,7 @@ export default function DatePlannerScreen({
     setSelectedPlanId(null);
     setSelectedPlan(null);
     setError(null);
+    setModalError(null);
     setIsPlanModalOpen(false);
     setShowActivityForm(false);
     setEditingActivityId(null);
@@ -181,12 +192,11 @@ export default function DatePlannerScreen({
         return;
       }
 
+      const preferredCandidate = preferPlanId ?? selectedPlanId ?? initialSelectedPlanId ?? undefined;
       const targetId =
-        preferPlanId && result.items.some((p) => p.id === preferPlanId)
-          ? preferPlanId
-          : selectedPlanId && result.items.some((p) => p.id === selectedPlanId)
-            ? selectedPlanId
-            : result.items[0].id;
+        preferredCandidate && result.items.some((p) => p.id === preferredCandidate)
+          ? preferredCandidate
+          : result.items[0].id;
 
       await loadPlanDetail(targetId);
     } catch (err) {
@@ -199,6 +209,9 @@ export default function DatePlannerScreen({
     }
   };
 
+  const latestLoadPlansRef = React.useRef(loadPlans);
+  latestLoadPlansRef.current = loadPlans;
+
   useEffect(() => {
     if (!canQueryServer) return;
     const timeoutId = window.setTimeout(() => {
@@ -207,19 +220,33 @@ export default function DatePlannerScreen({
     return () => window.clearTimeout(timeoutId);
   }, [canQueryServer, statusFilter, includeArchived, searchQuery, selectedCoupleId, contextGeneration]);
 
+  useEffect(() => {
+    if (!canQueryServer || !initialSelectedPlanId) return;
+    void latestLoadPlansRef.current(initialSelectedPlanId);
+  }, [canQueryServer, initialSelectedPlanId]);
+
+  useEffect(() => {
+    if (!canQueryServer) return;
+    return realtimeClient.subscribe((event) => {
+      if (event.eventType === 'DatePlanChanged' || event.eventType === 'PiggyBankChanged') {
+        void latestLoadPlansRef.current();
+      }
+    });
+  }, [canQueryServer]);
+
   const openCreatePlanModal = () => {
     setEditingPlanId(null);
     setPlanTitle('');
     setPlanDescription('');
     setPlanDate(getLocalDateOnlyToday());
     setPlanTime('18:30');
-    setPlanLocation('');
+    setPlanLocations(['']);
     setPlanBudget('');
     setPlanCurrency('VND');
     setPlanStatusOnCreate('Planned');
     setPlanCoverFileId(null);
     setPlanCoverPreviewUrl(null);
-    setError(null);
+    setModalError(null);
     setIsPlanModalOpen(true);
   };
 
@@ -229,13 +256,34 @@ export default function DatePlannerScreen({
     setPlanDescription(plan.description ?? '');
     setPlanDate(plan.plannedLocalDate);
     setPlanTime(extractTimeInputFromUtc(plan.plannedAt, plan.timeZoneId || 'Asia/Ho_Chi_Minh'));
-    setPlanLocation(plan.locationName ?? '');
+    const existingLocations =
+      plan.locations && plan.locations.length > 0
+        ? plan.locations
+        : plan.locationName
+          ? [plan.locationName]
+          : [''];
+    setPlanLocations(existingLocations);
     setPlanBudget(plan.budgetAmount !== null && plan.budgetAmount !== undefined ? String(plan.budgetAmount) : '');
     setPlanCurrency(plan.currencyCode ?? 'VND');
     setPlanCoverFileId(plan.coverFileId ?? null);
     setPlanCoverPreviewUrl(plan.coverUrl ?? null);
-    setError(null);
+    setModalError(null);
     setIsPlanModalOpen(true);
+  };
+
+  const handlePlanLocationChange = (index: number, value: string) => {
+    setPlanLocations((prev) => prev.map((item, idx) => (idx === index ? value : item)));
+  };
+
+  const handleAddPlanLocation = () => {
+    setPlanLocations((prev) => (prev.length >= 30 ? prev : [...prev, '']));
+  };
+
+  const handleRemovePlanLocation = (index: number) => {
+    setPlanLocations((prev) => {
+      if (prev.length <= 1) return [''];
+      return prev.filter((_, idx) => idx !== index);
+    });
   };
 
   const handleCoverUpload = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -244,7 +292,7 @@ export default function DatePlannerScreen({
     if (!file || isDemoMode) return;
     const gen = sessionManager.getGeneration();
     setIsUploadingCover(true);
-    setError(null);
+    setModalError(null);
     try {
       const uploaded = await filesApi.upload(file, 'DatePlanCover');
       if (gen !== sessionManager.getGeneration()) return;
@@ -252,7 +300,7 @@ export default function DatePlannerScreen({
       setPlanCoverPreviewUrl(`/api/files/${uploaded.id}/content`);
     } catch (err) {
       if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
-      setError(formatApiErrorMessage(err, 'Không thể tải ảnh bìa Date Plan.'));
+      setModalError(formatApiErrorMessage(err, 'Không thể tải ảnh bìa Date Plan.'));
     } finally {
       if (gen === sessionManager.getGeneration()) {
         setIsUploadingCover(false);
@@ -264,13 +312,13 @@ export default function DatePlannerScreen({
     e.preventDefault();
     const cleanTitle = planTitle.trim();
     if (!cleanTitle) {
-      setError('Vui lòng nhập tiêu đề kế hoạch.');
+      setModalError('Vui lòng nhập tiêu đề kế hoạch.');
       return;
     }
 
     const plannedAtUtc = localDateAndTimeToUtcIso(planDate, planTime);
     if (!plannedAtUtc) {
-      setError('Ngày giờ hẹn hò không hợp lệ.');
+      setModalError('Ngày giờ hẹn hò không hợp lệ.');
       return;
     }
 
@@ -281,17 +329,21 @@ export default function DatePlannerScreen({
       budgetAmount = Number(planBudget.trim());
       currencyCode = planCurrency.trim().toUpperCase();
       if (Number.isNaN(budgetAmount) || budgetAmount <= 0) {
-        setError('Ngân sách dự kiến phải lớn hơn 0.');
+        setModalError('Ngân sách dự kiến phải lớn hơn 0.');
         return;
       }
       if (!/^[A-Z]{3}$/.test(currencyCode)) {
-        setError('Mã tiền tệ phải gồm đúng 3 chữ cái viết hoa (ví dụ: VND, USD).');
+        setModalError('Mã tiền tệ phải gồm đúng 3 chữ cái viết hoa (ví dụ: VND, USD).');
         return;
       }
     }
 
+    const normalizedLocations = planLocations.map((loc) => loc.trim()).filter(Boolean);
+    const primaryLocation = normalizedLocations[0] ?? null;
+
     const gen = sessionManager.getGeneration();
     setIsMutating(true);
+    setModalError(null);
     setError(null);
     try {
       const saved = editingPlanId
@@ -299,7 +351,8 @@ export default function DatePlannerScreen({
             title: cleanTitle,
             description: planDescription.trim() || null,
             plannedAt: plannedAtUtc,
-            locationName: planLocation.trim() || null,
+            locationName: primaryLocation,
+            locations: normalizedLocations,
             budgetAmount,
             currencyCode,
             coverFileId: planCoverFileId,
@@ -308,7 +361,8 @@ export default function DatePlannerScreen({
             title: cleanTitle,
             description: planDescription.trim() || null,
             plannedAt: plannedAtUtc,
-            locationName: planLocation.trim() || null,
+            locationName: primaryLocation,
+            locations: normalizedLocations,
             budgetAmount,
             currencyCode,
             coverFileId: planCoverFileId,
@@ -318,9 +372,10 @@ export default function DatePlannerScreen({
       if (gen !== sessionManager.getGeneration()) return;
       setIsPlanModalOpen(false);
       await loadPlans(saved.id);
+      onPlansChanged?.();
     } catch (err) {
       if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
-      setError(formatApiErrorMessage(err, 'Không thể lưu kế hoạch hẹn hò.'));
+      setModalError(formatApiErrorMessage(err, 'Không thể lưu kế hoạch hẹn hò.'));
     } finally {
       if (gen === sessionManager.getGeneration()) {
         setIsMutating(false);
@@ -338,6 +393,7 @@ export default function DatePlannerScreen({
       if (gen !== sessionManager.getGeneration()) return;
       setSelectedPlan(updated);
       await loadPlans(updated.id);
+      onPlansChanged?.();
     } catch (err) {
       if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
       setError(formatApiErrorMessage(err, 'Không thể chuyển trạng thái kế hoạch.'));
@@ -933,6 +989,26 @@ export default function DatePlannerScreen({
                   <p className="font-body text-[11px] text-on-surface-variant mt-0.5">
                     {formatDateOnlyDisplay(p.plannedLocalDate)}
                   </p>
+                  {(() => {
+                    const summaryLocations =
+                      p.locations && p.locations.length > 0
+                        ? p.locations
+                        : p.locationName
+                          ? [p.locationName]
+                          : [];
+                    if (summaryLocations.length === 0) return null;
+                    return (
+                      <p className="mt-1 flex items-center gap-1 text-[10px] font-semibold text-primary/80 truncate">
+                        <MapPin className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{summaryLocations[0]}</span>
+                        {summaryLocations.length > 1 && (
+                          <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.2 text-[9px] font-bold text-primary">
+                            +{summaryLocations.length - 1}
+                          </span>
+                        )}
+                      </p>
+                    );
+                  })()}
                 </button>
               );
             })}
@@ -1018,12 +1094,40 @@ export default function DatePlannerScreen({
                     {formatUtcDateTime(selectedPlan.plannedAt, selectedPlan.timeZoneId || 'Asia/Ho_Chi_Minh')} (
                     {selectedPlan.timeZoneId})
                   </span>
-                  {selectedPlan.locationName && (
-                    <span className="flex items-center gap-1.5">
-                      <MapPin className="w-4 h-4 text-primary" />
-                      {selectedPlan.locationName}
-                    </span>
-                  )}
+                  {(() => {
+                    const heroLocations =
+                      selectedPlan.locations && selectedPlan.locations.length > 0
+                        ? selectedPlan.locations
+                        : selectedPlan.locationName
+                          ? [selectedPlan.locationName]
+                          : [];
+                    if (heroLocations.length === 0) return null;
+                    if (heroLocations.length === 1) {
+                      return (
+                        <span className="flex items-center gap-1.5">
+                          <MapPin className="w-4 h-4 text-primary" />
+                          {heroLocations[0]}
+                        </span>
+                      );
+                    }
+                    return (
+                      <div className="w-full flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 text-primary font-bold mr-1">
+                          <MapPin className="w-4 h-4" />
+                          Lộ trình ({heroLocations.length}):
+                        </span>
+                        {heroLocations.map((loc, idx) => (
+                          <span
+                            key={`${idx}-${loc}`}
+                            className="inline-flex items-center gap-1 rounded-full bg-surface-container-low border border-outline-variant/40 px-2.5 py-0.5 text-[11px] font-semibold text-on-surface"
+                          >
+                            <span className="font-bold text-primary">{idx + 1}.</span>
+                            {loc}
+                          </span>
+                        ))}
+                      </div>
+                    );
+                  })()}
                   {selectedPlan.budgetAmount !== null &&
                     selectedPlan.budgetAmount !== undefined &&
                     selectedPlan.currencyCode && (
@@ -1033,6 +1137,63 @@ export default function DatePlannerScreen({
                       </span>
                     )}
                 </div>
+
+                {selectedPlan.linkedPiggyGoal && (
+                  <div className="rounded-2xl border border-secondary/25 bg-secondary-container/20 p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <PiggyIcon className="w-4 h-4 text-secondary shrink-0" />
+                        <span className="text-xs font-bold text-primary">
+                          Heo Đất đồng bộ: {selectedPlan.title}
+                        </span>
+                        <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-secondary border border-secondary/20">
+                          {selectedPlan.linkedPiggyGoal.status}
+                        </span>
+                      </div>
+                      {onOpenPiggyGoal && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPiggyGoal(selectedPlan.linkedPiggyGoal!.goalId)}
+                          className="inline-flex items-center gap-1 rounded-full bg-white px-3 py-1 text-[11px] font-bold text-secondary border border-secondary/30 hover:bg-secondary hover:text-on-secondary transition cursor-pointer"
+                        >
+                          <ExternalLink className="w-3 h-3" /> Mở Heo Đất
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between text-xs font-bold text-on-surface-variant">
+                      <span>
+                        Đã tích: {formatMoney(selectedPlan.linkedPiggyGoal.currentAmount, selectedPlan.linkedPiggyGoal.currencyCode)}
+                      </span>
+                      <span>
+                        Mục tiêu: {formatMoney(selectedPlan.linkedPiggyGoal.targetAmount, selectedPlan.linkedPiggyGoal.currencyCode)} (
+                        {Math.min(
+                          100,
+                          Math.round(
+                            (selectedPlan.linkedPiggyGoal.currentAmount /
+                              Math.max(1, selectedPlan.linkedPiggyGoal.targetAmount)) *
+                              100,
+                          ),
+                        )}
+                        %)
+                      </span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-white/90 overflow-hidden">
+                      <div
+                        className="h-full bg-secondary rounded-full transition-all"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              (selectedPlan.linkedPiggyGoal.currentAmount /
+                                Math.max(1, selectedPlan.linkedPiggyGoal.targetAmount)) *
+                                100,
+                            ),
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
 
                 {/* Plan Edit & Status Transition Controls */}
                 {canWriteCouple && (
@@ -1620,7 +1781,10 @@ export default function DatePlannerScreen({
               </h3>
               <button
                 type="button"
-                onClick={() => setIsPlanModalOpen(false)}
+                onClick={() => {
+                  setIsPlanModalOpen(false);
+                  setModalError(null);
+                }}
                 className="text-on-surface-variant hover:text-primary p-1 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -1665,15 +1829,62 @@ export default function DatePlannerScreen({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-on-surface-variant mb-1">Địa điểm (tùy chọn)</label>
-                <input
-                  type="text"
-                  maxLength={250}
-                  value={planLocation}
-                  onChange={(e) => setPlanLocation(e.target.value)}
-                  placeholder="Ví dụ: Công viên Yên Sở"
-                  className="w-full rounded-full border border-outline-variant bg-surface-container-low px-4 py-2.5 text-xs font-semibold outline-none"
-                />
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-bold text-on-surface-variant">Địa điểm (tùy chọn)</label>
+                  <button
+                    type="button"
+                    onClick={handleAddPlanLocation}
+                    disabled={planLocations.length >= 30}
+                    className="inline-flex items-center gap-1 rounded-full bg-primary-container/45 px-2.5 py-1 text-[11px] font-bold text-primary hover:bg-primary-container disabled:opacity-50 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Thêm địa điểm
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {planLocations.map((loc, index) => (
+                    <div key={index} className="flex items-center gap-2">
+                      {planLocations.length > 1 && (
+                        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary-container/50 text-[11px] font-bold text-primary">
+                          {index + 1}
+                        </span>
+                      )}
+                      <input
+                        type="text"
+                        maxLength={250}
+                        value={loc}
+                        onChange={(e) => handlePlanLocationChange(index, e.target.value)}
+                        placeholder={
+                          index === 0 ? 'Ví dụ: Chợ Đà Lạt' : `Địa điểm tiếp theo (${index + 1})...`
+                        }
+                        className="flex-1 rounded-full border border-outline-variant bg-surface-container-low px-4 py-2 text-xs font-semibold outline-none focus:border-primary"
+                      />
+                      {index === planLocations.length - 1 && planLocations.length < 30 && (
+                        <button
+                          type="button"
+                          onClick={handleAddPlanLocation}
+                          title="Thêm địa điểm tiếp theo"
+                          aria-label="Thêm địa điểm tiếp theo"
+                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-primary/30 bg-primary-container/35 text-primary hover:bg-primary-container cursor-pointer"
+                        >
+                          <Plus className="w-4 h-4" />
+                        </button>
+                      )}
+                      {(planLocations.length > 1 || loc.trim().length > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePlanLocation(index)}
+                          title="Xóa địa điểm này"
+                          aria-label="Xóa địa điểm này"
+                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-outline-variant/50 text-on-surface-variant hover:border-error/40 hover:text-error cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1701,6 +1912,9 @@ export default function DatePlannerScreen({
                   />
                 </div>
               </div>
+              <p className="text-[11px] font-medium text-secondary -mt-1">
+                Khi nhập Ngân sách, hệ thống sẽ tự động tạo và đồng bộ mục tiêu tiết kiệm bên Heo Đất (Piggy).
+              </p>
 
               {!editingPlanId && (
                 <div>
@@ -1765,9 +1979,9 @@ export default function DatePlannerScreen({
                 />
               </div>
 
-              {error && (
+              {modalError && (
                 <p className="rounded-xl bg-error-container px-4 py-2 text-xs font-semibold text-on-error-container">
-                  {error}
+                  {modalError}
                 </p>
               )}
 
@@ -1781,7 +1995,10 @@ export default function DatePlannerScreen({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIsPlanModalOpen(false)}
+                  onClick={() => {
+                    setIsPlanModalOpen(false);
+                    setModalError(null);
+                  }}
                   className="rounded-full bg-surface-container px-5 py-3 text-xs font-bold text-on-surface-variant cursor-pointer"
                 >
                   Đóng

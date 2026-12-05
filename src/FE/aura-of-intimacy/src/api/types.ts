@@ -230,6 +230,22 @@ export interface DashboardMilestoneResponse {
   daysUntil: number;
 }
 
+export interface DashboardHeroSyncRequestResponse {
+  id: string;
+  proposedByUserId: string;
+  proposedByDisplayName: string;
+  targetUserId: string;
+  fileId: string;
+  imageUrl: string;
+  status: 'Pending' | 'Accepted' | 'Declined' | 'Superseded' | string;
+  createdAt: string;
+}
+
+export interface CoupleHeroBackgroundStateResponse {
+  heroBackgroundUrl?: string | null;
+  pendingHeroSync?: DashboardHeroSyncRequestResponse | null;
+}
+
 export interface DashboardResponse {
   hasActiveCouple: boolean;
   couple: DashboardCoupleResponse | null;
@@ -237,10 +253,12 @@ export interface DashboardResponse {
   daysTogether: number;
   summaries: DashboardSummariesResponse;
   upcomingMilestones: DashboardMilestoneResponse[];
+  heroBackgroundUrl?: string | null;
+  pendingHeroSync?: DashboardHeroSyncRequestResponse | null;
 }
 
 // Files
-export type FilePurpose = 'Avatar' | 'MemoryImage' | 'DatePlanCover';
+export type FilePurpose = 'Avatar' | 'MemoryImage' | 'DatePlanCover' | 'CoupleHeroBackground';
 
 export interface UploadedFileDto {
   id: string;
@@ -439,6 +457,14 @@ export interface DatePlanDiaryNoteResponse {
   updatedAt?: string | null;
 }
 
+export interface LinkedPiggyGoalSummary {
+  goalId: string;
+  currentAmount: number;
+  targetAmount: number;
+  currencyCode: string;
+  status: PiggyBankGoalStatus | string;
+}
+
 export interface DatePlanSummaryResponse {
   id: string;
   coupleId: string;
@@ -448,6 +474,7 @@ export interface DatePlanSummaryResponse {
   plannedLocalDate: string; // YYYY-MM-DD
   timeZoneId: string;
   locationName?: string | null;
+  locations?: string[] | null;
   budgetAmount?: number | null;
   currencyCode?: string | null;
   coverFileId?: string | null;
@@ -462,6 +489,7 @@ export interface DatePlanSummaryResponse {
   checklistTotalCount: number;
   checklistCompletedCount: number;
   visibleDiaryNoteCount: number;
+  linkedPiggyGoal?: LinkedPiggyGoalSummary | null;
 }
 
 export interface DatePlanDetailResponse {
@@ -473,6 +501,7 @@ export interface DatePlanDetailResponse {
   plannedLocalDate: string; // YYYY-MM-DD
   timeZoneId: string;
   locationName?: string | null;
+  locations?: string[] | null;
   budgetAmount?: number | null;
   currencyCode?: string | null;
   coverFileId?: string | null;
@@ -486,6 +515,7 @@ export interface DatePlanDetailResponse {
   activities: DatePlanActivityResponse[];
   checklistItems: DatePlanChecklistItemResponse[];
   diaryNotes: DatePlanDiaryNoteResponse[];
+  linkedPiggyGoal?: LinkedPiggyGoalSummary | null;
 }
 
 export interface CreateDatePlanRequest {
@@ -493,6 +523,7 @@ export interface CreateDatePlanRequest {
   description?: string | null;
   plannedAt?: string | null;
   locationName?: string | null;
+  locations?: string[] | null;
   budgetAmount?: number | null;
   currencyCode?: string | null;
   coverFileId?: string | null;
@@ -504,6 +535,7 @@ export interface UpdateDatePlanRequest {
   description?: string | null;
   plannedAt?: string | null;
   locationName?: string | null;
+  locations?: string[] | null;
   budgetAmount?: number | null;
   currencyCode?: string | null;
   coverFileId?: string | null;
@@ -542,6 +574,9 @@ export interface PiggyBankGoalSummaryResponse {
   createdAt: string;
   updatedAt?: string | null;
   rowVersion: string;
+  datePlanId?: string | null;
+  datePlanTitle?: string | null;
+  datePlanStatus?: string | null;
 }
 
 export interface PiggyBankGoalDetailResponse {
@@ -559,6 +594,9 @@ export interface PiggyBankGoalDetailResponse {
   transactionCount: number;
   isCurrencyLocked: boolean;
   rowVersion: string;
+  datePlanId?: string | null;
+  datePlanTitle?: string | null;
+  datePlanStatus?: string | null;
 }
 
 export interface CreatePiggyBankGoalRequest {

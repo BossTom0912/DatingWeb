@@ -26,7 +26,9 @@ import {
   isAbortError,
 } from '../api/adapters';
 import { sessionManager } from '../api/sessionManager';
+import { realtimeClient } from '../api/realtimeClient';
 import {
+  ApiRequestError,
   AuraLookupResponse,
   AuthTokenResponse,
   CoupleDisconnectionRequestResponse,
@@ -180,13 +182,21 @@ export default function LandingScreen({
   const loadInvitations = async () => {
     const gen = sessionManager.getGeneration();
     try {
-      const [inbox, sent] = await Promise.all([
+      const [inbox, sent, currentCouple] = await Promise.all([
         invitationsApi.list({ box: 'inbox', status: 'Pending', pageNumber: 1, pageSize: 20 }),
         invitationsApi.list({ box: 'sent', status: 'Pending', pageNumber: 1, pageSize: 20 }),
+        couplesApi.getCurrent().catch((err) => {
+          if (err instanceof ApiRequestError && err.status === 404) return null;
+          throw err;
+        }),
       ]);
       if (gen !== sessionManager.getGeneration()) return;
       setInboxInvitations(inbox.items);
       setSentInvitations(sent.items);
+
+      if (currentCouple && currentCouple.status === 'Active' && !couple.isConnected) {
+        await onRefreshCoupleState();
+      }
     } catch (err) {
       if (isAbortError(err)) return;
       // Do not break landing UI on background poll
@@ -198,7 +208,29 @@ export default function LandingScreen({
 
     void loadInvitations();
     const pollId = window.setInterval(() => void loadInvitations(), 15000);
-    return () => window.clearInterval(pollId);
+    const unsubEvent = realtimeClient.subscribe((event) => {
+      if (event.eventType === 'InvitationChanged' || event.eventType === 'CoupleStateChanged') {
+        void loadInvitations();
+      }
+    });
+    const unsubReconnect = realtimeClient.onReconnected(() => {
+      void loadInvitations();
+    });
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void loadInvitations();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      window.clearInterval(pollId);
+      unsubEvent();
+      unsubReconnect();
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
   }, [isAuthenticated, couple.isConnected, contextGeneration]);
 
   const loadDisconnectionState = async () => {
@@ -210,6 +242,11 @@ export default function LandingScreen({
       setDisconnectionRequest(req);
     } catch (err) {
       if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
+      if (err instanceof ApiRequestError && err.code === 'COUPLE_NOT_FOUND') {
+        setDisconnectionRequest(null);
+        await onRefreshCoupleState();
+        return;
+      }
       setDisconnectionRequest(null);
     }
   };
@@ -234,7 +271,23 @@ export default function LandingScreen({
 
     void loadDisconnectionState();
     const pollId = window.setInterval(() => void loadDisconnectionState(), 15000);
-    return () => window.clearInterval(pollId);
+    const unsubEvent = realtimeClient.subscribe((event) => {
+      if (event.eventType === 'DisconnectionChanged' || event.eventType === 'CoupleStateChanged') {
+        void loadDisconnectionState();
+        if (couple.coupleId) {
+          void loadDisconnectionHistory(couple.coupleId);
+        }
+      }
+    });
+    const unsubReconnect = realtimeClient.onReconnected(() => {
+      void loadDisconnectionState();
+    });
+
+    return () => {
+      window.clearInterval(pollId);
+      unsubEvent();
+      unsubReconnect();
+    };
   }, [isAuthenticated, couple.isConnected, couple.coupleId, contextGeneration]);
 
   const selectMode = (mode: Exclude<AuthMode, 'verify'>) => {

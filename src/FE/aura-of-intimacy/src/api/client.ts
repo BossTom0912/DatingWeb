@@ -130,6 +130,21 @@ async function ensureValidSession(expectedGeneration: number): Promise<StoredAut
   }
 }
 
+/**
+ * Ensures the active session has a fresh non-expiring access token, reusing the
+ * single-flight refresh lock so SignalR reconnects never race HTTP requests.
+ */
+export async function ensureValidAccessToken(expectedAuthEpoch?: number): Promise<string | null> {
+  if (expectedAuthEpoch !== undefined && sessionManager.getAuthEpoch() !== expectedAuthEpoch) {
+    return null;
+  }
+  const session = await ensureValidSession(sessionManager.getGeneration());
+  if (expectedAuthEpoch !== undefined && sessionManager.getAuthEpoch() !== expectedAuthEpoch) {
+    return null;
+  }
+  return session?.accessToken ?? null;
+}
+
 export interface ApiRequestOptions extends Omit<RequestInit, 'headers'> {
   headers?: HeadersInit;
   requireAuth?: boolean;
