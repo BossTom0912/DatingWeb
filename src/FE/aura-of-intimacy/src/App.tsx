@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Heart,
   LayoutDashboard,
@@ -39,11 +39,13 @@ import {
   formatApiErrorMessage,
   isAbortError,
 } from './api/adapters';
+import { realtimeClient, RealtimeCoupleEventMessage } from './api/realtimeClient';
 import { sessionManager } from './api/sessionManager';
 import {
   ApiRequestError,
   AuthTokenResponse,
   CoupleDetailResponse,
+  CoupleHeroBackgroundStateResponse,
   CoupleHistorySummaryResponse,
   CurrentCoupleResponse,
   CurrentProfileResponse,
@@ -167,6 +169,8 @@ export default function App() {
 
   // UI Navigation & Modal State
   const [activeTab, setActiveTab] = useState<string>('dashboard');
+  const [focusedPlanId, setFocusedPlanId] = useState<string | null>(null);
+  const [focusedPiggyGoalId, setFocusedPiggyGoalId] = useState<string | null>(null);
   const [showAddMemoryModal, setShowAddMemoryModal] = useState(false);
   const [editingMemory, setEditingMemory] = useState<MemoryLocation | null>(null);
   const [memoryRefreshNonce, setMemoryRefreshNonce] = useState(0);
@@ -184,6 +188,8 @@ export default function App() {
     setServerPreviewMemories([]);
     setServerPiggyGoals([]);
     setUnreadNotificationsCount(0);
+    setFocusedPlanId(null);
+    setFocusedPiggyGoalId(null);
     setShowAddMemoryModal(false);
     setEditingMemory(null);
     setIsNotificationsOpen(false);
@@ -193,6 +199,7 @@ export default function App() {
   useEffect(() => {
     sessionManager.purgeLegacySharedLocalStorage();
     sessionManager.setSessionExpiredListener((reason) => {
+      void realtimeClient.disconnect();
       setIsAuthenticated(false);
       setIsDemoMode(false);
       setHasEntered(false);
@@ -202,6 +209,17 @@ export default function App() {
     });
     return () => sessionManager.setSessionExpiredListener(null);
   }, [resetAuthenticatedCaches]);
+
+  const refreshUnreadCount = useCallback(async () => {
+    const gen = sessionManager.getGeneration();
+    try {
+      const unread = await notificationsApi.list({ pageNumber: 1, pageSize: 1, isRead: false });
+      if (gen !== sessionManager.getGeneration()) return;
+      setUnreadNotificationsCount(unread.totalItems);
+    } catch {
+      // Ignore background unread count errors
+    }
+  }, []);
 
   const loadAuthenticatedOverview = useCallback(
     async (overrideHistoryCoupleId: string | null = selectedHistoryCoupleId) => {
@@ -365,13 +383,132 @@ export default function App() {
     await loadAuthenticatedOverview(null);
   };
 
-  const handleRefreshCoupleState = async () => {
+  const handleRefreshCoupleState = useCallback(async () => {
     const newGen = sessionManager.invalidateContext('couple-refreshed');
     setContextGeneration(newGen);
     setSelectedHistoryCoupleId(null);
     setSelectedHistoryCoupleDto(null);
     await loadAuthenticatedOverview(null);
-  };
+  }, [loadAuthenticatedOverview]);
+
+  const handleHeroBackgroundUpdated = useCallback(
+    (state?: CoupleHeroBackgroundStateResponse) => {
+      if (state) {
+        setDashboardData((prev) =>
+          prev
+            ? {
+                ...prev,
+                heroBackgroundUrl: state.heroBackgroundUrl ?? null,
+                pendingHeroSync: state.pendingHeroSync ?? null,
+              }
+            : prev,
+        );
+      } else {
+        void loadAuthenticatedOverview(selectedHistoryCoupleId);
+      }
+    },
+    [loadAuthenticatedOverview, selectedHistoryCoupleId],
+  );
+
+  const selectedHistoryCoupleIdRef = useRef<string | null>(selectedHistoryCoupleId);
+  selectedHistoryCoupleIdRef.current = selectedHistoryCoupleId;
+
+  const latestOverviewLoaderRef = useRef(loadAuthenticatedOverview);
+  latestOverviewLoaderRef.current = loadAuthenticatedOverview;
+
+  const latestRefreshCoupleRef = useRef(handleRefreshCoupleState);
+  latestRefreshCoupleRef.current = handleRefreshCoupleState;
+
+  const latestRefreshUnreadRef = useRef(refreshUnreadCount);
+  latestRefreshUnreadRef.current = refreshUnreadCount;
+
+  useEffect(() => {
+    realtimeClient.syncSession(
+      isAuthenticated && Boolean(profile?.id),
+      sessionManager.getAuthEpoch(),
+    );
+  }, [isAuthenticated, profile?.id]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !profile?.id) return;
+
+    const refreshHeroDashboardSilently = async () => {
+      if (selectedHistoryCoupleIdRef.current) return;
+      const gen = sessionManager.getGeneration();
+      try {
+        const dash = await dashboardApi.get();
+        if (gen !== sessionManager.getGeneration() || selectedHistoryCoupleIdRef.current) return;
+        setDashboardData(dash);
+      } catch {
+        // Ignore silent dashboard hero refresh failures
+      }
+    };
+
+    const refreshPiggySummarySilently = async () => {
+      if (selectedHistoryCoupleIdRef.current) return;
+      const gen = sessionManager.getGeneration();
+      try {
+        const [dash, goals] = await Promise.all([
+          dashboardApi.get(),
+          piggyBankApi.listGoals().catch(() => null),
+        ]);
+        if (gen !== sessionManager.getGeneration() || selectedHistoryCoupleIdRef.current) return;
+        setDashboardData(dash);
+        if (goals) {
+          setServerPiggyGoals(goals);
+        }
+      } catch {
+        // Ignore silent piggy summary refresh failures
+      }
+    };
+
+    const handleRealtimeEvent = (event: RealtimeCoupleEventMessage) => {
+      if (event.eventType === 'CoupleStateChanged') {
+        void latestRefreshCoupleRef.current();
+        return;
+      }
+
+      if (event.eventType === 'HeroBackgroundChanged') {
+        void refreshHeroDashboardSilently();
+        void latestRefreshUnreadRef.current();
+        return;
+      }
+
+      if (event.eventType === 'DatePlanChanged' || event.eventType === 'PiggyBankChanged') {
+        void refreshPiggySummarySilently();
+        return;
+      }
+
+      if (
+        event.eventType === 'NotificationChanged' ||
+        event.eventType === 'InvitationChanged' ||
+        event.eventType === 'DisconnectionChanged'
+      ) {
+        void latestRefreshUnreadRef.current();
+      }
+    };
+
+    const unsubEvent = realtimeClient.subscribe(handleRealtimeEvent);
+    const unsubReconnect = realtimeClient.onReconnected(() => {
+      if (!selectedHistoryCoupleIdRef.current) {
+        void latestOverviewLoaderRef.current(null);
+      }
+      void latestRefreshUnreadRef.current();
+    });
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void latestRefreshUnreadRef.current();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      unsubEvent();
+      unsubReconnect();
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isAuthenticated, profile?.id]);
 
   const handleSelectCoupleScope = async (coupleId: string | null) => {
     if (coupleId === selectedHistoryCoupleId) return;
@@ -386,6 +523,7 @@ export default function App() {
   };
 
   const handleEnterDemoMode = () => {
+    void realtimeClient.disconnect();
     const newGen = sessionManager.invalidateContext('enter-demo');
     setContextGeneration(newGen);
     resetAuthenticatedCaches();
@@ -405,6 +543,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    void realtimeClient.disconnect();
     const authSession = sessionManager.getAuthSession();
     if (authSession?.refreshToken && isAuthenticated) {
       try {
@@ -426,6 +565,7 @@ export default function App() {
   };
 
   const handleLogoutAll = async () => {
+    void realtimeClient.disconnect();
     if (isAuthenticated) {
       try {
         await authApi.logoutAll();
@@ -537,11 +677,13 @@ export default function App() {
             daysTogether={effectiveDaysTogether}
             isDemoMode={isDemoMode}
             isReadOnlyHistory={isReadOnlyHistory}
+            currentUserId={profile?.id ?? null}
             contextKey={appContextKey}
             dashboardData={dashboardData}
             isLoading={isDashboardLoading}
             error={dashboardError}
             onRetry={() => void loadAuthenticatedOverview(selectedHistoryCoupleId)}
+            onHeroBackgroundUpdated={handleHeroBackgroundUpdated}
             visitedMemories={isDemoMode ? demoMemories : serverPreviewMemories}
             serverPiggyGoals={serverPiggyGoals}
             coupleHistory={coupleHistory}
@@ -603,6 +745,16 @@ export default function App() {
             selectedCoupleId={selectedHistoryCoupleId}
             currentUserId={profile?.id ?? null}
             contextGeneration={contextGeneration}
+            initialSelectedPlanId={focusedPlanId}
+            onPlansChanged={() => {
+              if (!selectedHistoryCoupleId) {
+                void loadAuthenticatedOverview(null);
+              }
+            }}
+            onOpenPiggyGoal={(goalId) => {
+              setFocusedPiggyGoalId(goalId);
+              setActiveTab('piggy');
+            }}
             plannerData={demoPlannerData}
             setPlannerData={setDemoPlannerData}
           />
@@ -615,7 +767,12 @@ export default function App() {
             isReadOnlyHistory={isReadOnlyHistory}
             selectedCoupleId={selectedHistoryCoupleId}
             contextGeneration={contextGeneration}
+            initialSelectedGoalId={focusedPiggyGoalId}
             onGoalsChanged={() => void loadAuthenticatedOverview(selectedHistoryCoupleId)}
+            onOpenDatePlan={(datePlanId) => {
+              setFocusedPlanId(datePlanId);
+              setActiveTab('planner');
+            }}
             savingsGoal={demoSavingsGoal}
             setSavingsGoal={setDemoSavingsGoal}
             savingsTransactions={demoSavingsTransactions}

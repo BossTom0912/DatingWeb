@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { notificationsApi, profileApi } from '../api/endpoints';
+import { realtimeClient } from '../api/realtimeClient';
 import { formatApiErrorMessage, isAbortError } from '../api/adapters';
 import { sessionManager } from '../api/sessionManager';
 import { NotificationResponse, NotificationSettingsResponse } from '../api/types';
@@ -121,6 +122,25 @@ export default function NotificationsPanel({
     }
   }, [isOpen, tab, filter, contextGeneration]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    return realtimeClient.subscribe((event) => {
+      if (
+        event.eventType === 'NotificationChanged' ||
+        event.eventType === 'HeroBackgroundChanged' ||
+        event.eventType === 'InvitationChanged' ||
+        event.eventType === 'DisconnectionChanged' ||
+        event.eventType === 'CoupleStateChanged'
+      ) {
+        if (tab === 'list') {
+          void loadNotifications(1, false);
+        } else {
+          void refreshUnreadBadge(sessionManager.getGeneration());
+        }
+      }
+    });
+  }, [isOpen, tab, filter]);
+
   if (!isOpen) return null;
 
   const handleMarkAsRead = async (notification: NotificationResponse) => {
@@ -176,7 +196,13 @@ export default function NotificationsPanel({
           invitationId?: string;
           requestId?: string;
           coupleId?: string;
+          heroSyncRequestId?: string;
         };
+        if (parsed.heroSyncRequestId) {
+          onClose();
+          onNavigateFromNotification('dashboard');
+          return;
+        }
         if (parsed.invitationId || parsed.requestId || parsed.coupleId) {
           onClose();
           onNavigateFromNotification('pairing');
