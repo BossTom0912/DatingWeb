@@ -150,6 +150,7 @@ export interface ApiRequestOptions extends Omit<RequestInit, 'headers'> {
   requireAuth?: boolean;
   idempotencyKey?: string;
   signal?: AbortSignal;
+  abortOnContextInvalidation?: boolean;
 }
 
 export interface ApiCallResult<T> {
@@ -167,6 +168,7 @@ export async function apiRequestWithMeta<T>(
     requireAuth = true,
     idempotencyKey,
     signal: externalSignal,
+    abortOnContextInvalidation = true,
     method = 'GET',
     headers: customHeaders,
     body,
@@ -177,7 +179,7 @@ export async function apiRequestWithMeta<T>(
   const isSafeRead = upperMethod === 'GET' || upperMethod === 'HEAD';
   const hasIdempotencyKey = Boolean(idempotencyKey);
 
-  const tracked = sessionManager.createTrackedAbortController(externalSignal);
+  const tracked = sessionManager.createTrackedAbortController(externalSignal, abortOnContextInvalidation);
   const expectedGeneration = tracked.generation;
 
   try {

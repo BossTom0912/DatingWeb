@@ -10,6 +10,7 @@ public sealed class User : AuditableEntity
     public string UserName { get; private set; } = string.Empty;
     public string NormalizedUserName { get; private set; } = string.Empty;
     public string PasswordHash { get; private set; } = string.Empty;
+    public string SecurityStamp { get; private set; } = string.Empty;
     public string? PhoneNumber { get; private set; }
     public bool EmailConfirmed { get; private set; }
     public UserStatus Status { get; private set; } = UserStatus.Active;
@@ -31,6 +32,7 @@ public sealed class User : AuditableEntity
             UserName = userName,
             NormalizedUserName = normalizedUserName,
             PasswordHash = passwordHash,
+            SecurityStamp = Guid.NewGuid().ToString("N"),
             EmailConfirmed = false,
             Status = UserStatus.Active,
             CreatedAt = createdAt,
@@ -41,6 +43,12 @@ public sealed class User : AuditableEntity
     public void SetPasswordHash(string passwordHash)
     {
         PasswordHash = passwordHash;
+    }
+
+    public void RotateSecurityStamp(DateTime updatedAt)
+    {
+        SecurityStamp = Guid.NewGuid().ToString("N");
+        UpdatedAt = updatedAt;
     }
 
     public void ConfirmEmail(DateTime confirmedAt)
@@ -62,6 +70,7 @@ public sealed class User : AuditableEntity
             throw new InvalidOperationException("A confirmed user cannot be discarded as a pending registration.");
         }
 
+        SecurityStamp = Guid.NewGuid().ToString("N");
         IsDeleted = true;
         DeletedAt = discardedAt;
         UpdatedAt = discardedAt;

@@ -113,7 +113,9 @@ Bảng đối chiếu bắt buộc giữa ràng buộc API validation, EF Core m
 | **DatePlan** | `Title` | `title` | String, 1–200 ký tự | `HasMaxLength(200)` | `NVARCHAR(200) NOT NULL` | Khớp hoàn toàn. |
 | **DatePlan** | `Description` | `description` | String?, max 2000 ký tự | `HasMaxLength(2000)` | `NVARCHAR(2000) NULL` | Khớp hoàn toàn. |
 | **DatePlan** | `LocationName` | `locationName` | String?, max 250 ký tự | `HasMaxLength(250)` | `NVARCHAR(250) NULL` | Khớp hoàn toàn. |
-| **PiggyBankGoal** | `Name` | `name` | String, 1–180 ký tự | `HasMaxLength(180)` | `NVARCHAR(180) NOT NULL` | **Sửa F10:** Khóa tối đa 180 ký tự (không dùng 200). |
+| **DatePlanLocation** | `Name` | `locations[]` | String, 1–250 ký tự / điểm dừng (G09) | `HasMaxLength(250)` | `NVARCHAR(250) NOT NULL` | **Bổ sung G09:** Danh sách đa điểm dừng cho Date Plan (`app.DatePlanLocations`). |
+| **PiggyBankGoal** | `Name` | `name` | String, 1–200 ký tự (`PiggyBankGoal.MaxNameLength`) | `HasMaxLength(200)` | `NVARCHAR(200) NOT NULL` | **Đồng bộ G10 (Migration 08):** Mở rộng từ 180 lên 200 ký tự khớp với `DatePlan.Title`. |
+| **CoupleInvitation** | `Message` | `message` | String?, max 200 ký tự | `HasMaxLength(200)` | `NVARCHAR(200) NULL` | **Đồng bộ Migration 09:** Lưu lời nhắn kèm lời mời ghép đôi và trả qua summary/notification. |
 | **PiggyBankGoal** | `CurrencyCode` | `currencyCode` | String, đúng 3 ký tự hoa | `HasMaxLength(3).IsFixedLength()` | `CHAR(3) NOT NULL` | Khớp hoàn toàn (mặc định VND). |
 | **PiggyBankTransaction** | `Note` | `note` | String?, max 500 ký tự (bắt buộc nếu Adjustment) | `HasMaxLength(500)` | `NVARCHAR(500) NULL` | Khớp hoàn toàn. |
 | **Memory** | `Title` | `title` | String, 1–200 ký tự | `HasMaxLength(200)` | `NVARCHAR(200) NOT NULL` | Khớp hoàn toàn. |
@@ -156,10 +158,10 @@ Bảng đối chiếu bắt buộc giữa ràng buộc API validation, EF Core m
 - **Request Body (F01 & R2-09):**
   ```json
   {
-    "email": "user@example.com", // string, valid email format, max 256, required
-    "userName": "tomnguyen", // string, required, không rỗng (AuthService.cs:656, DB storage nvarchar(100))
+    "email": "user@example.com", // string, valid email format, max 256, required (VALIDATION_MAX_LENGTH nếu > 256)
+    "userName": "tomnguyen", // string, required, không rỗng, max 100 sau trim (DB storage nvarchar(100))
     "password": "Password123!", // string, min 8 ký tự (_authOptions.PasswordMinLength), required (không tự thêm regex hoa/thường/ký tự đặc biệt)
-    "displayName": "Tom Nguyen" // string, required, không rỗng (AuthService.cs:661, DB storage nvarchar(120))
+    "displayName": "Tom Nguyen" // string, required, không rỗng, max 120 sau trim (DB storage nvarchar(120))
   }
   ```
 - **Response Data (201 Created) (F07 & F09):** `ApiResponse<EmailVerificationDispatchResponse>`
@@ -174,8 +176,8 @@ Bảng đối chiếu bắt buộc giữa ràng buộc API validation, EF Core m
     "errors": []
   }
   ```
-  *(Lưu ý F07: Tên trường chính xác là `verificationCodeExpiresAt`, không có trường `deliveryStatus`).*
-- **Lỗi thường gặp (R2-08, R4-05):** `USER_EMAIL_ALREADY_EXISTS` (409), `USER_USERNAME_ALREADY_EXISTS` (409), `VALIDATION_REQUIRED` (400), `VALIDATION_INVALID_FORMAT` (400), `VALIDATION_MIN_LENGTH` (400), `AUTH_EMAIL_SMTP_NOT_CONFIGURED` (503 - SMTP chưa cấu hình, AuthService.cs:141, 628-644), `AUTH_EMAIL_DELIVERY_UNAVAILABLE` (503 - SMTP gửi mail thất bại, AuthService.cs:171).
+  *(Lưu ý F07: Tên trường chính xác là `verificationCodeExpiresAt`, không có trường `deliveryStatus`. Nếu guest quay lại đăng ký cùng email sau khi hết `ResendCooldownSeconds` [60s], server gửi lại OTP mới thay vì khóa suốt 10 phút; đồng thời bảo toàn `Users` chưa xác thực nếu SMTP lỗi).*
+- **Lỗi thường gặp (R2-08, R4-05):** `USER_EMAIL_ALREADY_EXISTS` (409), `USER_USERNAME_ALREADY_EXISTS` (409), `AUTH_EMAIL_OTP_RESEND_TOO_SOON` (409 - trong cooldown 60s), `VALIDATION_REQUIRED` (400), `VALIDATION_MAX_LENGTH` (400), `VALIDATION_INVALID_FORMAT` (400), `VALIDATION_MIN_LENGTH` (400), `AUTH_EMAIL_SMTP_NOT_CONFIGURED` (503 - SMTP chưa cấu hình, AuthService.cs), `AUTH_EMAIL_DELIVERY_UNAVAILABLE` (503 - SMTP gửi mail thất bại, AuthService.cs).
 
 #### 1.2 `POST /api/auth/verify-email`
 - **Trạng thái:** **Đã có code** (`AuthController.VerifyEmail`).
@@ -245,6 +247,7 @@ Bảng đối chiếu bắt buộc giữa ràng buộc API validation, EF Core m
 #### 1.7 `POST /api/auth/logout-all`
 - **Trạng thái:** **Đã có code** (`AuthController.LogoutAll`).
 - **Quyền hạn:** Authenticated (`[Authorize(Policy = AuthPolicies.CanUseUserApp)]`, AuthController.cs:120. Policy yêu cầu claim `permission: "CanUseUserApp"` per AuthorizationExtensions.cs:71-83; thiếu trả 403 `AUTH_PERMISSION_REQUIRED`).
+- **Quy tắc bảo mật:** Thu hồi toàn bộ `RefreshTokens` đang hoạt động và xoay vòng `User.SecurityStamp`, làm mất hiệu lực tức thì mọi JWT access token đã phát hành trước đó (`JwtBearerEvents.OnTokenValidated` kiểm tra `security_stamp`, `!IsDeleted`, `Status == Active`).
 - **Response Data (200 OK) (F07):** `ApiResponse<LogoutAllResponse>` (`{ "revokedTokenCount": 3 }`)
 
 #### 1.8 `GET /api/auth/me`
@@ -293,15 +296,15 @@ Bảng đối chiếu bắt buộc giữa ràng buộc API validation, EF Core m
 - **Request Body (F05 & R2-09):**
   ```json
   {
-    "displayName": "Tom Nguyen", // string, required, không rỗng, độ dài sau trim tối đa 120 ký tự (ProfileService.cs:289, DB storage nvarchar(120))
-    "bio": "New bio", // string?, max 500 ký tự, optional
-    "birthDate": "2000-01-01", // DateOnly?, optional
+    "displayName": "Tom Nguyen", // string, required, không rỗng, độ dài sau trim tối đa 120 ký tự
+    "bio": "New bio", // string?, độ dài sau trim tối đa 500 ký tự, optional
+    "birthDate": "2000-01-01", // DateOnly?, <= ngày UTC hiện tại, optional
     "avatarFileId": "guid-or-null", // Guid?, optional
-    "gender": 1 // byte?, optional (F05)
+    "gender": 1 // byte?, null hoặc 1..3, optional (F05)
   }
   ```
-- **Quy tắc Gắn Avatar (R2-02):** Avatar là tài nguyên cá nhân của người dùng, **tuyệt đối không yêu cầu user phải có active couple** (user độc thân vẫn upload và gắn avatar cho chính mình). Chỉ yêu cầu `file.OwnerUserId == CurrentUserId` và `file.Purpose == Avatar` (hoặc `ProfileAvatar`).
-- **Lỗi (R3-05):** `PROFILE_AVATAR_INVALID_FILE` (400 - ProfileService.cs:84 trả ValidationError, ApiControllerBase:44 ánh xạ HTTP 400), `VALIDATION_REQUIRED` (400), `VALIDATION_MAX_LENGTH` (400).
+- **Quy tắc Gắn Avatar (R2-02) & Realtime Sync:** Avatar là tài nguyên cá nhân của người dùng, **tuyệt đối không yêu cầu user phải có active couple** (user độc thân vẫn upload và gắn avatar cho chính mình). Chỉ yêu cầu `file.OwnerUserId == CurrentUserId` và `file.Purpose == Avatar`. Khi cập nhật làm thay đổi `DisplayName` hoặc `AvatarFileId` của thành viên đang có active couple, server phát realtime event `CoupleStateChanged` cho các thành viên active.
+- **Lỗi (R3-05):** `PROFILE_AVATAR_INVALID_FILE` (400), `VALIDATION_REQUIRED` (400), `VALIDATION_MAX_LENGTH` (400), `VALIDATION_OUT_OF_RANGE` (400 - `birthDate` tương lai hoặc `gender` ngoài `1..3`).
 
 #### 2.3 `POST /api/me/aura-id/regenerate`
 - **Trạng thái:** **Đã có code** (`MeController.RegenerateAuraId`).
@@ -321,7 +324,7 @@ Bảng đối chiếu bắt buộc giữa ràng buộc API validation, EF Core m
     "avatarUrl": "/api/files/guid/content"
   }
   ```
-  *(Lưu ý F07: Tuyệt đối không tự thêm trường `userId` nhằm bảo vệ quyền riêng tư).*
+  *(Lưu ý F07: Tuyệt đối không tự thêm trường `userId` nhằm bảo vệ quyền riêng tư. Chỉ tra cứu các tài khoản `!IsDeleted && Status == Active`; tài khoản bị khóa hoặc xóa mềm trả `404 PROFILE_AURA_ID_NOT_FOUND`).*
 - **Lỗi:** `PROFILE_AURA_ID_NOT_FOUND` (404).
 
 ---
@@ -331,21 +334,21 @@ Bảng đối chiếu bắt buộc giữa ràng buộc API validation, EF Core m
 #### 3.1 `POST /api/couple-invitations`
 - **Trạng thái:** **Đã có code** (`CoupleInvitationsController.Send`).
 - **Quyền hạn:** Authenticated (`[Authorize(Policy = AuthPolicies.CanManageOwnCouple)]`, CoupleInvitationsController.cs:12. Policy yêu cầu claim `permission: "CanManageOwnCouple"`; thiếu trả 403 `AUTH_PERMISSION_REQUIRED`).
-- **Request Body (F02, R4-06):**
+- **Request Body (F02, Migration 09):**
   ```json
   {
-    "receiverAuraId": "AURA-1122", // string, required, không rỗng (!string.IsNullOrWhiteSpace, CoupleInvitationService.cs:29)
-    "message": "Ket doi cung minh nhe!" // string?, optional. (Lưu ý As-Is R4-06: Code As-Is CoupleInvitationService.SendAsync:29 không đọc, không validate giới hạn 500 ký tự và không lưu trường message vào DB)
+    "receiverAuraId": "AURA-1122", // string, required, không rỗng
+    "message": "Ket doi cung minh nhe!" // string?, optional, sau trim tối đa 200 ký tự (lưu vào app.CoupleInvitations.Message)
   }
   ```
-- **Quy tắc (R2-08, R4-06):**
-  - **Receiver Aura ID As-Is (R4-06):** Code As-Is chỉ kiểm tra `string.IsNullOrWhiteSpace(request.ReceiverAuraId)` trả `400 VALIDATION_REQUIRED`. Không có ràng buộc độ dài 7–30 ký tự trong code hiện hữu (đây là đề xuất chưa được duyệt, không thuộc phạm vi triển khai của G02).
-  - **Message As-Is (R4-06):** DTO `SendCoupleInvitationRequest` có thuộc tính `Message`, nhưng code As-Is `CoupleInvitationService.SendAsync:29` hoàn toàn không đọc, không kiểm tra độ dài 500 ký tự và không lưu vào DB. Không tự gán G02 nhiệm vụ mở rộng rule này khi chưa có CR được duyệt.
-  - Không tự mời chính mình (`COUPLE_CANNOT_INVITE_SELF` - 409 Conflict, CoupleInvitationService.cs:67).
-  - Không gửi khi đã có Active couple (`COUPLE_ALREADY_ACTIVE` - 409).
+- **Quy tắc (R2-08, Migration 09):**
+  - `receiverAuraId`: bắt buộc không rỗng (`400 VALIDATION_REQUIRED`); người gửi và người nhận đều phải ở trạng thái `UserStatus.Active && !IsDeleted` (nếu receiver bị khóa/xóa trả `404 PROFILE_AURA_ID_NOT_FOUND`).
+  - `message`: trim khoảng trắng; nếu vượt quá `200` ký tự trả `400 VALIDATION_MAX_LENGTH`. Giá trị được lưu DB, trả trong `CoupleInvitationSummaryResponse.message` và đính kèm trong notification `dataJson`.
+  - Không tự mời chính mình (`COUPLE_CANNOT_INVITE_SELF` - 409 Conflict).
+  - Không gửi khi đã có Active couple (`COUPLE_ALREADY_ACTIVE` - 409; tái kiểm tra bên trong transaction `Serializable` sau `AcquireUserPairLocksAsync`).
   - Không gửi trùng lời mời đang Pending đến cùng một người (`INVITATION_ALREADY_PENDING` - 409).
   - Nếu đối phương đã gửi lời mời đang Pending cho mình, từ chối (`INVITATION_REVERSE_PENDING_EXISTS` - 409).
-- **Response Data (201 Created) (R2-08):** `ApiResponse<CoupleInvitationSummaryResponse>` (khớp `StatusCodes.Status201Created` trong CoupleInvitationsController.cs:28).
+- **Response Data (201 Created) (R2-08):** `ApiResponse<CoupleInvitationSummaryResponse>` (gồm trường `message?: string`).
 
 #### 3.2 `GET /api/couple-invitations`
 - **Trạng thái:** **Đã có code** (`CoupleInvitationsController.List`).
@@ -483,9 +486,15 @@ Bảng đối chiếu bắt buộc giữa ràng buộc API validation, EF Core m
 - **Response Data (200 OK):** `ApiResponse<CoupleDetailResponse>`
 
 #### 4.11 `GET /api/couples/{coupleId}/disconnection-requests` (Route mới chốt D01)
-- **Trạng thái:** **Planned** (Owner: **G02**).
+- **Trạng thái:** **Đã có code** (`CouplesController.GetDisconnectionRequests`).
 - **Quyền hạn:** User phải là thành viên hoặc cựu thành viên của `coupleId`.
 - **Response Data (200 OK) (F08):** `ApiResponse<PagedResult<CoupleDisconnectionRequestResponse>>` (dùng `totalItems`).
+
+#### 4.12 G09 Home Hero Background & Partner Sync APIs (3 Endpoints)
+- *(State retrieval)* `GET /api/dashboard`: Trả về `heroBackgroundUrl` và `pendingHeroSync` (`DashboardHeroSyncRequestResponse`) riêng của thành viên hiện tại (`CoupleMembers.HeroBackgroundFileId`) kèm yêu cầu đồng bộ `CoupleHeroSyncRequests` đang `Pending` (nếu có).
+- `POST /api/couples/current/hero-background`: Body `{ "fileId": "guid" }` (`FilePurpose.CoupleHeroBackground`). Chỉ cập nhật ảnh nền cho phía người upload ngay lập tức, chuyển sang `Superseded` các yêu cầu sync cũ còn `Pending`, tạo bản ghi `CoupleHeroSyncRequests` mới gửi tới partner, bắn notification + SignalR `HeroBackgroundChanged`.
+- `POST /api/couples/current/hero-background/sync-requests/{requestId}/respond`: Body `{ "approve": true|false }`. Chỉ `TargetUserId` mới được phản hồi (`403 COUPLE_HERO_SYNC_TARGET_ONLY`); chỉ áp dụng khi `Pending` (`409 COUPLE_HERO_SYNC_NOT_PENDING`). `approve: true` đồng bộ `HeroBackgroundFileId` sang partner; `approve: false` giữ nguyên ảnh hiện tại của partner.
+- `DELETE /api/couples/current/hero-background`: Xóa ảnh nền riêng của người gọi về mặc định (`null`) mà không ghi đè ảnh của partner, đồng thời chuyển sang `Superseded` đề xuất sync đang mở do người gọi đề xuất.
 
 ---
 
@@ -678,16 +687,16 @@ Bảng đối chiếu toàn diện giữa Actor, Thao tác, Cài đặt `AllowPa
 > `child.DatePlanId == plan.Id` VÀ `plan.CoupleId == couple.Id`.  
 > Nếu ID con không thuộc plan hoặc plan không thuộc couple của user, lập tức trả `404 Not Found` tương ứng.
 
-#### 9.2 Danh mục Endpoints Date Planner
-- `GET /api/date-plans`: Query phân trang (`totalItems`), lọc status, coupleId.
-- `POST /api/date-plans`: Tạo plan với `title` (max 200), `description` (max 2000), `plannedAt` (UTC), `locationName` (max 250), `budgetAmount` (decimal > 0) và `currencyCode` (char(3)) cùng có hoặc cùng null, status là `Draft` hoặc `Planned`.
-- `GET /api/date-plans/{id}`: Trả full plan, activities, checklist, và diary notes hợp lệ theo quyền.
-- `PUT /api/date-plans/{id}`: Sửa plan (chỉ ở Draft/Planned). Partner bị chặn `403 DATE_PLAN_PARTNER_EDIT_DISABLED` nếu setting tắt.
+#### 9.2 Danh mục Endpoints Date Planner (bao gồm G09 Multi-Locations & G10 Piggy Sync)
+- `GET /api/date-plans`: Query phân trang (`totalItems`), lọc status, coupleId. Trả thêm `locations: string[]` và `linkedPiggyGoal?: LinkedPiggyGoalSummary`.
+- `POST /api/date-plans`: Tạo plan với `title` (max 200), `description` (max 2000), `plannedAt` (UTC), `locationName` (max 250), `locations` (danh sách điểm dừng `DatePlanLocations`, max 250 ký tự/mục), `budgetAmount` (decimal > 0) và `currencyCode` (char(3)) cùng có hoặc cùng null, status là `Draft` hoặc `Planned`. Khi có `budgetAmount` + `currencyCode`, tự động tạo `PiggyBankGoal` đồng bộ liên kết (`DatePlanId = plan.Id`, `TargetAmount = budgetAmount`, `TargetDate = localDate`).
+- `GET /api/date-plans/{id}`: Trả full plan, activities, checklist, diary notes hợp lệ theo quyền, `locations`, và `linkedPiggyGoal`.
+- `PUT /api/date-plans/{id}`: Sửa plan (chỉ ở Draft/Planned). Partner bị chặn `403 DATE_PLAN_PARTNER_EDIT_DISABLED` nếu setting tắt. Đồng bộ cập nhật `locations` và `linkedPiggyGoal` (`Name`, `TargetAmount`, `TargetDate`, mở lại `Completed -> Active` nếu tăng `budgetAmount > CurrentAmount`). Từ chối `409 PIGGY_GOAL_CURRENCY_LOCKED` nếu đổi currency khi đã có giao dịch; `409 PIGGY_GOAL_HAS_TRANSACTIONS` nếu xóa budget khi đã có số dư/giao dịch; `409 DATE_PLAN_BUDGET_BELOW_PIGGY_CURRENT_AMOUNT` nếu hạ `budgetAmount < linkedGoal.CurrentAmount`.
 - `POST /api/date-plans/{id}/status`: Chuyển trạng thái theo đúng State Machine D05 (R2-03 & R2-04):
   - Draft ➔ Planned, Cancelled, Archived.
   - Planned ➔ Done, Cancelled, Archived.
   - Done ➔ Archived.
-  - Cancelled ➔ Archived (R2-04: Cho phép đóng lưu trữ kế hoạch đã hủy).
+  - Cancelled ➔ Archived (R2-04: Cho phép đóng lưu trữ kế hoạch đã hủy; giữ nguyên `CancelledAt` để mở khóa hoàn tiền trên Piggy Goal liên kết).
   - Archived ➔ Không thể chuyển tiếp (Terminal state: trả `409 DATE_PLAN_INVALID_STATUS_TRANSITION`).
   - Partner chuyển status phải kiểm tra setting: nếu `CoupleSettings.AllowPartnerEditDatePlan == false` ➔ trả `403 DATE_PLAN_PARTNER_EDIT_DISABLED` (R2-03).
 - `POST /api/date-plans/{id}/activities`: Thêm activity với `startTime` (HH:mm:ss), `endTime` (HH:mm:ss, >= startTime, không qua đêm), `title` (max 180 - F10), `description` (max 1000), `locationName` (max 250). Partner kiểm tra setting (403 nếu tắt).
@@ -716,34 +725,36 @@ Bảng đối chiếu toàn diện giữa Actor, Thao tác, Cài đặt `AllowPa
 
 #### 10.2 `GET /api/piggy-bank/goals/{id}` (Route mới chốt D06)
 - **Trạng thái:** **Planned** (Owner: **G06**).
-- **Response Data (200 OK):** `ApiResponse<PiggyBankGoalDetailResponse>` (kèm `rowVersion` Base64).
+- **Response Data (200 OK):** `ApiResponse<PiggyBankGoalDetailResponse>` (kèm `rowVersion` Base64, và nếu liên kết DatePlan thì kèm `datePlanId`, `datePlanTitle`, `datePlanStatus`, `datePlanCancelledAt` chuẩn UTC `'Z'`).
 
 #### 10.3 `POST /api/piggy-bank/goals`
-- **Trạng thái:** **Planned** (Owner: **G06**).
-- **Request Body (F10):**
+- **Trạng thái:** **Đã có code** (`PiggyBankController.CreateGoal`).
+- **Request Body (G10):**
   ```json
   {
-    "name": "Tiet kiem mua xe", // string, 1-180 ký tự, required (F10)
+    "name": "Tiet kiem mua xe", // string, 1-200 ký tự (PiggyBankGoal.MaxNameLength = 200), required
     "targetAmount": 50000000.00, // decimal, > 0, required
     "currencyCode": "VND", // string, đúng 3 ký tự hoa, required
     "targetDate": "2027-01-01" // DateOnly?, optional
   }
   ```
-- **Response Data (201 Created):** `ApiResponse<PiggyBankGoalDetailResponse>` (`CurrentAmount = 0`, `Status = Active`).
+- **Response Data (201 Created):** `ApiResponse<PiggyBankGoalDetailResponse>` (`CurrentAmount = 0`, `Status = Active`, kèm `datePlanId`, `datePlanTitle`, `datePlanStatus`, `datePlanCancelledAt`).
 
 #### 10.4 `PUT /api/piggy-bank/goals/{id}`
-- **Trạng thái:** **Planned** (Owner: **G06**).
-- **Request Body (F10 & F14):**
+- **Trạng thái:** **Đã có code** (`PiggyBankController.UpdateGoal`).
+- **Request Body (G10 & F14):**
   ```json
   {
-    "name": "Tiet kiem mua xe moi", // string, 1-180 ký tự, required (F10)
-    "targetAmount": 60000000.00, // decimal, > 0, required
+    "name": "Tiet kiem mua xe moi", // string, 1-200 ký tự, required
+    "targetAmount": 60000000.00, // decimal, > 0, required (>= CurrentAmount)
     "currencyCode": "VND", // string, đúng 3 ký tự hoa, optional/required (F14)
     "targetDate": "2027-06-01", // DateOnly?, optional
     "expectedRowVersion": "AAAAAAAAB9M=" // string Base64, required
   }
   ```
-- **Quy tắc Đổi Currency (F14):**
+- **Quy tắc Đổi Currency, Target & Liên kết DatePlan (F14 & G10):**
+  - **Single Source of Truth (G10):** Nếu goal đang liên kết với DatePlan ở trạng thái `Draft` hoặc `Planned`, từ chối sửa/archive trực tiếp với `409 PIGGY_GOAL_LINKED_TO_ACTIVE_DATE_PLAN`.
+  - **Chặn hạ target dưới số dư:** Nếu `targetAmount < CurrentAmount`, từ chối với `409 PIGGY_TARGET_BELOW_CURRENT_AMOUNT`.
   - **Khi sổ ledger chưa có giao dịch nào (`Transactions.Count == 0`):** Cho phép cập nhật `currencyCode` (F14).
   - **Khi sổ ledger đã có ít nhất 1 giao dịch (`Transactions.Count > 0`):** `currencyCode` bị KHÓA BẤT BIẾN. Mọi hành vi cố tình đổi currency bị từ chối với `409 PIGGY_GOAL_CURRENCY_LOCKED` (F14).
   - Kiểm tra `expectedRowVersion`. Lệch trả `409 PIGGY_GOAL_CONCURRENCY_CONFLICT`.
@@ -774,7 +785,7 @@ Bảng đối chiếu toàn diện giữa Actor, Thao tác, Cài đặt `AllowPa
   - **Khóa dòng & Concurrency:** Khóa dòng Goal, kiểm tra `expectedRowVersion`. Lệch trả `409 PIGGY_GOAL_CONCURRENCY_CONFLICT`.
   - **Kiểm tra Goal Lưu trữ:** Nếu Goal `Archived` ➔ trả `409 PIGGY_GOAL_ARCHIVED`.
   - **Quy tắc Option `AllowCompletedGoalTransaction` (mặc định: `false`):**
-    - Nếu `false`: Chặn mọi giao dịch (Contribution, Withdrawal, Adjustment) trên Goal đã `Completed` với lỗi `409 PIGGY_GOAL_COMPLETED_TRANSACTION_BLOCKED`.
+    - Nếu `false`: Chặn mọi giao dịch trên Goal đã `Completed` với lỗi `409 PIGGY_GOAL_COMPLETED_TRANSACTION_BLOCKED` — **ngoại trừ** giao dịch giảm (`Withdrawal` hoặc `Adjustment Decrease`) trên goal liên kết với DatePlan có trạng thái `Cancelled` hoặc `Archived` nhưng từng bị hủy (`CancelledAt != null`) để cho phép rút hoàn tiền.
     - Nếu `true`: Cho phép tiếp tục giao dịch trên Goal đã `Completed`.
   - **Thuật toán Tính toán Delta và Số dư Mới (`newBalance = CurrentAmount + delta`):**
     - `Contribution`: `delta = +amount` (`amount > 0`).
@@ -872,6 +883,9 @@ Bảng đối chiếu toàn diện giữa Actor, Thao tác, Cài đặt `AllowPa
      - Trả lỗi ngay lập tức `409 COMMON_CONFLICT` (hoặc `COMMON_IDEMPOTENCY_KEY_REUSE_PAYLOAD_MISMATCH`).
    - **Chưa tồn tại Key:** Tiến hành thực thi nghiệp vụ bình thường.
 
+- **CORS Header:** `FrontendCorsPolicy` expose header `X-Cache-Lookup` để FE đọc được trạng thái `HIT-IDEMPOTENT` khi chạy cross-origin.
+- **Audit HTTP Metadata:** `AuditWriter` tự động lấy `CorrelationId`, `RequestPath`, `HttpMethod`, `IpAddress`, `UserAgent` từ `IHttpContextAccessor` nếu caller không truyền thủ công.
+
 ---
 
 ## 6. Đặc tả Notification & Audit Log Baseline (D09, F15)
@@ -923,7 +937,8 @@ public enum FilePurpose : byte
 {
     Avatar = 1,
     MemoryImage = 2,
-    DatePlanCover = 3
+    DatePlanCover = 3,
+    CoupleHeroBackground = 4
 }
 
 public interface IFileStorageService
@@ -974,8 +989,9 @@ public interface IFileStorageService
 | **04** | `docs/DB/migrations/2026-11-20-04-g04-food-roulette.sql` | **G04** | **Quy trình Migration Script 04 (R2-06):**<br>1. Thêm cột: `ALTER TABLE app.FoodRouletteSpins ADD SelectedFoodItemNameSnapshot NVARCHAR(150) NULL;`<br>2. Preflight backfill snapshot: `UPDATE s SET s.SelectedFoodItemNameSnapshot = f.Name FROM app.FoodRouletteSpins s INNER JOIN app.FoodItems f ON s.SelectedFoodItemId = f.Id WHERE s.SelectedFoodItemNameSnapshot IS NULL;`<br>3. Alter NOT NULL: `ALTER TABLE app.FoodRouletteSpins ALTER COLUMN SelectedFoodItemNameSnapshot NVARCHAR(150) NOT NULL;`<br>4. Thêm filtered unique index trên `app.FoodItems`: `UX_FoodItems_Couple_Name` trên `(CoupleId, Name) WHERE IsDeleted = 0` (case-insensitive, max length 150 - R2-06). |
 | **05** | `docs/DB/migrations/2026-11-20-05-g05-date-planner.sql` | **G05** | - Bổ sung vào `app.DatePlans`: `BudgetAmount DECIMAL(18,2) NULL`, `CurrencyCode NVARCHAR(3) NULL`.<br>- **Sửa F17 (Check Budget loại trừ UNKNOWN):**<br>```sql<br>CONSTRAINT CK_DatePlans_Budget CHECK (<br>    CASE <br>        WHEN BudgetAmount IS NULL AND CurrencyCode IS NULL THEN 1<br>        WHEN BudgetAmount IS NOT NULL AND CurrencyCode IS NOT NULL <br>             AND BudgetAmount > 0 AND LEN(TRIM(CurrencyCode)) = 3 THEN 1<br>        ELSE 0<br>    END = 1<br>)<br>``` |
 | **06** | `docs/DB/migrations/2026-11-20-06-g06-piggy-bank.sql` | **G06** | - Bổ sung vào `app.PiggyBankTransactions`: `AdjustmentDirection TINYINT NULL`.<br>- **Sửa F17 (Check Adjustment loại trừ UNKNOWN):**<br>```sql<br>CONSTRAINT CK_PiggyBankTransactions_Adjustment CHECK (<br>    CASE <br>        WHEN Type = 3 THEN <br>            CASE <br>                WHEN AdjustmentDirection IN (1, 2) <br>                     AND Note IS NOT NULL <br>                     AND LEN(LTRIM(RTRIM(Note))) > 0 THEN 1 <br>                ELSE 0 <br>            END<br>        ELSE <br>            CASE <br>                WHEN AdjustmentDirection IS NULL THEN 1 <br>                ELSE 0 <br>            END<br>    END = 1<br>)<br>``` |
-| **05** | `docs/DB/migrations/2026-11-20-05-g05-date-planner.sql` | **G05** | - Bổ sung vào `app.DatePlans`: `BudgetAmount DECIMAL(18,2) NULL`, `CurrencyCode NVARCHAR(3) NULL`.<br>- **Sửa F17 (Check Budget loại trừ UNKNOWN):**<br>```sql<br>CONSTRAINT CK_DatePlans_Budget CHECK (<br>    CASE <br>        WHEN BudgetAmount IS NULL AND CurrencyCode IS NULL THEN 1<br>        WHEN BudgetAmount IS NOT NULL AND CurrencyCode IS NOT NULL <br>             AND BudgetAmount > 0 AND LEN(TRIM(CurrencyCode)) = 3 THEN 1<br>        ELSE 0<br>    END = 1<br>)<br>``` |
-| **06** | `docs/DB/migrations/2026-11-20-06-g06-piggy-bank.sql` | **G06** | - Bổ sung vào `app.PiggyBankTransactions`: `AdjustmentDirection TINYINT NULL`.<br>- **Sửa F17 (Check Adjustment loại trừ UNKNOWN):**<br>```sql<br>CONSTRAINT CK_PiggyBankTransactions_Adjustment CHECK (<br>    CASE <br>        WHEN Type = 3 THEN <br>            CASE <br>                WHEN AdjustmentDirection IN (1, 2) <br>                     AND Note IS NOT NULL <br>                     AND LEN(LTRIM(RTRIM(Note))) > 0 THEN 1 <br>                ELSE 0 <br>            END<br>        ELSE <br>            CASE <br>                WHEN AdjustmentDirection IS NULL THEN 1 <br>                ELSE 0 <br>            END<br>    END = 1<br>)<br>``` |
+| **07** | `docs/DB/migrations/2026-11-29-07-g09-hero-sync-and-dateplan-locations.sql` | **G09** | - Bổ sung `HeroBackgroundFileId` vào `app.CoupleMembers` + FK `FK_CoupleMembers_HeroBackgroundFile`.<br>- Tạo bảng `app.CoupleHeroSyncRequests` + filtered unique index `UX_CoupleHeroSyncRequests_Couple_Pending` (`Status = 1`).<br>- Tạo bảng `app.DatePlanLocations` + backfill từ `app.DatePlans.LocationName`. |
+| **08** | `docs/DB/migrations/2026-11-29-08-g10-piggy-dateplan-sync.sql` | **G10** | - Mở rộng `app.PiggyBankGoals.Name` thành `NVARCHAR(200) NOT NULL` (khớp `PiggyBankGoal.MaxNameLength = 200`).<br>- Bổ sung `DatePlanId UNIQUEIDENTIFIER NULL` vào `app.PiggyBankGoals` + FK `FK_PiggyBankGoals_DatePlans` + filtered unique index `UX_PiggyBankGoals_DatePlanId`. |
+| **09** | `docs/DB/migrations/2026-12-05-09-security-stamp-invitation-message-dateplan-cancelled.sql` | **BE Fix** | - Bổ sung `SecurityStamp NVARCHAR(64) NOT NULL` (default GUID hex) vào `app.Users`.<br>- Bổ sung `Message NVARCHAR(200) NULL` vào `app.CoupleInvitations`.<br>- Bổ sung `CancelledAt DATETIME2 NULL` vào `app.DatePlans` + backfill cho các plan `Status = 4`. |
 
 > **Phân định trách nhiệm G01 vs G07:** Toàn bộ cột cài đặt thông báo (`EnableCoupleInvitations`, `EnableCoupleDisconnection`) và bảng thông báo/audit mở rộng do **G01** tạo ở Script 01. **G07 không tạo thêm script trùng lặp**.
 

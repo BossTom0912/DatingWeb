@@ -1,4 +1,6 @@
+using System.IdentityModel.Tokens.Jwt;
 using System.Text;
+using DatingWeb.Application.Auth;
 using DatingWeb.Application.Common;
 using DatingWeb.Contracts.Common;
 using DatingWeb.Infrastructure.Auth;
@@ -49,6 +51,24 @@ public static class AuthorizationExtensions
                         }
 
                         return Task.CompletedTask;
+                    },
+                    OnTokenValidated = async context =>
+                    {
+                        var rawUserId = context.Principal?.FindFirst(JwtRegisteredClaimNames.Sub)?.Value;
+                        var securityStamp = context.Principal?.FindFirst(AuthClaimTypes.SecurityStamp)?.Value;
+
+                        if (!Guid.TryParse(rawUserId, out var userId) || string.IsNullOrWhiteSpace(securityStamp))
+                        {
+                            context.Fail("Access token security stamp is missing or invalid.");
+                            return;
+                        }
+
+                        var validator = context.HttpContext.RequestServices.GetRequiredService<IUserSessionSecurityValidator>();
+                        var isValid = await validator.IsSessionValidAsync(userId, securityStamp, context.HttpContext.RequestAborted);
+                        if (!isValid)
+                        {
+                            context.Fail("Access token has been revoked or user account is inactive.");
+                        }
                     },
                     OnChallenge = async context =>
                     {

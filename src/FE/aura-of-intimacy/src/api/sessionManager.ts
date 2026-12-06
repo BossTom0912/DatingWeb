@@ -33,6 +33,7 @@ class SessionContextManager {
   private currentAuthUserId: string | null = null;
   private coupleScopeKey = 'none';
   private readonly activeControllers = new Set<AbortController>();
+  private readonly authControllers = new Set<AbortController>();
   private readonly blobUrlsToRevoke = new Set<string>();
   private readonly blobCache = new Map<string, { blobUrl: string; generation: number; refCount: number }>();
   private readonly inFlightBlobs = new Map<
@@ -97,14 +98,20 @@ class SessionContextManager {
     return this.generation;
   }
 
-  createTrackedAbortController(externalSignal?: AbortSignal): {
+  createTrackedAbortController(
+    externalSignal?: AbortSignal,
+    abortOnContextInvalidation = true,
+  ): {
     controller: AbortController;
     cleanup: () => void;
     generation: number;
   } {
     const controller = new AbortController();
     const generation = this.generation;
-    this.activeControllers.add(controller);
+    this.authControllers.add(controller);
+    if (abortOnContextInvalidation) {
+      this.activeControllers.add(controller);
+    }
 
     const onExternalAbort = () => controller.abort();
     if (externalSignal) {
@@ -117,6 +124,7 @@ class SessionContextManager {
 
     const cleanup = () => {
       this.activeControllers.delete(controller);
+      this.authControllers.delete(controller);
       if (externalSignal) {
         externalSignal.removeEventListener('abort', onExternalAbort);
       }
@@ -164,6 +172,14 @@ class SessionContextManager {
     localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
     this.refreshPromise = null;
     this.coupleScopeKey = 'none';
+    for (const controller of this.authControllers) {
+      try {
+        controller.abort();
+      } catch {
+        // Ignore abort errors
+      }
+    }
+    this.authControllers.clear();
     this.invalidateContext(notifyReason ?? 'auth-cleared');
     if (notifyReason && this.sessionExpiredListener) {
       this.sessionExpiredListener(notifyReason);

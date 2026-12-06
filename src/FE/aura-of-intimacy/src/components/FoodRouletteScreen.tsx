@@ -90,6 +90,10 @@ export default function FoodRouletteScreen({
   const [categories, setCategories] = useState<FoodCategoryResponse[]>([]);
   const [serverItems, setServerItems] = useState<FoodItemResponse[]>([]);
   const [spinHistory, setSpinHistory] = useState<FoodRouletteSpinHistoryResponse[]>([]);
+  const [spinPage, setSpinPage] = useState(1);
+  const [spinHasNext, setSpinHasNext] = useState(false);
+  const [spinTotal, setSpinTotal] = useState(0);
+  const [isLoadingMoreSpins, setIsLoadingMoreSpins] = useState(false);
   const [selectedSpinCategoryId, setSelectedSpinCategoryId] = useState<string>('');
   const [spinNote, setSpinNote] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -120,6 +124,9 @@ export default function FoodRouletteScreen({
     setServerItems([]);
     setCategories([]);
     setSpinHistory([]);
+    setSpinPage(1);
+    setSpinHasNext(false);
+    setSpinTotal(0);
     setWinningFood(null);
     setShowResultModal(false);
     setPendingSpinAttempt(null);
@@ -140,6 +147,21 @@ export default function FoodRouletteScreen({
     };
   }, []);
 
+  const mergeUniqueSpinsById = (
+    existing: FoodRouletteSpinHistoryResponse[],
+    incoming: FoodRouletteSpinHistoryResponse[],
+  ) => {
+    const seen = new Set(existing.map((s) => s.id));
+    const merged = [...existing];
+    for (const item of incoming) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        merged.push(item);
+      }
+    }
+    return merged;
+  };
+
   const loadFoodData = async () => {
     if (!canQueryServer) return;
     const gen = sessionManager.getGeneration();
@@ -155,12 +177,41 @@ export default function FoodRouletteScreen({
       setCategories(cats);
       setServerItems(items);
       setSpinHistory(spins.items);
+      setSpinPage(spins.pageNumber);
+      setSpinHasNext(spins.hasNextPage);
+      setSpinTotal(spins.totalItems);
     } catch (err) {
       if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
       setError(formatApiErrorMessage(err, 'Không thể tải dữ liệu Vòng Quay Ẩm Thực.'));
     } finally {
       if (gen === sessionManager.getGeneration()) {
         setIsLoading(false);
+      }
+    }
+  };
+
+  const loadMoreSpins = async () => {
+    if (!canQueryServer) return;
+    const gen = sessionManager.getGeneration();
+    setIsLoadingMoreSpins(true);
+    setError(null);
+    try {
+      const spins = await foodApi.listSpins({
+        coupleId: selectedCoupleId ?? undefined,
+        pageNumber: spinPage + 1,
+        pageSize: 10,
+      });
+      if (gen !== sessionManager.getGeneration()) return;
+      setSpinHistory((prev) => mergeUniqueSpinsById(prev, spins.items));
+      setSpinPage(spins.pageNumber);
+      setSpinHasNext(spins.hasNextPage);
+      setSpinTotal(spins.totalItems);
+    } catch (err) {
+      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
+      setError(formatApiErrorMessage(err, 'Không thể tải thêm lịch sử quay.'));
+    } finally {
+      if (gen === sessionManager.getGeneration()) {
+        setIsLoadingMoreSpins(false);
       }
     }
   };
@@ -318,6 +369,9 @@ export default function FoodRouletteScreen({
       });
       if (gen === sessionManager.getGeneration()) {
         setSpinHistory(latestSpins.items);
+        setSpinPage(latestSpins.pageNumber);
+        setSpinHasNext(latestSpins.hasNextPage);
+        setSpinTotal(latestSpins.totalItems);
       }
     } catch (err) {
       if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
@@ -984,6 +1038,7 @@ export default function FoodRouletteScreen({
               <div className="bg-surface-container-high p-6 rounded-3xl shadow-sm border border-outline-variant/20 flex-1 space-y-3">
                 <h4 className="font-headline text-lg font-bold text-primary flex items-center gap-1.5">
                   <History className="w-5 h-5 text-primary" /> Lịch sử quay gần đây
+                  {spinTotal > 0 ? ` (${spinHistory.length}/${spinTotal})` : ''}
                 </h4>
                 {spinHistory.length === 0 ? (
                   <p className="font-body text-xs text-on-surface-variant">Chưa có lượt quay nào được lưu.</p>
@@ -1005,6 +1060,18 @@ export default function FoodRouletteScreen({
                         )}
                       </div>
                     ))}
+                    {spinHasNext && (
+                      <button
+                        type="button"
+                        disabled={isLoading || isLoadingMoreSpins}
+                        onClick={() => void loadMoreSpins()}
+                        className="w-full rounded-full border border-outline-variant bg-white py-2 text-xs font-bold text-primary hover:bg-primary-container/20 disabled:opacity-50 cursor-pointer"
+                      >
+                        {isLoadingMoreSpins
+                          ? 'Đang tải thêm...'
+                          : `Xem thêm (${Math.max(1, spinTotal - spinHistory.length)} lượt)`}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

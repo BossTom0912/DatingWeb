@@ -3,11 +3,17 @@ using System.Text.Json.Nodes;
 using DatingWeb.Application.Common;
 using DatingWeb.Domain.Entities;
 using DatingWeb.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Http;
 
 namespace DatingWeb.Infrastructure.Common;
 
 public sealed class AuditWriter : IAuditWriter
 {
+    private const string CorrelationIdItemKey = "DatingWeb.Audit.CorrelationId";
+    private const int MaxRequestPathLength = 500;
+    private const int MaxHttpMethodLength = 10;
+    private const int MaxIpAddressLength = 64;
+    private const int MaxUserAgentLength = 500;
     private static readonly HashSet<string> ExactSensitiveKeys = new(StringComparer.OrdinalIgnoreCase)
     {
         "code",
@@ -46,11 +52,16 @@ public sealed class AuditWriter : IAuditWriter
 
     private readonly DatingWebDbContext _dbContext;
     private readonly TimeProvider _timeProvider;
+    private readonly IHttpContextAccessor? _httpContextAccessor;
 
-    public AuditWriter(DatingWebDbContext dbContext, TimeProvider timeProvider)
+    public AuditWriter(
+        DatingWebDbContext dbContext,
+        TimeProvider timeProvider,
+        IHttpContextAccessor? httpContextAccessor = null)
     {
         _dbContext = dbContext;
         _timeProvider = timeProvider;
+        _httpContextAccessor = httpContextAccessor;
     }
 
     public void Stage(
@@ -67,6 +78,23 @@ public sealed class AuditWriter : IAuditWriter
         string? ipAddress = null,
         string? userAgent = null)
     {
+        var httpContext = _httpContextAccessor?.HttpContext;
+        if (httpContext is not null)
+        {
+            correlationId ??= ResolveCorrelationId(httpContext);
+            requestPath ??= NormalizeAndTruncate(httpContext.Request.Path.Value, MaxRequestPathLength);
+            httpMethod ??= NormalizeAndTruncate(httpContext.Request.Method, MaxHttpMethodLength);
+            ipAddress ??= NormalizeAndTruncate(httpContext.Connection.RemoteIpAddress?.ToString(), MaxIpAddressLength);
+            userAgent ??= NormalizeAndTruncate(httpContext.Request.Headers.UserAgent.ToString(), MaxUserAgentLength);
+        }
+        else
+        {
+            requestPath = NormalizeAndTruncate(requestPath, MaxRequestPathLength);
+            httpMethod = NormalizeAndTruncate(httpMethod, MaxHttpMethodLength);
+            ipAddress = NormalizeAndTruncate(ipAddress, MaxIpAddressLength);
+            userAgent = NormalizeAndTruncate(userAgent, MaxUserAgentLength);
+        }
+
         var sanitizedOld = SanitizeJson(oldValueJson);
         var sanitizedNew = SanitizeJson(newValueJson);
 
@@ -86,6 +114,43 @@ public sealed class AuditWriter : IAuditWriter
             _timeProvider.GetUtcNow().UtcDateTime);
 
         _dbContext.AuditLogs.Add(auditLog);
+    }
+
+    private static Guid ResolveCorrelationId(HttpContext httpContext)
+    {
+        if (httpContext.Items.TryGetValue(CorrelationIdItemKey, out var existing) && existing is Guid existingGuid)
+        {
+            return existingGuid;
+        }
+
+        Guid resolved;
+        if (httpContext.Request.Headers.TryGetValue("X-Correlation-Id", out var headerValues)
+            && Guid.TryParse(headerValues.FirstOrDefault(), out var headerGuid))
+        {
+            resolved = headerGuid;
+        }
+        else if (Guid.TryParse(httpContext.TraceIdentifier, out var traceGuid))
+        {
+            resolved = traceGuid;
+        }
+        else
+        {
+            resolved = Guid.NewGuid();
+        }
+
+        httpContext.Items[CorrelationIdItemKey] = resolved;
+        return resolved;
+    }
+
+    private static string? NormalizeAndTruncate(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var trimmed = value.Trim();
+        return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
     }
 
     public static string? SanitizeJson(string? json)

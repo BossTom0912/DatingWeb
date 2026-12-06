@@ -15,6 +15,23 @@ import { sessionManager } from '../api/sessionManager';
 import { NotificationResponse, NotificationSettingsResponse } from '../api/types';
 import { formatUtcDateTime } from '../utils/dateTime';
 
+interface NotificationDataPayload {
+  invitationId?: string;
+  requestId?: string;
+  coupleId?: string;
+  heroSyncRequestId?: string;
+  message?: string | null;
+}
+
+function parseNotificationPayload(dataJson?: string | null): NotificationDataPayload | null {
+  if (!dataJson) return null;
+  try {
+    return JSON.parse(dataJson) as NotificationDataPayload;
+  } catch {
+    return null;
+  }
+}
+
 interface NotificationsPanelProps {
   isOpen: boolean;
   onClose: () => void;
@@ -190,26 +207,17 @@ export default function NotificationsPanel({
     if (!notification.isRead) {
       await handleMarkAsRead(notification);
     }
-    if (notification.dataJson) {
-      try {
-        const parsed = JSON.parse(notification.dataJson) as {
-          invitationId?: string;
-          requestId?: string;
-          coupleId?: string;
-          heroSyncRequestId?: string;
-        };
-        if (parsed.heroSyncRequestId) {
-          onClose();
-          onNavigateFromNotification('dashboard');
-          return;
-        }
-        if (parsed.invitationId || parsed.requestId || parsed.coupleId) {
-          onClose();
-          onNavigateFromNotification('pairing');
-          return;
-        }
-      } catch {
-        // Ignore malformed dataJson
+    const parsed = parseNotificationPayload(notification.dataJson);
+    if (parsed) {
+      if (parsed.heroSyncRequestId) {
+        onClose();
+        onNavigateFromNotification('dashboard');
+        return;
+      }
+      if (parsed.invitationId || parsed.requestId || parsed.coupleId) {
+        onClose();
+        onNavigateFromNotification('pairing');
+        return;
       }
     }
   };
@@ -382,7 +390,13 @@ export default function NotificationsPanel({
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {items.map((n) => (
+                  {items.map((n) => {
+                    const payload = parseNotificationPayload(n.dataJson);
+                    const attachedMessage =
+                      typeof payload?.message === 'string' && payload.message.trim().length > 0
+                        ? payload.message.trim()
+                        : null;
+                    return (
                     <article
                       key={n.id}
                       className={`rounded-2xl border p-4 transition ${
@@ -408,6 +422,11 @@ export default function NotificationsPanel({
                           <p className="mt-1 font-body text-xs text-on-surface leading-relaxed">
                             {n.message}
                           </p>
+                          {attachedMessage && (
+                            <p className="mt-1.5 rounded-lg bg-white/80 px-2.5 py-1.5 text-xs italic text-on-surface border border-outline-variant/20">
+                              “{attachedMessage}”
+                            </p>
+                          )}
                           <p className="mt-2 font-body text-[10px] font-semibold text-on-surface-variant/75">
                             Lúc {formatUtcDateTime(n.createdAt)}
                             {n.readAt ? ` • Đã đọc ${formatUtcDateTime(n.readAt)}` : ''}
@@ -427,7 +446,8 @@ export default function NotificationsPanel({
                         )}
                       </div>
                     </article>
-                  ))}
+                    );
+                  })}
 
                   {hasNextPage && (
                     <button

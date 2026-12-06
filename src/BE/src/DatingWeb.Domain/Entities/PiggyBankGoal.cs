@@ -61,7 +61,8 @@ public sealed class PiggyBankGoal : Entity
         DateOnly? targetDate,
         bool hasTransactions,
         DateTime updatedAtUtc,
-        bool allowReopenCompletedGoal = false)
+        bool allowReopenCompletedGoal = false,
+        bool allowTargetBelowCurrentAmount = false)
     {
         if (IsDeleted)
         {
@@ -80,6 +81,11 @@ public sealed class PiggyBankGoal : Entity
         if (hasTransactions && !string.Equals(CurrencyCode, normalizedCurrency, StringComparison.Ordinal))
         {
             throw new InvalidOperationException("Currency code cannot be changed after transactions exist.");
+        }
+
+        if (!allowTargetBelowCurrentAmount && targetAmount < CurrentAmount)
+        {
+            throw new InvalidOperationException("Target amount cannot be lower than current saved amount.");
         }
 
         Name = trimmedName;

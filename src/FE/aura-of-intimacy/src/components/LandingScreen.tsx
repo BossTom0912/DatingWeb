@@ -42,6 +42,69 @@ import AuthImage from './AuthImage';
 type AuthMode = 'connect' | 'login' | 'register' | 'verify';
 type Notice = { tone: 'error' | 'success'; text: string } | null;
 
+const PENDING_OTP_STORAGE_KEY = 'aura_pending_otp_v1';
+const INVITATION_PAGE_SIZE = 20;
+const DISCONNECTION_HISTORY_PAGE_SIZE = 10;
+
+interface PendingOtpSession {
+  email: string;
+  expiresAt: string;
+  resendAvailableAt: number;
+  stayOnRegister?: boolean;
+}
+
+function loadPendingOtpSession(): PendingOtpSession | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_OTP_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingOtpSession>;
+    if (!parsed?.email) return null;
+    if (parsed.expiresAt) {
+      const expMs = Date.parse(parsed.expiresAt);
+      if (!Number.isNaN(expMs) && expMs <= Date.now()) {
+        sessionStorage.removeItem(PENDING_OTP_STORAGE_KEY);
+        return null;
+      }
+    }
+    return {
+      email: parsed.email,
+      expiresAt: parsed.expiresAt ?? '',
+      resendAvailableAt: typeof parsed.resendAvailableAt === 'number' ? parsed.resendAvailableAt : 0,
+      stayOnRegister: Boolean(parsed.stayOnRegister),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function savePendingOtpSession(session: PendingOtpSession): void {
+  try {
+    sessionStorage.setItem(PENDING_OTP_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearPendingOtpSession(): void {
+  try {
+    sessionStorage.removeItem(PENDING_OTP_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function mergeUniqueById<T extends { id: string }>(existing: T[], incoming: T[]): T[] {
+  const seen = new Set(existing.map((item) => item.id));
+  const merged = [...existing];
+  for (const item of incoming) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
 interface LandingScreenProps {
   couple: Couple;
   currentUser: string | null;
@@ -95,7 +158,10 @@ export default function LandingScreen({
   onLogout,
   onLogoutAll,
 }: LandingScreenProps) {
-  const [authMode, setAuthMode] = useState<AuthMode>('connect');
+  const initialPendingOtp = !isAuthenticated ? loadPendingOtpSession() : null;
+  const [authMode, setAuthMode] = useState<AuthMode>(
+    initialPendingOtp && !initialPendingOtp.stayOnRegister ? 'verify' : 'connect',
+  );
   const [notice, setNotice] = useState<Notice>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -109,28 +175,54 @@ export default function LandingScreen({
   const [regUserName, setRegUserName] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regDisplayName, setRegDisplayName] = useState('');
-  const [regEmail, setRegEmail] = useState('');
-  const [verificationEmail, setVerificationEmail] = useState('');
-  const [verificationExpiresAt, setVerificationExpiresAt] = useState('');
+  const [regEmail, setRegEmail] = useState(initialPendingOtp?.email ?? '');
+  const [verificationEmail, setVerificationEmail] = useState(initialPendingOtp?.email ?? '');
+  const [verificationExpiresAt, setVerificationExpiresAt] = useState(initialPendingOtp?.expiresAt ?? '');
   const [otp, setOtp] = useState(['', '', '', '', '', '']);
-  const [resendSeconds, setResendSeconds] = useState(0);
+  const [resendSeconds, setResendSeconds] = useState(() =>
+    initialPendingOtp?.resendAvailableAt
+      ? Math.max(0, Math.ceil((initialPendingOtp.resendAvailableAt - Date.now()) / 1000))
+      : 0,
+  );
 
   const [invitationBox, setInvitationBox] = useState<'inbox' | 'sent'>('inbox');
   const [inboxInvitations, setInboxInvitations] = useState<CoupleInvitationSummaryResponse[]>([]);
+  const [inboxPage, setInboxPage] = useState(1);
+  const [inboxHasNext, setInboxHasNext] = useState(false);
+  const [inboxTotal, setInboxTotal] = useState(0);
   const [sentInvitations, setSentInvitations] = useState<CoupleInvitationSummaryResponse[]>([]);
+  const [sentPage, setSentPage] = useState(1);
+  const [sentHasNext, setSentHasNext] = useState(false);
+  const [sentTotal, setSentTotal] = useState(0);
+  const [isLoadingMoreInvitations, setIsLoadingMoreInvitations] = useState(false);
+
   const [selectedInvitation, setSelectedInvitation] = useState<CoupleInvitationSummaryResponse | null>(null);
   const [isRelationshipDateOpen, setIsRelationshipDateOpen] = useState(false);
   const [relationshipDateMode, setRelationshipDateMode] = useState<'today' | 'custom'>('today');
   const [relationshipStartDate, setRelationshipStartDate] = useState('');
+  const [relationshipModalError, setRelationshipModalError] = useState<string | null>(null);
 
   const [disconnectionRequest, setDisconnectionRequest] = useState<CoupleDisconnectionRequestResponse | null>(null);
+  const [disconnectionStateError, setDisconnectionStateError] = useState<string | null>(null);
   const [disconnectionHistory, setDisconnectionHistory] = useState<CoupleDisconnectionRequestResponse[]>([]);
+  const [disconnectionHistoryPage, setDisconnectionHistoryPage] = useState(1);
+  const [disconnectionHistoryHasNext, setDisconnectionHistoryHasNext] = useState(false);
+  const [disconnectionHistoryTotal, setDisconnectionHistoryTotal] = useState(0);
+  const [isLoadingDisconnectionHistory, setIsLoadingDisconnectionHistory] = useState(false);
+  const [disconnectionHistoryError, setDisconnectionHistoryError] = useState<string | null>(null);
   const [showDisconnectionHistory, setShowDisconnectionHistory] = useState(false);
+  const [showAllCoupleHistory, setShowAllCoupleHistory] = useState(false);
   const [disconnectionReason, setDisconnectionReason] = useState('');
   const [partnerResponseReason, setPartnerResponseReason] = useState('');
   const [isDisconnectionSubmitting, setIsDisconnectionSubmitting] = useState(false);
 
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const acceptReqSeqRef = useRef(0);
+  const disconnectionReqSeqRef = useRef(0);
+  const inboxPageRef = useRef(inboxPage);
+  inboxPageRef.current = inboxPage;
+  const sentPageRef = useRef(sentPage);
+  sentPageRef.current = sentPage;
   const today = getLocalDateOnlyToday();
 
   useEffect(() => {
@@ -140,12 +232,40 @@ export default function LandingScreen({
   }, [externalNotice]);
 
   useEffect(() => {
+    acceptReqSeqRef.current += 1;
+    disconnectionReqSeqRef.current += 1;
     setInboxInvitations([]);
+    setInboxPage(1);
+    setInboxHasNext(false);
+    setInboxTotal(0);
     setSentInvitations([]);
+    setSentPage(1);
+    setSentHasNext(false);
+    setSentTotal(0);
     setDisconnectionRequest(null);
+    setDisconnectionStateError(null);
     setDisconnectionHistory([]);
+    setDisconnectionHistoryPage(1);
+    setDisconnectionHistoryHasNext(false);
+    setDisconnectionHistoryTotal(0);
+    setDisconnectionHistoryError(null);
+    setShowDisconnectionHistory(false);
+    setShowAllCoupleHistory(false);
+    setInviteMessage('');
     setAuraPreview(null);
+    setIsSubmitting(false);
+    setIsDisconnectionSubmitting(false);
+    setIsRelationshipDateOpen(false);
+    setSelectedInvitation(null);
+    setRelationshipModalError(null);
   }, [contextGeneration, currentUserId]);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      clearPendingOtpSession();
+      setAuthMode('connect');
+    }
+  }, [isAuthenticated]);
 
   useEffect(() => {
     if (resendSeconds === 0) return;
@@ -162,6 +282,7 @@ export default function LandingScreen({
 
     const delay = new Date(verificationExpiresAt).getTime() - Date.now();
     if (delay <= 0) {
+      clearPendingOtpSession();
       setNotice({
         tone: 'error',
         text: '[AUTH_EMAIL_OTP_EXPIRED] Mã xác nhận đã hết hạn. Hãy bấm gửi lại mã hoặc đăng ký lại.',
@@ -170,6 +291,7 @@ export default function LandingScreen({
     }
 
     const timeoutId = window.setTimeout(() => {
+      clearPendingOtpSession();
       setNotice({
         tone: 'error',
         text: '[AUTH_EMAIL_OTP_EXPIRED] Mã xác nhận đã hết hạn. Hãy bấm gửi lại mã hoặc đăng ký lại.',
@@ -179,12 +301,32 @@ export default function LandingScreen({
     return () => window.clearTimeout(timeoutId);
   }, [authMode, verificationExpiresAt]);
 
+  const fetchPagedInvitationBox = async (box: 'inbox' | 'sent', maxPage: number) => {
+    const pages = Array.from({ length: Math.max(1, maxPage) }, (_, idx) => idx + 1);
+    const results = await Promise.all(
+      pages.map((pageNumber) =>
+        invitationsApi.list({ box, status: 'Pending', pageNumber, pageSize: INVITATION_PAGE_SIZE }),
+      ),
+    );
+    let combined: CoupleInvitationSummaryResponse[] = [];
+    for (const res of results) {
+      combined = mergeUniqueById(combined, res.items);
+    }
+    const last = results[results.length - 1];
+    return {
+      items: combined,
+      pageNumber: last?.pageNumber ?? 1,
+      hasNextPage: last?.hasNextPage ?? false,
+      totalItems: last?.totalItems ?? combined.length,
+    };
+  };
+
   const loadInvitations = async () => {
     const gen = sessionManager.getGeneration();
     try {
       const [inbox, sent, currentCouple] = await Promise.all([
-        invitationsApi.list({ box: 'inbox', status: 'Pending', pageNumber: 1, pageSize: 20 }),
-        invitationsApi.list({ box: 'sent', status: 'Pending', pageNumber: 1, pageSize: 20 }),
+        fetchPagedInvitationBox('inbox', inboxPageRef.current),
+        fetchPagedInvitationBox('sent', sentPageRef.current),
         couplesApi.getCurrent().catch((err) => {
           if (err instanceof ApiRequestError && err.status === 404) return null;
           throw err;
@@ -192,7 +334,13 @@ export default function LandingScreen({
       ]);
       if (gen !== sessionManager.getGeneration()) return;
       setInboxInvitations(inbox.items);
+      setInboxPage(inbox.pageNumber);
+      setInboxHasNext(inbox.hasNextPage);
+      setInboxTotal(inbox.totalItems);
       setSentInvitations(sent.items);
+      setSentPage(sent.pageNumber);
+      setSentHasNext(sent.hasNextPage);
+      setSentTotal(sent.totalItems);
 
       if (currentCouple && currentCouple.status === 'Active' && !couple.isConnected) {
         await onRefreshCoupleState();
@@ -203,13 +351,46 @@ export default function LandingScreen({
     }
   };
 
+  const loadMoreInvitations = async (box: 'inbox' | 'sent') => {
+    const gen = sessionManager.getGeneration();
+    const nextPage = (box === 'inbox' ? inboxPage : sentPage) + 1;
+    setIsLoadingMoreInvitations(true);
+    try {
+      const res = await invitationsApi.list({
+        box,
+        status: 'Pending',
+        pageNumber: nextPage,
+        pageSize: INVITATION_PAGE_SIZE,
+      });
+      if (gen !== sessionManager.getGeneration()) return;
+      if (box === 'inbox') {
+        setInboxInvitations((prev) => mergeUniqueById(prev, res.items));
+        setInboxPage(res.pageNumber);
+        setInboxHasNext(res.hasNextPage);
+        setInboxTotal(res.totalItems);
+      } else {
+        setSentInvitations((prev) => mergeUniqueById(prev, res.items));
+        setSentPage(res.pageNumber);
+        setSentHasNext(res.hasNextPage);
+        setSentTotal(res.totalItems);
+      }
+    } catch (err) {
+      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
+      setNotice({ tone: 'error', text: formatApiErrorMessage(err, 'Không thể tải thêm lời mời.') });
+    } finally {
+      if (gen === sessionManager.getGeneration()) {
+        setIsLoadingMoreInvitations(false);
+      }
+    }
+  };
+
   useEffect(() => {
     if (!isAuthenticated || couple.isConnected) return;
 
     void loadInvitations();
     const pollId = window.setInterval(() => void loadInvitations(), 15000);
     const unsubEvent = realtimeClient.subscribe((event) => {
-      if (event.eventType === 'InvitationChanged' || event.eventType === 'CoupleStateChanged') {
+      if (event.eventType === 'InvitationChanged') {
         void loadInvitations();
       }
     });
@@ -239,43 +420,73 @@ export default function LandingScreen({
     try {
       const req = await couplesApi.getCurrentDisconnectionRequest();
       if (gen !== sessionManager.getGeneration()) return;
+      setDisconnectionStateError(null);
       setDisconnectionRequest(req);
     } catch (err) {
       if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
       if (err instanceof ApiRequestError && err.code === 'COUPLE_NOT_FOUND') {
+        setDisconnectionStateError(null);
         setDisconnectionRequest(null);
         await onRefreshCoupleState();
         return;
       }
-      setDisconnectionRequest(null);
+      if (err instanceof ApiRequestError && err.code === 'COUPLE_DISCONNECTION_REQUEST_NOT_FOUND') {
+        setDisconnectionStateError(null);
+        setDisconnectionRequest(null);
+        return;
+      }
+      setDisconnectionStateError(
+        formatApiErrorMessage(err, 'Không thể kiểm tra trạng thái yêu cầu hủy ghép đôi hiện tại.'),
+      );
     }
   };
 
-  const loadDisconnectionHistory = async (targetCoupleId: string) => {
+  const loadDisconnectionHistory = async (targetCoupleId: string, page = 1, append = false) => {
     const gen = sessionManager.getGeneration();
+    setIsLoadingDisconnectionHistory(true);
+    setDisconnectionHistoryError(null);
     try {
-      const res = await couplesApi.getDisconnectionRequests(targetCoupleId, { pageNumber: 1, pageSize: 10 });
+      const res = await couplesApi.getDisconnectionRequests(targetCoupleId, {
+        pageNumber: page,
+        pageSize: DISCONNECTION_HISTORY_PAGE_SIZE,
+      });
       if (gen !== sessionManager.getGeneration()) return;
-      setDisconnectionHistory(res.items);
+      setDisconnectionHistory((prev) => (append ? mergeUniqueById(prev, res.items) : res.items));
+      setDisconnectionHistoryPage(res.pageNumber);
+      setDisconnectionHistoryHasNext(res.hasNextPage);
+      setDisconnectionHistoryTotal(res.totalItems);
     } catch (err) {
       if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
+      setDisconnectionHistoryError(
+        formatApiErrorMessage(err, 'Không thể tải lịch sử yêu cầu hủy ghép đôi.'),
+      );
+    } finally {
+      if (gen === sessionManager.getGeneration()) {
+        setIsLoadingDisconnectionHistory(false);
+      }
     }
   };
 
   useEffect(() => {
     if (!isAuthenticated || !couple.isConnected || !couple.coupleId) {
       setDisconnectionRequest(null);
+      setDisconnectionStateError(null);
       setDisconnectionHistory([]);
+      setDisconnectionHistoryPage(1);
+      setDisconnectionHistoryHasNext(false);
+      setDisconnectionHistoryTotal(0);
+      setDisconnectionHistoryError(null);
+      setShowDisconnectionHistory(false);
       return;
     }
 
     void loadDisconnectionState();
     const pollId = window.setInterval(() => void loadDisconnectionState(), 15000);
     const unsubEvent = realtimeClient.subscribe((event) => {
-      if (event.eventType === 'DisconnectionChanged' || event.eventType === 'CoupleStateChanged') {
+      if (event.eventType === 'DisconnectionChanged') {
         void loadDisconnectionState();
         if (couple.coupleId) {
-          void loadDisconnectionHistory(couple.coupleId);
+          void loadDisconnectionHistory(couple.coupleId, 1, false);
         }
       }
     });
@@ -296,6 +507,7 @@ export default function LandingScreen({
   };
 
   const completeAuthentication = async (tokens: AuthTokenResponse, successText: string) => {
+    clearPendingOtpSession();
     sessionManager.setAuthSession(tokens);
     const profile = await profileApi.getMe();
     await onAuthenticated(tokens, profile);
@@ -335,6 +547,7 @@ export default function LandingScreen({
     try {
       const request = await couplesApi.createDisconnectionRequest(disconnectionReason);
       if (gen !== sessionManager.getGeneration()) return;
+      setDisconnectionStateError(null);
       setDisconnectionRequest(request);
       setDisconnectionReason('');
       setNotice({ tone: 'success', text: 'Đã gửi yêu cầu hủy ghép đôi. Người ấy sẽ nhận được yêu cầu phản hồi.' });
@@ -351,6 +564,8 @@ export default function LandingScreen({
   const handleRespondToDisconnectionRequest = async (approve: boolean) => {
     if (!isAuthenticated || !disconnectionRequest) return;
     const gen = sessionManager.getGeneration();
+    const authEpoch = sessionManager.getAuthEpoch();
+    const reqId = ++disconnectionReqSeqRef.current;
     setIsDisconnectionSubmitting(true);
     setNotice(null);
     try {
@@ -359,21 +574,27 @@ export default function LandingScreen({
         approve,
         partnerResponseReason,
       );
-      if (gen !== sessionManager.getGeneration()) return;
-      setDisconnectionRequest(request);
+      if (authEpoch !== sessionManager.getAuthEpoch()) return;
+      setDisconnectionStateError(null);
+      setDisconnectionRequest(approve ? null : request);
       setPartnerResponseReason('');
+      setIsDisconnectionSubmitting(false);
       if (approve) {
-        sessionManager.invalidateContext('couple-disconnected');
-        await onRefreshCoupleState();
-        setNotice({ tone: 'success', text: 'Hai bạn đã xác nhận hủy ghép đôi. Dữ liệu cũ vẫn giữ ở chế độ Lịch sử (Chỉ đọc).' });
+        setNotice({
+          tone: 'success',
+          text: 'Hai bạn đã xác nhận hủy ghép đôi. Dữ liệu cũ vẫn giữ ở chế độ Lịch sử (Chỉ đọc).',
+        });
+        if (gen === sessionManager.getGeneration()) {
+          await onRefreshCoupleState();
+        }
         return;
       }
       setNotice({ tone: 'success', text: 'Bạn đã gửi phản hồi từ chối. Couple vẫn đang hoạt động.' });
     } catch (err) {
-      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
+      if (authEpoch !== sessionManager.getAuthEpoch() || isAbortError(err)) return;
       setNotice({ tone: 'error', text: formatApiErrorMessage(err, 'Chưa thể gửi phản hồi hủy ghép đôi.') });
     } finally {
-      if (gen === sessionManager.getGeneration()) {
+      if (disconnectionReqSeqRef.current === reqId) {
         setIsDisconnectionSubmitting(false);
       }
     }
@@ -387,6 +608,7 @@ export default function LandingScreen({
     try {
       const request = await couplesApi.escalateDisconnectionRequest(disconnectionRequest.id);
       if (gen !== sessionManager.getGeneration()) return;
+      setDisconnectionStateError(null);
       setDisconnectionRequest(request);
       setNotice({ tone: 'success', text: 'Đã chuyển yêu cầu sang Admin xem xét. Yêu cầu sẽ không tự hết hạn.' });
     } catch (err) {
@@ -407,6 +629,7 @@ export default function LandingScreen({
     try {
       const updated = await couplesApi.withdrawDisconnectionRequest(disconnectionRequest.id);
       if (gen !== sessionManager.getGeneration()) return;
+      setDisconnectionStateError(null);
       setDisconnectionRequest(null);
       if (couple.coupleId) {
         void loadDisconnectionHistory(couple.coupleId);
@@ -423,6 +646,58 @@ export default function LandingScreen({
         setIsDisconnectionSubmitting(false);
       }
     }
+  };
+
+  const enterVerifyOtpScreen = (
+    email: string,
+    expiresAt: string,
+    resendCooldownSec: number,
+    bannerNotice: Notice = null,
+  ) => {
+    const normalizedCooldown = Math.max(0, resendCooldownSec);
+    const resendAvailableAt = normalizedCooldown > 0 ? Date.now() + normalizedCooldown * 1000 : 0;
+    savePendingOtpSession({
+      email,
+      expiresAt,
+      resendAvailableAt,
+      stayOnRegister: false,
+    });
+    setVerificationEmail(email);
+    setVerificationExpiresAt(expiresAt);
+    setOtp(['', '', '', '', '', '']);
+    setResendSeconds(normalizedCooldown);
+    setAuthMode('verify');
+    setNotice(bannerNotice);
+  };
+
+  const handleOpenPendingOtpFromRegister = () => {
+    const candidateEmail = regEmail.trim() || verificationEmail.trim();
+    if (!candidateEmail || !/^\S+@\S+\.\S+$/.test(candidateEmail)) {
+      setNotice({
+        tone: 'error',
+        text: 'Vui lòng nhập Gmail đã đăng ký vào ô Gmail ở trên rồi bấm nhập mã OTP.',
+      });
+      return;
+    }
+
+    const stored = loadPendingOtpSession();
+    const normalizedCandidate = candidateEmail.toLowerCase();
+    const matchesStored = Boolean(stored && stored.email.toLowerCase() === normalizedCandidate);
+    const matchesInMemory = verificationEmail.trim().toLowerCase() === normalizedCandidate;
+    const preservedExpiresAt =
+      matchesStored && stored
+        ? stored.expiresAt
+        : matchesInMemory
+          ? verificationExpiresAt
+          : '';
+    const preservedCooldown =
+      matchesStored && stored
+        ? Math.max(0, Math.ceil((stored.resendAvailableAt - Date.now()) / 1000))
+        : matchesInMemory
+          ? resendSeconds
+          : 0;
+
+    enterVerifyOtpScreen(candidateEmail, preservedExpiresAt, preservedCooldown, null);
   };
 
   const handleRegister = async (event: FormEvent) => {
@@ -448,12 +723,36 @@ export default function LandingScreen({
         password: regPassword,
         displayName: regDisplayName.trim(),
       });
-      setVerificationEmail(dispatch.email);
-      setVerificationExpiresAt(dispatch.verificationCodeExpiresAt);
-      setOtp(['', '', '', '', '', '']);
-      setResendSeconds(60);
-      setAuthMode('verify');
+      enterVerifyOtpScreen(dispatch.email, dispatch.verificationCodeExpiresAt, 60, null);
     } catch (err) {
+      if (err instanceof ApiRequestError && err.code === 'AUTH_EMAIL_OTP_RESEND_TOO_SOON') {
+        const stored = loadPendingOtpSession();
+        const normalizedEmail = email.toLowerCase();
+        const matchesStored = Boolean(stored && stored.email.toLowerCase() === normalizedEmail);
+        const matchesInMemory = verificationEmail.trim().toLowerCase() === normalizedEmail;
+        const preservedExpiresAt =
+          matchesStored && stored
+            ? stored.expiresAt
+            : matchesInMemory
+              ? verificationExpiresAt
+              : '';
+        const storedRemaining =
+          matchesStored && stored && stored.resendAvailableAt > 0
+            ? Math.max(0, Math.ceil((stored.resendAvailableAt - Date.now()) / 1000))
+            : 0;
+        const memoryRemaining = matchesInMemory && resendSeconds > 0 ? resendSeconds : 0;
+        const effectiveCooldown =
+          storedRemaining > 0 ? storedRemaining : memoryRemaining > 0 ? memoryRemaining : 60;
+
+        enterVerifyOtpScreen(email, preservedExpiresAt, effectiveCooldown, {
+          tone: 'error',
+          text: formatApiErrorMessage(
+            err,
+            'Mã xác nhận đã được gửi tới email này trước đó. Hãy nhập mã 6 số hoặc đợi để gửi lại.',
+          ),
+        });
+        return;
+      }
       setNotice({ tone: 'error', text: formatApiErrorMessage(err, 'Không thể tạo tài khoản.') });
     } finally {
       setIsSubmitting(false);
@@ -508,6 +807,12 @@ export default function LandingScreen({
       const tokens = await authApi.verifyEmail({ email: verificationEmail, code });
       await completeAuthentication(tokens, 'Email đã được xác nhận. Hãy ghép Aura ID của hai bạn.');
     } catch (err) {
+      if (
+        err instanceof ApiRequestError &&
+        (err.code === 'AUTH_EMAIL_OTP_EXPIRED' || err.code === 'AUTH_EMAIL_OTP_TOO_MANY_ATTEMPTS')
+      ) {
+        clearPendingOtpSession();
+      }
       setNotice({ tone: 'error', text: formatApiErrorMessage(err, 'Mã xác nhận không hợp lệ.') });
     } finally {
       setIsSubmitting(false);
@@ -521,12 +826,29 @@ export default function LandingScreen({
     setNotice(null);
     try {
       const dispatch = await authApi.resendVerification(verificationEmail);
+      savePendingOtpSession({
+        email: dispatch.email || verificationEmail,
+        expiresAt: dispatch.verificationCodeExpiresAt,
+        resendAvailableAt: Date.now() + 60_000,
+        stayOnRegister: false,
+      });
       setVerificationExpiresAt(dispatch.verificationCodeExpiresAt);
       setOtp(['', '', '', '', '', '']);
       setResendSeconds(60);
       otpRefs.current[0]?.focus();
       setNotice({ tone: 'success', text: 'Mã mới đã được gửi đến Gmail của bạn.' });
     } catch (err) {
+      if (err instanceof ApiRequestError && err.code === 'AUTH_EMAIL_OTP_EXPIRED') {
+        clearPendingOtpSession();
+      } else if (err instanceof ApiRequestError && err.code === 'AUTH_EMAIL_OTP_RESEND_TOO_SOON') {
+        setResendSeconds(60);
+        savePendingOtpSession({
+          email: verificationEmail,
+          expiresAt: verificationExpiresAt,
+          resendAvailableAt: Date.now() + 60_000,
+          stayOnRegister: false,
+        });
+      }
       setNotice({ tone: 'error', text: formatApiErrorMessage(err, 'Không thể gửi lại mã.') });
     } finally {
       setIsSubmitting(false);
@@ -549,7 +871,7 @@ export default function LandingScreen({
     setIsSubmitting(true);
     setNotice(null);
     try {
-      await invitationsApi.send(partnerAuraId.trim().toUpperCase(), inviteMessage);
+      await invitationsApi.send(partnerAuraId.trim().toUpperCase(), inviteMessage.trim() || null);
       if (gen !== sessionManager.getGeneration()) return;
       setNotice({ tone: 'success', text: 'Lời mời đã được gửi. Aura sẽ cập nhật khi người ấy phản hồi.' });
       setPartnerAuraId('');
@@ -574,6 +896,7 @@ export default function LandingScreen({
       setSelectedInvitation(invitation);
       setRelationshipDateMode('today');
       setRelationshipStartDate(today);
+      setRelationshipModalError(null);
       setIsRelationshipDateOpen(true);
       return;
     }
@@ -585,10 +908,12 @@ export default function LandingScreen({
       if (action === 'reject') {
         await invitationsApi.reject(invitation.id);
         setInboxInvitations((current) => current.filter((item) => item.id !== invitation.id));
+        setInboxTotal((total) => Math.max(0, total - 1));
         setNotice({ tone: 'success', text: 'Đã từ chối lời mời.' });
       } else {
         await invitationsApi.cancel(invitation.id);
         setSentInvitations((current) => current.filter((item) => item.id !== invitation.id));
+        setSentTotal((total) => Math.max(0, total - 1));
         setNotice({ tone: 'success', text: 'Đã hủy lời mời đã gửi.' });
       }
     } catch (err) {
@@ -603,28 +928,41 @@ export default function LandingScreen({
 
   const handleAcceptInvitation = async () => {
     if (!selectedInvitation) return;
-    const selectedDate = relationshipDateMode === 'today' ? today : relationshipStartDate;
-    if (!selectedDate || selectedDate > today) {
-      setNotice({ tone: 'error', text: 'Ngày bắt đầu yêu không thể ở tương lai.' });
-      return;
+    if (relationshipDateMode === 'custom') {
+      if (!relationshipStartDate || relationshipStartDate > today) {
+        setRelationshipModalError('Ngày bắt đầu yêu không thể ở tương lai.');
+        return;
+      }
     }
 
     const gen = sessionManager.getGeneration();
+    const authEpoch = sessionManager.getAuthEpoch();
+    const reqId = ++acceptReqSeqRef.current;
+    const acceptedInvitationId = selectedInvitation.id;
     setIsSubmitting(true);
     setNotice(null);
+    setRelationshipModalError(null);
     try {
-      await invitationsApi.accept(selectedInvitation.id, selectedDate);
-      if (gen !== sessionManager.getGeneration()) return;
+      await invitationsApi.accept(
+        acceptedInvitationId,
+        relationshipDateMode === 'today' ? null : relationshipStartDate,
+      );
+      if (authEpoch !== sessionManager.getAuthEpoch()) return;
       setIsRelationshipDateOpen(false);
-      setInboxInvitations((current) => current.filter((item) => item.id !== selectedInvitation.id));
-      sessionManager.invalidateContext('couple-paired');
-      await onRefreshCoupleState();
+      setSelectedInvitation(null);
+      setRelationshipModalError(null);
+      setInboxInvitations((current) => current.filter((item) => item.id !== acceptedInvitationId));
+      setInboxTotal((total) => Math.max(0, total - 1));
       setNotice({ tone: 'success', text: 'Hai bạn đã chính thức ghép đôi!' });
-    } catch (err) {
-      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
-      setNotice({ tone: 'error', text: formatApiErrorMessage(err, 'Không thể xác nhận ghép đôi.') });
-    } finally {
+      setIsSubmitting(false);
       if (gen === sessionManager.getGeneration()) {
+        await onRefreshCoupleState();
+      }
+    } catch (err) {
+      if (authEpoch !== sessionManager.getAuthEpoch() || isAbortError(err)) return;
+      setRelationshipModalError(formatApiErrorMessage(err, 'Không thể xác nhận ghép đôi.'));
+    } finally {
+      if (acceptReqSeqRef.current === reqId) {
         setIsSubmitting(false);
       }
     }
@@ -761,6 +1099,15 @@ export default function LandingScreen({
                     <Mail className="h-4 w-4" />
                     {isSubmitting ? 'Đang gửi mã...' : 'Tiếp tục xác nhận email'}
                   </button>
+                  <div className="text-center">
+                    <button
+                      type="button"
+                      onClick={handleOpenPendingOtpFromRegister}
+                      className="text-xs font-bold text-primary underline-offset-4 hover:underline cursor-pointer"
+                    >
+                      Đã có mã xác nhận? Nhập OTP ngay
+                    </button>
+                  </div>
                 </form>
               )}
 
@@ -815,6 +1162,19 @@ export default function LandingScreen({
                     <button
                       type="button"
                       onClick={() => {
+                        if (verificationEmail) {
+                          const current = loadPendingOtpSession();
+                          savePendingOtpSession({
+                            email: verificationEmail,
+                            expiresAt: verificationExpiresAt,
+                            resendAvailableAt:
+                              resendSeconds > 0
+                                ? Date.now() + resendSeconds * 1000
+                                : current?.resendAvailableAt ?? 0,
+                            stayOnRegister: true,
+                          });
+                        }
+                        setRegEmail((prev) => prev || verificationEmail);
                         setAuthMode('register');
                         setNotice(null);
                       }}
@@ -822,6 +1182,21 @@ export default function LandingScreen({
                     >
                       <ChevronLeft className="h-3.5 w-3.5" />
                       Quay lại chỉnh email
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearPendingOtpSession();
+                        setVerificationEmail('');
+                        setVerificationExpiresAt('');
+                        setOtp(['', '', '', '', '', '']);
+                        setResendSeconds(0);
+                        setAuthMode('register');
+                        setNotice(null);
+                      }}
+                      className="text-error/80 hover:text-error cursor-pointer"
+                    >
+                      Hủy phiên OTP
                     </button>
                   </div>
                 </form>
@@ -997,13 +1372,13 @@ export default function LandingScreen({
                     </div>
 
                     <div>
-                      <FieldLabel>Lời nhắn (tùy chọn)</FieldLabel>
+                      <FieldLabel>Lời nhắn gửi kèm (tùy chọn, tối đa 200 ký tự)</FieldLabel>
                       <input
                         value={inviteMessage}
+                        onChange={(event) => setInviteMessage(event.target.value)}
                         maxLength={200}
-                        onChange={(e) => setInviteMessage(e.target.value)}
-                        placeholder="Kết đôi cùng mình nhé!"
-                        className="w-full rounded-full border border-outline-variant bg-white px-4 py-2.5 text-sm outline-none transition focus:border-primary"
+                        placeholder="Ví dụ: Kết nối Aura với mình nhé!"
+                        className="w-full rounded-full border border-outline-variant bg-white px-4 py-2.5 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15"
                       />
                     </div>
                   </form>
@@ -1021,7 +1396,7 @@ export default function LandingScreen({
                             invitationBox === 'inbox' ? 'bg-primary text-on-primary' : 'text-on-surface-variant'
                           }`}
                         >
-                          Nhận ({inboxInvitations.length})
+                          Nhận ({Math.max(inboxTotal, inboxInvitations.length)})
                         </button>
                         <button
                           type="button"
@@ -1030,7 +1405,7 @@ export default function LandingScreen({
                             invitationBox === 'sent' ? 'bg-primary text-on-primary' : 'text-on-surface-variant'
                           }`}
                         >
-                          Đã gửi ({sentInvitations.length})
+                          Đã gửi ({Math.max(sentTotal, sentInvitations.length)})
                         </button>
                       </div>
                     </div>
@@ -1048,6 +1423,11 @@ export default function LandingScreen({
                               <p className="mt-1 text-xs text-on-surface-variant">
                                 Hết hạn lúc {formatUtcDateTime(invitation.expiresAt)}
                               </p>
+                              {invitation.message && (
+                                <p className="mt-2 rounded-lg bg-surface-container-low px-3 py-2 text-xs italic text-on-surface">
+                                  “{invitation.message}”
+                                </p>
+                              )}
                               <div className="mt-3 flex gap-2">
                                 <button
                                   type="button"
@@ -1068,6 +1448,18 @@ export default function LandingScreen({
                               </div>
                             </article>
                           ))}
+                          {inboxHasNext && (
+                            <button
+                              type="button"
+                              disabled={isLoadingMoreInvitations}
+                              onClick={() => void loadMoreInvitations('inbox')}
+                              className="w-full rounded-full border border-outline-variant bg-white py-2 text-xs font-bold text-primary hover:bg-primary-container/20 disabled:opacity-50 cursor-pointer"
+                            >
+                              {isLoadingMoreInvitations
+                                ? 'Đang tải thêm...'
+                                : `Xem thêm lời mời nhận (${inboxInvitations.length}/${inboxTotal})`}
+                            </button>
+                          )}
                         </div>
                       )
                     ) : sentInvitations.length === 0 ? (
@@ -1076,13 +1468,21 @@ export default function LandingScreen({
                       <div className="space-y-3">
                         {sentInvitations.map((invitation) => (
                           <article key={invitation.id} className="rounded-xl border border-outline-variant/40 bg-white p-4 flex items-center justify-between gap-3">
-                            <div>
+                            <div className="min-w-0 flex-1">
                               <p className="text-sm font-bold text-primary">
                                 Tới: {invitation.receiverDisplayName ?? invitation.receiverAuraId}
                               </p>
                               <p className="mt-0.5 text-xs text-on-surface-variant">
                                 {invitation.receiverAuraId} • Hết hạn {formatUtcDateTime(invitation.expiresAt)}
                               </p>
+                              {invitation.message && (
+                                <p
+                                  className="mt-1.5 text-xs italic text-on-surface truncate"
+                                  title={invitation.message}
+                                >
+                                  Lời nhắn: “{invitation.message}”
+                                </p>
+                              )}
                             </div>
                             <button
                               type="button"
@@ -1094,6 +1494,18 @@ export default function LandingScreen({
                             </button>
                           </article>
                         ))}
+                        {sentHasNext && (
+                          <button
+                            type="button"
+                            disabled={isLoadingMoreInvitations}
+                            onClick={() => void loadMoreInvitations('sent')}
+                            className="w-full rounded-full border border-outline-variant bg-white py-2 text-xs font-bold text-primary hover:bg-primary-container/20 disabled:opacity-50 cursor-pointer"
+                          >
+                            {isLoadingMoreInvitations
+                              ? 'Đang tải thêm...'
+                              : `Xem thêm lời mời đã gửi (${sentInvitations.length}/${sentTotal})`}
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1104,7 +1516,7 @@ export default function LandingScreen({
                         <History className="h-3.5 w-3.5" /> Lịch sử cặp đôi trước đây ({coupleHistory.length})
                       </p>
                       <div className="space-y-2">
-                        {coupleHistory.slice(0, 3).map((item) => (
+                        {(showAllCoupleHistory ? coupleHistory : coupleHistory.slice(0, 3)).map((item) => (
                           <div
                             key={item.id}
                             className="flex items-center justify-between gap-2 rounded-xl border border-outline-variant/30 bg-white p-3"
@@ -1126,6 +1538,17 @@ export default function LandingScreen({
                             </button>
                           </div>
                         ))}
+                        {coupleHistory.length > 3 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllCoupleHistory((prev) => !prev)}
+                            className="w-full rounded-full border border-outline-variant bg-white py-1.5 text-xs font-bold text-primary hover:bg-primary-container/20 cursor-pointer"
+                          >
+                            {showAllCoupleHistory
+                              ? 'Thu gọn lịch sử cặp đôi'
+                              : `Xem thêm ${coupleHistory.length - 3} cặp đôi cũ`}
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -1200,6 +1623,22 @@ export default function LandingScreen({
                         </button>
                       )}
                     </div>
+
+                    {disconnectionStateError && (
+                      <div
+                        role="alert"
+                        className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900 flex items-center justify-between gap-2"
+                      >
+                        <span>{disconnectionStateError}</span>
+                        <button
+                          type="button"
+                          onClick={() => void loadDisconnectionState()}
+                          className="underline font-bold shrink-0 cursor-pointer hover:text-primary"
+                        >
+                          Thử lại
+                        </button>
+                      </div>
+                    )}
 
                     {!disconnectionRequest && (
                       <div className="space-y-3">
@@ -1340,18 +1779,67 @@ export default function LandingScreen({
 
                     {showDisconnectionHistory && (
                       <div className="rounded-xl border border-outline-variant/30 bg-white p-3 space-y-2">
-                        <p className="text-xs font-bold text-secondary">Lịch sử yêu cầu của couple này</p>
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-bold text-secondary">
+                            Lịch sử yêu cầu của couple này
+                            {disconnectionHistoryTotal > 0 ? ` (${disconnectionHistory.length}/${disconnectionHistoryTotal})` : ''}
+                          </p>
+                          {couple.coupleId && (
+                            <button
+                              type="button"
+                              disabled={isLoadingDisconnectionHistory}
+                              onClick={() => void loadDisconnectionHistory(couple.coupleId!, 1, false)}
+                              className="text-[11px] font-bold text-primary hover:underline disabled:opacity-50 cursor-pointer"
+                            >
+                              {isLoadingDisconnectionHistory ? 'Đang tải...' : 'Tải lại'}
+                            </button>
+                          )}
+                        </div>
+                        {disconnectionHistoryError && (
+                          <div className="rounded-lg bg-error-container px-3 py-2 text-[11px] font-semibold text-on-error-container flex items-center justify-between gap-2">
+                            <span>{disconnectionHistoryError}</span>
+                            {couple.coupleId && (
+                              <button
+                                type="button"
+                                onClick={() => void loadDisconnectionHistory(couple.coupleId!, 1, false)}
+                                className="underline font-bold shrink-0 cursor-pointer"
+                              >
+                                Thử lại
+                              </button>
+                            )}
+                          </div>
+                        )}
                         {disconnectionHistory.length === 0 ? (
-                          <p className="text-xs text-on-surface-variant">Chưa có lịch sử yêu cầu nào.</p>
+                          !disconnectionHistoryError && (
+                            <p className="text-xs text-on-surface-variant">
+                              {isLoadingDisconnectionHistory
+                                ? 'Đang tải lịch sử yêu cầu...'
+                                : 'Chưa có lịch sử yêu cầu nào.'}
+                            </p>
+                          )
                         ) : (
-                          disconnectionHistory.map((item) => (
-                            <div key={item.id} className="border-b last:border-b-0 border-outline-variant/20 pb-2 text-xs">
-                              <p className="font-bold text-primary">
-                                {DISCONNECTION_STATUS_LABELS[item.status] ?? item.status} • {formatUtcDateTime(item.createdAt)}
-                              </p>
-                              <p className="text-on-surface-variant">{item.requestedByDisplayName}: {item.requestReason}</p>
-                            </div>
-                          ))
+                          <>
+                            {disconnectionHistory.map((item) => (
+                              <div key={item.id} className="border-b last:border-b-0 border-outline-variant/20 pb-2 text-xs">
+                                <p className="font-bold text-primary">
+                                  {DISCONNECTION_STATUS_LABELS[item.status] ?? item.status} • {formatUtcDateTime(item.createdAt)}
+                                </p>
+                                <p className="text-on-surface-variant">{item.requestedByDisplayName}: {item.requestReason}</p>
+                              </div>
+                            ))}
+                            {disconnectionHistoryHasNext && couple.coupleId && (
+                              <button
+                                type="button"
+                                disabled={isLoadingDisconnectionHistory}
+                                onClick={() =>
+                                  void loadDisconnectionHistory(couple.coupleId!, disconnectionHistoryPage + 1, true)
+                                }
+                                className="w-full rounded-full border border-outline-variant py-1.5 text-xs font-bold text-primary hover:bg-primary-container/20 disabled:opacity-50 cursor-pointer"
+                              >
+                                {isLoadingDisconnectionHistory ? 'Đang tải thêm...' : 'Xem thêm lịch sử đơn'}
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     )}
@@ -1410,7 +1898,11 @@ export default function LandingScreen({
               </div>
               <button
                 type="button"
-                onClick={() => setIsRelationshipDateOpen(false)}
+                onClick={() => {
+                  setIsRelationshipDateOpen(false);
+                  setSelectedInvitation(null);
+                  setRelationshipModalError(null);
+                }}
                 className="text-outline hover:text-primary cursor-pointer"
                 aria-label="Đóng"
               >
@@ -1420,7 +1912,10 @@ export default function LandingScreen({
             <div className="mt-5 space-y-3">
               <button
                 type="button"
-                onClick={() => setRelationshipDateMode('today')}
+                onClick={() => {
+                  setRelationshipDateMode('today');
+                  setRelationshipModalError(null);
+                }}
                 className={`flex w-full items-center gap-3 rounded-xl border p-4 text-left text-sm font-bold cursor-pointer ${
                   relationshipDateMode === 'today'
                     ? 'border-primary bg-primary-container text-on-primary-container'
@@ -1434,7 +1929,10 @@ export default function LandingScreen({
               </button>
               <button
                 type="button"
-                onClick={() => setRelationshipDateMode('custom')}
+                onClick={() => {
+                  setRelationshipDateMode('custom');
+                  setRelationshipModalError(null);
+                }}
                 className={`flex w-full items-center gap-3 rounded-xl border p-4 text-left text-sm font-bold cursor-pointer ${
                   relationshipDateMode === 'custom'
                     ? 'border-primary bg-primary-container text-on-primary-container'
@@ -1453,10 +1951,16 @@ export default function LandingScreen({
                     type="date"
                     max={today}
                     value={relationshipStartDate}
-                    onChange={(event) => setRelationshipStartDate(event.target.value)}
+                    onChange={(event) => {
+                      setRelationshipStartDate(event.target.value);
+                      setRelationshipModalError(null);
+                    }}
                     className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"
                   />
                 </div>
+              )}
+              {relationshipModalError && (
+                <NoticeMessage notice={{ tone: 'error', text: relationshipModalError }} />
               )}
             </div>
             <button

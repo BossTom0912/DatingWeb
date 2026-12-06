@@ -35,7 +35,8 @@ public sealed class TokenService : ITokenService
             new(JwtRegisteredClaimNames.Email, user.Email),
             new(JwtRegisteredClaimNames.Name, displayName ?? user.UserName),
             new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
-            new("user_name", user.UserName)
+            new("user_name", user.UserName),
+            new(AuthClaimTypes.SecurityStamp, user.SecurityStamp)
         };
 
         claims.AddRange(roles.Select(role => new Claim("role", role)));

@@ -118,7 +118,7 @@ Then the system revokes that refresh token and returns HTTP 200 with `{ loggedOu
 
 Given a user has multiple active sessions across devices  
 When the user calls `POST /api/auth/logout-all`  
-Then the system revokes all refresh tokens belonging to the user and returns HTTP 200 with `LogoutAllResponse(RevokedTokenCount)`.
+Then the system revokes all refresh tokens belonging to the user, rotates `Users.SecurityStamp`, invalidates any active access-token session cache entry for the user, and returns HTTP 200 with `LogoutAllResponse(RevokedTokenCount)`. Any previously issued JWT access token (as well as tokens of locked or soft-deleted users) is immediately rejected with HTTP 401 `AUTH_ACCESS_TOKEN_INVALID`.
 
 ### AC-AUTH-10 Private APIs require authorization
 
@@ -144,9 +144,9 @@ Then a non-predictable, unique Aura ID is assigned, and `GET /api/me` returns `C
 
 ### AC-PROFILE-02 Aura ID lookup returns minimal data
 
-Given an existing active profile with an Aura ID  
-When another authenticated user calls `GET /api/users/by-aura/{auraId}`  
-Then the response returns HTTP 200 with `AuraLookupResponse(AuraId, DisplayName, AvatarUrl)` without leaking `UserId`, `Email`, or other private fields.
+Given an existing active profile whose backing account in `app.Users` is active (`!IsDeleted && Status == Active`)  
+When another authenticated active user calls `GET /api/users/by-aura/{auraId}`  
+Then the response returns HTTP 200 with `AuraLookupResponse(AuraId, DisplayName, AvatarUrl)` without leaking `UserId`, `Email`, or other private fields. If the target account is locked or soft-deleted, HTTP 404 `PROFILE_AURA_ID_NOT_FOUND` is returned; if the caller account is locked or soft-deleted, HTTP 401 `AUTH_USER_LOCKED` / `AUTH_USER_DELETED` is returned.
 
 ### AC-PROFILE-03 Aura ID not found
 
@@ -166,16 +166,24 @@ Given an authenticated user who currently has an invitation in `Pending` status 
 When the user attempts `POST /api/me/aura-id/regenerate`  
 Then the system returns HTTP 409 `PROFILE_AURA_ID_REGENERATE_BLOCKED`.
 
+### AC-PROFILE-06 Profile update validation and couple state synchronization
+
+Given an authenticated active user updates their profile via `PUT /api/me/profile`:  
+When the request payload is validated:
+- `Bio` is validated for `<= 500` characters on its trimmed value before persisting (`400 VALIDATION_MAX_LENGTH` if longer).
+- `BirthDate`, when supplied, must not be in the future relative to current UTC date (`<= DateOnly.FromDateTime(UtcNow)`), else HTTP 400 `VALIDATION_OUT_OF_RANGE`.
+- `Gender`, when supplied, must be `1`, `2`, or `3` (matches `Gender` enum), else HTTP 400 `VALIDATION_OUT_OF_RANGE`.
+- When `DisplayName` or `AvatarFileId` changes while the user has an active couple, the system broadcasts `CoupleStateChanged` only to the active partner(s) (`UserId != CurrentUserId`) so the partner's dashboard/sidebar stays synchronized without invalidating the caller's own active UI state.
+
 ---
 
 ## 5. Couple Invitation Acceptance Criteria
 
 ### AC-INV-01 Send invitation success
 
-Given an authenticated user with no active couple and `CanManageOwnCouple` permission  
-When the user calls `POST /api/couple-invitations` with `SendCoupleInvitationRequest(ReceiverAuraId, Message)`  
-Then a new invitation row is inserted with status `Pending`, a notification is queued for the receiver, and the system returns HTTP 201 Created with `ApiResponse<CoupleInvitationSummaryResponse>`.  
-*(Ghi chú As-Is R2-08 & R4-06: Controller trả về `201 Created`. Code hiện hữu `CoupleInvitationService.SendAsync:29` chỉ kiểm tra `string.IsNullOrWhiteSpace(request.ReceiverAuraId)` trả `400 VALIDATION_REQUIRED`; không có ràng buộc độ dài 7–30 ký tự. Thuộc tính `Message` trong DTO không được đọc, không được validate giới hạn 500 ký tự và không được lưu vào database trong mã nguồn hiện hữu).*
+Given an authenticated active (`!IsDeleted && Status == Active`) user with no active couple and `CanManageOwnCouple` permission  
+When the user calls `POST /api/couple-invitations` with `SendCoupleInvitationRequest(ReceiverAuraId, Message)` where optional `Message` is trimmed and at most 200 characters  
+Then within a serializable transaction after `AcquireUserPairLocksAsync` (re-verifying both users' active account status and `HasActiveCoupleAsync` inside the lock to prevent TOCTOU races), a new invitation row is inserted with status `Pending` and normalized `Message`, a notification containing serialized `message` is queued for the active receiver, and the system returns HTTP 201 Created with `ApiResponse<CoupleInvitationSummaryResponse>` (including `message`). If `Message` exceeds 200 characters, HTTP 400 `VALIDATION_MAX_LENGTH` is returned; if receiver is locked/deleted, HTTP 404 `PROFILE_AURA_ID_NOT_FOUND` is returned.
 
 ### AC-INV-02 Cannot invite self
 
@@ -200,7 +208,7 @@ Then the system returns HTTP 409 `INVITATION_REVERSE_PENDING_EXISTS`.
 
 Given User B receives a pending invitation from User A, neither user has an active couple, and User B passes optional `AcceptCoupleInvitationRequest(RelationshipStartDate)`  
 When User B calls `POST /api/couple-invitations/{id}/accept`  
-Then in a single serializable database transaction: invitation becomes `Accepted`, a new `Couple` row is created, two `CoupleMember` rows are created with status `Active`, `CoupleSetting` is initialized, and HTTP 200 is returned.
+Then in a single serializable database transaction: invitation becomes `Accepted`, competing `Pending` invitations involving either member are automatically cancelled (notifying waiting third-party `SenderUserId` via notification + SignalR without notifying the accepting receiver `actorUserId`), a new `Couple` row is created, two `CoupleMember` rows are created with status `Active`, `CoupleSetting` is initialized, and HTTP 200 is returned.
 
 ### AC-INV-06 Accept expired invitation
 
@@ -310,7 +318,14 @@ Then the system rejects the request with HTTP 409 and error code `COUPLE_DISCONN
 
 Given a former member of a disconnected couple requests historical couple summaries, details, or disconnection request history  
 When the user queries `GET /api/couples/history`, `GET /api/couples/{coupleId}`, or `GET /api/couples/{coupleId}/disconnection-requests` with valid historical membership  
-Then the system returns the requested historical data scoped to that membership. Any attempt by the former member to write shared couple data (memories, date plans, food items, piggy bank, file attachment) is rejected with HTTP 409 `COUPLE_DISCONNECTED_READONLY`.
+Then the system returns the requested historical data scoped to that membership, calculating `daysTogether` against `DisconnectedAt` whenever present (including `Archived` couples) and returning `canWithdraw = false` / `canEscalate = false` once a disconnection request's `ExpiresAt` has passed (`now >= ExpiresAt`). Any attempt by the former member to write shared couple data (memories, date plans, food items, piggy bank, file attachment) is rejected with HTTP 409 `COUPLE_DISCONNECTED_READONLY`.
+
+### AC-COUPLE-13 Home hero background & two-phase partner consent sync (G09)
+
+Given an active couple (state exposed via `GET /api/dashboard` fields `heroBackgroundUrl` and `pendingHeroSync`):
+- **Update / Propose (`POST /api/couples/current/hero-background`):** Updates the caller's `CoupleMembers.HeroBackgroundFileId` (`FilePurpose.CoupleHeroBackground`), supersedes prior `Pending` sync requests, creates a `Pending` `CoupleHeroSyncRequest` for the partner, and dispatches notification + SignalR `HeroBackgroundChanged`.
+- **Respond (`POST /api/couples/current/hero-background/sync-requests/{requestId}/respond`):** Only `TargetUserId` can respond (`403 COUPLE_HERO_SYNC_TARGET_ONLY`) while `Pending` (`409 COUPLE_HERO_SYNC_NOT_PENDING`). Approval copies `FileId` to the partner's `HeroBackgroundFileId`; rejection leaves the partner's background unchanged.
+- **Clear (`DELETE /api/couples/current/hero-background`):** Resets only the caller's `HeroBackgroundFileId` to `null` and supersedes open sync proposals created by the caller without overwriting the partner's background.
 
 ---
 
@@ -436,8 +451,8 @@ Then the system returns the cached committed spin result without selecting a new
 ### AC-DATE-01 Create date plan
 
 Given USER has active couple  
-When USER creates a date plan with title (max 200), plannedAt UTC, and status Draft or Planned  
-Then date plan is saved under current couple.
+When USER creates a date plan with title (max 200), optional `locations` (`max 10`), plannedAt UTC, optional budget/currency, and status Draft or Planned  
+Then date plan is saved under current couple (and auto-links a `PiggyBankGoal` when budget is specified).
 
 ### AC-DATE-02 Add activity
 
@@ -497,6 +512,13 @@ When a partner attempts to mutate the plan:
 - **Partner edit disabled:** When `CoupleSetting.AllowPartnerEditDatePlan` is `false`, only the plan creator can update the plan (`PUT`), transition its status (`POST /status`), or modify activities and checklist items. Partner attempts return HTTP 403 `DATE_PLAN_PARTNER_EDIT_DISABLED`.
 - **Checklist mutation freeze:** Checklist items can only be created, updated, deleted, or completed/uncompleted when the plan is in `Draft` or `Planned` status. Once the plan transitions to `Done`, `Cancelled`, or `Archived`, all checklist mutations return HTTP 409 `DATE_PLAN_CHECKLIST_MUTATION_BLOCKED`.
 
+### AC-DATE-10 Date plan locations, Piggy Bank synchronization, and CancelledAt preservation (G09 & G10)
+
+Given an active couple creates, updates, or transitions a DatePlan:
+- **Multiple locations (G09):** Optional `locations` collection (`max 10`, ordered) is stored in `app.DatePlanLocations` with `LocationName` synced for backward compatibility.
+- **Piggy Bank sync (G10):** Setting budget on `Draft`/`Planned` DatePlan creates or updates a linked `PiggyBankGoal`. Lowering `BudgetAmount` below the linked goal's `CurrentAmount` is rejected with HTTP 409 `DATE_PLAN_BUDGET_BELOW_PIGGY_CURRENT_AMOUNT`. Increasing `BudgetAmount` above `CurrentAmount` reopens a `Completed` linked goal to `Active`. Clearing budget when linked goal has transactions or non-zero balance returns HTTP 409 `PIGGY_GOAL_HAS_TRANSACTIONS`.
+- **Cancellation timestamp:** Transitioning a plan to `Cancelled` records `DatePlans.CancelledAt`, which is preserved if the plan later transitions `Cancelled -> Archived`.
+
 ---
 
 ## 11. Piggy Bank Acceptance Criteria
@@ -504,7 +526,7 @@ When a partner attempts to mutate the plan:
 ### AC-PIGGY-01 Create goal
 
 Given USER has active couple  
-When USER creates goal with name (max 180 chars, matching EF/SQL schema), positive target amount, and currencyCode (3 uppercase chars)  
+When USER creates goal with name (max 200 chars, matching `PiggyBankGoal.MaxNameLength` and EF/SQL schema), positive target amount, and currencyCode (3 uppercase chars)  
 Then goal is saved as Active with `CurrentAmount = 0`.
 
 ### AC-PIGGY-02 Add contribution
@@ -579,11 +601,23 @@ When a user submits a Contribution or Adjustment Increase of `300` (which would 
 
 Given a piggy bank goal in `Completed` status:  
 When a user attempts to submit a transaction:
-- If `PiggyBank:AllowCompletedGoalTransaction` is `false` (default): Any transaction (Contribution, Withdrawal, Adjustment) is rejected with HTTP 409 `PIGGY_GOAL_COMPLETED_TRANSACTION_BLOCKED`.
+- If `PiggyBank:AllowCompletedGoalTransaction` is `false` (default): Any transaction (Contribution, Withdrawal, Adjustment) is rejected with HTTP 409 `PIGGY_GOAL_COMPLETED_TRANSACTION_BLOCKED` (except eligible linked DatePlan refunds per `AC-PIGGY-13`).
 - If `PiggyBank:AllowCompletedGoalTransaction` is `true`: Transactions are permitted on the Completed goal.
   - If a Withdrawal or Adjustment Decrease reduces `CurrentAmount` below `TargetAmount`, the balance decreases (never below 0), and the goal **REMAINS in `Completed` status** without automatically reverting to `Active`.
   - Contribution on Completed goal is permitted up to target (or beyond target if `AllowOverTargetContribution = true`).
   - Reopen API does not exist; completed status is preserved.
+
+### AC-PIGGY-12 Target floor guard & active DatePlan lock (G10)
+
+Given a Piggy Bank goal with accumulated balance `CurrentAmount`:  
+- When a user calls `PUT /api/piggy-bank/goals/{id}` with `TargetAmount < CurrentAmount` (except preserving an existing over-target value when `AllowOverTargetContribution` already allowed it), the system rejects the update with HTTP 409 `PIGGY_TARGET_BELOW_CURRENT_AMOUNT`.
+- When a Piggy Bank goal is linked to an active DatePlan (`Draft` or `Planned`), direct `PUT` or `POST /archive` on the goal is rejected with HTTP 409 `PIGGY_GOAL_LINKED_TO_ACTIVE_DATE_PLAN`.
+
+### AC-PIGGY-13 Refund withdrawal for Cancelled or Cancelled-then-Archived DatePlan & CORS idempotency header
+
+Given a Piggy Bank goal in `Completed` status linked to a DatePlan (`AllowCompletedGoalTransaction = false`):  
+- When the linked DatePlan has status `Cancelled` OR has transitioned `Cancelled -> Archived` (`DatePlans.CancelledAt != null`), `Withdrawal` and `Adjustment Decrease` transactions remain permitted so couples can refund locked savings. Plans archived from `Done` (`CancelledAt == null`) remain blocked (`409 PIGGY_GOAL_COMPLETED_TRANSACTION_BLOCKED`).
+- When clients replay idempotent requests to `/api/piggy-bank/goals/{id}/transactions` or `/api/food-roulette/spin` across origins, `FrontendCorsPolicy` exposes response header `X-Cache-Lookup` (`HIT-IDEMPOTENT`).
 
 ---
 
@@ -625,8 +659,8 @@ Then the system suppresses notification creation for that user, while the corres
 
 ### AC-FILE-01 Upload valid image
 
-Given USER uploads allowed image (.jpg, .jpeg, .png, .webp) within size limit (Avatar <= 3MB, MemoryImage/DatePlanCover <= 10MB)  
-When upload succeeds via `POST /api/files`  
+Given USER uploads allowed image (.jpg, .jpeg, .png, .webp) within size limit (Avatar <= 3MB; MemoryImage, DatePlanCover, or CoupleHeroBackground <= 10MB)  
+When upload succeeds via `POST /api/files` with valid `Purpose` (`Avatar`, `MemoryImage`, `DatePlanCover`, or `CoupleHeroBackground`)  
 Then file is stored outside public webroot, metadata is saved with `OwnerUserId = CurrentUserId`, and file id is returned.
 
 ### AC-FILE-02 Reject invalid extension
@@ -647,6 +681,7 @@ Given a stored file in `app.Files`
 When `GET /api/files/{id}/content` is requested:
 - If file is unattached (any purpose, including Avatar): Access is granted ONLY if caller is the uploader (`file.OwnerUserId == CurrentUserId`). Any other caller receives HTTP 404 `FILE_NOT_FOUND`.
 - If file is attached as `Avatar` in `UserProfiles.AvatarFileId`: Any authenticated user can read/download it (HTTP 200).
+- If file is attached as `CoupleHeroBackground` in `CoupleMembers.HeroBackgroundFileId` or referenced by a `Pending` `CoupleHeroSyncRequest` (`TargetUserId == CurrentUserId`): Access is granted only to active members of that active couple (HTTP 200).
 - If file is attached to a `Memory` or `DatePlan`: Access is granted only if caller satisfies the parent entity's membership and visibility rules (e.g. Private memory uploader only; CoupleOnly both active/historical members).
 - When access is denied or file does not exist: The system returns HTTP 404 `FILE_NOT_FOUND` (visibility first; never returns 403 to prevent leaking file IDs).
 
