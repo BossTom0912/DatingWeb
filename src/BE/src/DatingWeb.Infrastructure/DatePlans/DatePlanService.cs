@@ -1189,6 +1189,7 @@ public sealed class DatePlanService : IDatePlanService
             .AsNoTracking()
             .Where(n => n.DatePlanId == plan.Id
                         && !n.IsDeleted
+                        && n.Status == DiaryNoteStatus.Active
                         && (n.Visibility == DiaryVisibility.CoupleOnly
                             || (n.Visibility == DiaryVisibility.Private && n.UserId == userId)))
             .OrderBy(n => n.WrittenAt)
@@ -1227,7 +1228,9 @@ public sealed class DatePlanService : IDatePlanService
 
         var note = await _dbContext.DatePlanDiaryNotes
             .AsNoTracking()
-            .FirstOrDefaultAsync(n => n.Id == noteId && n.DatePlanId == plan.Id && !n.IsDeleted, cancellationToken);
+            .FirstOrDefaultAsync(
+                n => n.Id == noteId && n.DatePlanId == plan.Id && !n.IsDeleted && n.Status == DiaryNoteStatus.Active,
+                cancellationToken);
 
         if (note is null || (note.Visibility == DiaryVisibility.Private && note.UserId != userId))
         {
@@ -1507,7 +1510,7 @@ public sealed class DatePlanService : IDatePlanService
 
         var preNote = await _dbContext.DatePlanDiaryNotes
             .AsNoTracking()
-            .Where(n => n.Id == noteId && n.DatePlanId == datePlanId && !n.IsDeleted)
+            .Where(n => n.Id == noteId && n.DatePlanId == datePlanId && !n.IsDeleted && n.Status == DiaryNoteStatus.Active)
             .Select(n => new { n.Id, n.UserId, n.Visibility })
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -1570,7 +1573,9 @@ public sealed class DatePlanService : IDatePlanService
                     }
 
                     var note = await _dbContext.DatePlanDiaryNotes
-                        .FirstOrDefaultAsync(n => n.Id == noteId && n.DatePlanId == datePlanId && !n.IsDeleted, cancellationToken);
+                        .FirstOrDefaultAsync(
+                            n => n.Id == noteId && n.DatePlanId == datePlanId && !n.IsDeleted && n.Status == DiaryNoteStatus.Active,
+                            cancellationToken);
 
                     if (note is null)
                     {
@@ -2279,6 +2284,7 @@ public sealed class DatePlanService : IDatePlanService
             .AsNoTracking()
             .Where(n => planIds.Contains(n.DatePlanId)
                         && !n.IsDeleted
+                        && n.Status == DiaryNoteStatus.Active
                         && (n.Visibility == DiaryVisibility.CoupleOnly
                             || (n.Visibility == DiaryVisibility.Private && n.UserId == currentUserId)))
             .GroupBy(n => n.DatePlanId)
@@ -2345,6 +2351,7 @@ public sealed class DatePlanService : IDatePlanService
             .AsNoTracking()
             .Where(n => n.DatePlanId == plan.Id
                         && !n.IsDeleted
+                        && n.Status == DiaryNoteStatus.Active
                         && (n.Visibility == DiaryVisibility.CoupleOnly
                             || (n.Visibility == DiaryVisibility.Private && n.UserId == currentUserId)))
             .OrderBy(n => n.WrittenAt)

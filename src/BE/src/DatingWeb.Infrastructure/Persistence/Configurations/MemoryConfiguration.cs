@@ -62,6 +62,14 @@ public sealed class MemoryConfiguration : IEntityTypeConfiguration<Memory>
             .HasDefaultValue(MemoryStatus.Active)
             .HasSentinel((MemoryStatus)0);
 
+        builder.Property(memory => memory.ModeratedByUserId);
+
+        builder.Property(memory => memory.ModeratedAt)
+            .HasColumnType("datetime2");
+
+        builder.Property(memory => memory.ModerationReason)
+            .HasMaxLength(500);
+
         builder.Property(memory => memory.CreatedByUserId)
             .IsRequired();
 
@@ -97,6 +105,12 @@ public sealed class MemoryConfiguration : IEntityTypeConfiguration<Memory>
             .HasForeignKey(memory => memory.UpdatedByUserId)
             .OnDelete(DeleteBehavior.NoAction)
             .HasConstraintName("FK_Memories_UpdatedBy");
+
+        builder.HasOne<User>()
+            .WithMany()
+            .HasForeignKey(memory => memory.ModeratedByUserId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_Memories_ModeratedBy");
 
         builder.HasIndex(memory => new { memory.CoupleId, memory.Type, memory.MemoryDate })
             .IsDescending(false, false, true)

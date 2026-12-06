@@ -10,6 +10,10 @@ public sealed class DatePlanDiaryNote : Entity
     public string? Mood { get; private set; }
     public string Content { get; private set; } = string.Empty;
     public DiaryVisibility Visibility { get; private set; } = DiaryVisibility.CoupleOnly;
+    public DiaryNoteStatus Status { get; private set; } = DiaryNoteStatus.Active;
+    public Guid? ModeratedByUserId { get; private set; }
+    public DateTime? ModeratedAt { get; private set; }
+    public string? ModerationReason { get; private set; }
     public DateTime WrittenAt { get; private set; }
     public DateTime? UpdatedAt { get; private set; }
     public DateTime? DeletedAt { get; private set; }
@@ -69,6 +73,30 @@ public sealed class DatePlanDiaryNote : Entity
         IsDeleted = true;
         DeletedAt = deletedAtUtc;
         UpdatedAt = deletedAtUtc;
+    }
+
+    public void SetModerationStatus(
+        DiaryNoteStatus newStatus,
+        string? reason,
+        Guid moderatorUserId,
+        DateTime moderatedAtUtc)
+    {
+        if (!Enum.IsDefined(newStatus))
+        {
+            throw new InvalidOperationException("Diary note moderation status is invalid.");
+        }
+
+        var trimmedReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+        if (trimmedReason is { Length: > 500 })
+        {
+            throw new InvalidOperationException("Moderation reason cannot exceed 500 characters.");
+        }
+
+        Status = newStatus;
+        ModeratedByUserId = moderatorUserId;
+        ModeratedAt = moderatedAtUtc;
+        ModerationReason = trimmedReason;
+        UpdatedAt = moderatedAtUtc;
     }
 
     private static void ValidateInvariants(string content, string? mood, DiaryVisibility visibility)

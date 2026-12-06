@@ -172,7 +172,7 @@ public class MemoryAndFileUnitTests
     }
 
     [Theory]
-    [InlineData("SupportAttachment", "VALIDATION_INVALID_FORMAT")]
+    [InlineData("UnknownPurpose", "VALIDATION_INVALID_FORMAT")]
     [InlineData("1", "VALIDATION_INVALID_FORMAT")]
     [InlineData("", "VALIDATION_REQUIRED")]
     [InlineData(null, "VALIDATION_REQUIRED")]

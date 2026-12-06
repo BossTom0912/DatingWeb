@@ -40,6 +40,7 @@ public sealed class MemoryService : IMemoryService
     private readonly PagingOptions _pagingOptions;
     private readonly FileStorageOptions _fileStorageOptions;
     private readonly TimeProvider _timeProvider;
+    private readonly IAppSettingReader? _appSettingReader;
 
     public MemoryService(
         DatingWebDbContext dbContext,
@@ -50,7 +51,8 @@ public sealed class MemoryService : IMemoryService
         IDbExceptionMapper dbExceptionMapper,
         PagingOptions pagingOptions,
         IOptions<FileStorageOptions> fileStorageOptions,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        IAppSettingReader? appSettingReader = null)
     {
         _dbContext = dbContext;
         _coupleAccessGuard = coupleAccessGuard;
@@ -61,6 +63,7 @@ public sealed class MemoryService : IMemoryService
         _pagingOptions = pagingOptions;
         _fileStorageOptions = fileStorageOptions.Value;
         _timeProvider = timeProvider;
+        _appSettingReader = appSettingReader;
     }
 
     public async Task<ApplicationResult<PagedResult<MemorySummaryResponse>>> ListAsync(
@@ -274,6 +277,15 @@ public sealed class MemoryService : IMemoryService
         CreateMemoryRequest request,
         CancellationToken cancellationToken = default)
     {
+        var maxImagesPerMemory = _appSettingReader is not null
+            ? await _appSettingReader.GetIntAsync(
+                AppSettingKeys.MemoryMaxImagesPerMemory,
+                _fileStorageOptions.MaxImagesPerMemory,
+                min: 1,
+                max: 50,
+                cancellationToken: cancellationToken)
+            : _fileStorageOptions.MaxImagesPerMemory;
+
         var validated = ValidateCreateOrUpdateInput(
             request.Title,
             request.LocationName,
@@ -284,7 +296,8 @@ public sealed class MemoryService : IMemoryService
             request.Note,
             request.Description,
             request.Visibility,
-            request.FileIds);
+            request.FileIds,
+            maxImagesPerMemory);
 
         if (!validated.IsSuccess || validated.Value is null)
         {
@@ -403,6 +416,15 @@ public sealed class MemoryService : IMemoryService
         UpdateMemoryRequest request,
         CancellationToken cancellationToken = default)
     {
+        var maxImagesPerMemory = _appSettingReader is not null
+            ? await _appSettingReader.GetIntAsync(
+                AppSettingKeys.MemoryMaxImagesPerMemory,
+                _fileStorageOptions.MaxImagesPerMemory,
+                min: 1,
+                max: 50,
+                cancellationToken: cancellationToken)
+            : _fileStorageOptions.MaxImagesPerMemory;
+
         var validated = ValidateCreateOrUpdateInput(
             request.Title,
             request.LocationName,
@@ -413,7 +435,8 @@ public sealed class MemoryService : IMemoryService
             request.Note,
             request.Description,
             request.Visibility,
-            request.FileIds);
+            request.FileIds,
+            maxImagesPerMemory);
 
         if (!validated.IsSuccess || validated.Value is null)
         {
@@ -807,7 +830,8 @@ public sealed class MemoryService : IMemoryService
         string? note,
         string? description,
         string? visibility,
-        IReadOnlyList<Guid>? fileIds)
+        IReadOnlyList<Guid>? fileIds,
+        int maxImagesPerMemory)
     {
         if (string.IsNullOrWhiteSpace(title))
         {
@@ -925,12 +949,12 @@ public sealed class MemoryService : IMemoryService
 
         if (fileIds is not null)
         {
-            if (fileIds.Count > _fileStorageOptions.MaxImagesPerMemory)
+            if (fileIds.Count > maxImagesPerMemory)
             {
                 return ApplicationResult<ValidatedMemoryInput>.Failure(
                     ApplicationResultStatus.UnprocessableEntity,
                     ErrorCodes.MemoryFileLimitExceeded,
-                    $"A memory cannot have more than {_fileStorageOptions.MaxImagesPerMemory} images.",
+                    $"A memory cannot have more than {maxImagesPerMemory} images.",
                     "fileIds");
             }
 

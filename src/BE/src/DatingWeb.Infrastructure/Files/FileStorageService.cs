@@ -17,6 +17,7 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
     private readonly TimeProvider _timeProvider;
     private readonly IAuditWriter _auditWriter;
     private readonly IDbExceptionMapper _dbExceptionMapper;
+    private readonly IAppSettingReader? _appSettingReader;
 
     public FileStorageService(
         DatingWebDbContext dbContext,
@@ -24,7 +25,8 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
         IOptions<FileStorageOptions> options,
         TimeProvider timeProvider,
         IAuditWriter auditWriter,
-        IDbExceptionMapper dbExceptionMapper)
+        IDbExceptionMapper dbExceptionMapper,
+        IAppSettingReader? appSettingReader = null)
     {
         _dbContext = dbContext;
         _contentStore = contentStore;
@@ -32,6 +34,7 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
         _timeProvider = timeProvider;
         _auditWriter = auditWriter;
         _dbExceptionMapper = dbExceptionMapper;
+        _appSettingReader = appSettingReader;
     }
 
     public async Task<ApplicationResult<UploadedFileDto>> UploadAsync(
@@ -56,7 +59,7 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
             return ApplicationResult<UploadedFileDto>.Failure(
                 ApplicationResultStatus.ValidationError,
                 ErrorCodes.ValidationInvalidFormat,
-                "Purpose must be Avatar, MemoryImage, DatePlanCover, or CoupleHeroBackground.",
+                "Purpose must be Avatar, MemoryImage, DatePlanCover, CoupleHeroBackground, or SupportAttachment.",
                 "purpose");
         }
 
@@ -125,7 +128,7 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
             throw new FileOperationException(
                 ApplicationResultStatus.ValidationError,
                 ErrorCodes.ValidationInvalidFormat,
-                "Purpose must be Avatar, MemoryImage, DatePlanCover, or CoupleHeroBackground.",
+                "Purpose must be Avatar, MemoryImage, DatePlanCover, CoupleHeroBackground, or SupportAttachment.",
                 "purpose");
         }
 
@@ -149,13 +152,27 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
                 "Authenticated file owner is invalid or inactive.");
         }
 
+        long? maxBytesOverride = null;
+        if (purpose != FilePurpose.Avatar && _appSettingReader is not null)
+        {
+            var fallbackMb = Math.Max(1, (int)Math.Ceiling(_options.GetMaxSizeBytes(purpose) / (1024d * 1024d)));
+            var configuredMb = await _appSettingReader.GetIntAsync(
+                AppSettingKeys.FileMaxUploadSizeMb,
+                fallbackMb,
+                min: 1,
+                max: 50,
+                cancellationToken: cancellationToken);
+            maxBytesOverride = configuredMb * 1024L * 1024L;
+        }
+
         using var validated = await FileValidationHelper.ValidateAndBufferAsync(
             contentStream,
             originalFileName,
             contentType,
             purpose,
             _options,
-            cancellationToken);
+            cancellationToken,
+            maxBytesOverride);
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var fileId = Guid.NewGuid();
@@ -166,12 +183,13 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
             FilePurpose.MemoryImage => "memory-images",
             FilePurpose.DatePlanCover => "date-plan-covers",
             FilePurpose.CoupleHeroBackground => "couple-hero-backgrounds",
+            FilePurpose.SupportAttachment => "support-attachments",
             _ => "other"
         };
         var storagePath = $"{purposeFolder}/{now:yyyy}/{now:MM}/{storedFileName}";
 
         Guid? originCoupleId = null;
-        if (purpose != FilePurpose.Avatar)
+        if (purpose != FilePurpose.Avatar && purpose != FilePurpose.SupportAttachment)
         {
             originCoupleId = await (
                 from member in _dbContext.CoupleMembers.AsNoTracking()
@@ -326,6 +344,7 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
                 || await _dbContext.DatePlans.AsNoTracking().AnyAsync(dp => dp.CoverFileId == fileId, cancellationToken)
                 || await _dbContext.CoupleMembers.AsNoTracking().AnyAsync(cm => cm.HeroBackgroundFileId == fileId, cancellationToken)
                 || await _dbContext.CoupleHeroSyncRequests.AsNoTracking().AnyAsync(sr => sr.FileId == fileId, cancellationToken)
+                || await _dbContext.SupportTicketMessages.AsNoTracking().AnyAsync(sm => sm.AttachmentFileId == fileId, cancellationToken)
                 || await _dbContext.UserProfiles.AsNoTracking().AnyAsync(up => up.AvatarFileId == fileId && up.UserId != expectedOwnerUserId, cancellationToken);
 
             if (attachedElsewhere)
@@ -334,6 +353,26 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
                     ApplicationResultStatus.UnprocessableEntity,
                     ErrorCodes.FileAttachInvalidProvenance,
                     "File cannot be attached as an avatar.",
+                    "fileId");
+            }
+        }
+        else if (expectedPurpose == FilePurpose.SupportAttachment)
+        {
+            var attachedElsewhere = file.BoundCoupleId.HasValue
+                || file.BoundEntityId.HasValue
+                || await _dbContext.MemoryImages.AsNoTracking().AnyAsync(mi => mi.FileId == fileId, cancellationToken)
+                || await _dbContext.DatePlans.AsNoTracking().AnyAsync(dp => dp.CoverFileId == fileId, cancellationToken)
+                || await _dbContext.CoupleMembers.AsNoTracking().AnyAsync(cm => cm.HeroBackgroundFileId == fileId, cancellationToken)
+                || await _dbContext.CoupleHeroSyncRequests.AsNoTracking().AnyAsync(sr => sr.FileId == fileId, cancellationToken)
+                || await _dbContext.UserProfiles.AsNoTracking().AnyAsync(up => up.AvatarFileId == fileId, cancellationToken)
+                || await _dbContext.SupportTicketMessages.AsNoTracking().AnyAsync(sm => sm.AttachmentFileId == fileId, cancellationToken);
+
+            if (attachedElsewhere)
+            {
+                throw new FileOperationException(
+                    ApplicationResultStatus.UnprocessableEntity,
+                    ErrorCodes.FileAttachInvalidProvenance,
+                    "File has already been attached to another entity.",
                     "fileId");
             }
         }
@@ -393,6 +432,7 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
                 || await _dbContext.DatePlans.AsNoTracking().AnyAsync(dp => dp.CoverFileId == fileId, cancellationToken)
                 || await _dbContext.CoupleMembers.AsNoTracking().AnyAsync(cm => cm.HeroBackgroundFileId == fileId, cancellationToken)
                 || await _dbContext.CoupleHeroSyncRequests.AsNoTracking().AnyAsync(sr => sr.FileId == fileId, cancellationToken)
+                || await _dbContext.SupportTicketMessages.AsNoTracking().AnyAsync(sm => sm.AttachmentFileId == fileId, cancellationToken)
                 || await _dbContext.UserProfiles.AsNoTracking().AnyAsync(up => up.AvatarFileId == fileId, cancellationToken);
 
             if (isAttached)
@@ -482,6 +522,7 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
             where mi.FileId == file.Id
             select new
             {
+                MemoryId = m.Id,
                 m.CoupleId,
                 m.Visibility,
                 m.Status,
@@ -495,27 +536,48 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
         {
             if (file.Purpose != (byte)FilePurpose.MemoryImage
                 || memoryAttachment.MemoryDeleted
-                || memoryAttachment.CoupleDeleted
-                || memoryAttachment.Status != MemoryStatus.Active)
+                || memoryAttachment.CoupleDeleted)
             {
                 return false;
             }
 
-            var isCoupleMember = await _dbContext.CoupleMembers
+            if (memoryAttachment.Status == MemoryStatus.Active)
+            {
+                var isCoupleMember = await _dbContext.CoupleMembers
+                    .AsNoTracking()
+                    .AnyAsync(cm => cm.CoupleId == memoryAttachment.CoupleId && cm.UserId == currentUserId, cancellationToken);
+
+                if (isCoupleMember)
+                {
+                    if (memoryAttachment.Visibility == MemoryVisibility.Private)
+                    {
+                        return memoryAttachment.CreatedByUserId == currentUserId;
+                    }
+
+                    if (memoryAttachment.Visibility == MemoryVisibility.CoupleOnly)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            // Scoped moderation access: ONLY when Memory is linked to a Report and caller has moderation/report permission.
+            var hasReport = await _dbContext.Reports
                 .AsNoTracking()
-                .AnyAsync(cm => cm.CoupleId == memoryAttachment.CoupleId && cm.UserId == currentUserId, cancellationToken);
+                .AnyAsync(
+                    r => r.TargetType == ReportTargetType.Memory && r.TargetId == memoryAttachment.MemoryId,
+                    cancellationToken);
 
-            if (!isCoupleMember)
+            if (hasReport && await UserHasAnyPermissionAsync(
+                    currentUserId,
+                    [AuthPolicies.CanManageReports, AuthPolicies.CanModerateUserContent],
+                    cancellationToken))
             {
-                return false;
+                await TryRecordEvidenceAuditAsync(currentUserId, file.Id, "Memory", memoryAttachment.MemoryId, cancellationToken);
+                return true;
             }
 
-            if (memoryAttachment.Visibility == MemoryVisibility.Private)
-            {
-                return memoryAttachment.CreatedByUserId == currentUserId;
-            }
-
-            return memoryAttachment.Visibility == MemoryVisibility.CoupleOnly;
+            return false;
         }
 
         // 3. Check DatePlanCover attachment
@@ -525,6 +587,7 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
             where dp.CoverFileId == file.Id
             select new
             {
+                DatePlanId = dp.Id,
                 dp.CoupleId,
                 PlanDeleted = dp.IsDeleted,
                 CoupleDeleted = c.IsDeleted
@@ -540,9 +603,32 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
                 return false;
             }
 
-            return await _dbContext.CoupleMembers
+            var isCoupleMember = await _dbContext.CoupleMembers
                 .AsNoTracking()
                 .AnyAsync(cm => cm.CoupleId == datePlanAttachment.CoupleId && cm.UserId == currentUserId, cancellationToken);
+
+            if (isCoupleMember)
+            {
+                return true;
+            }
+
+            var hasDiaryReport = await (
+                from r in _dbContext.Reports.AsNoTracking()
+                join dn in _dbContext.DatePlanDiaryNotes.AsNoTracking() on r.TargetId equals dn.Id
+                where r.TargetType == ReportTargetType.Diary && dn.DatePlanId == datePlanAttachment.DatePlanId
+                select r.Id)
+                .AnyAsync(cancellationToken);
+
+            if (hasDiaryReport && await UserHasAnyPermissionAsync(
+                    currentUserId,
+                    [AuthPolicies.CanManageReports, AuthPolicies.CanModerateUserContent],
+                    cancellationToken))
+            {
+                await TryRecordEvidenceAuditAsync(currentUserId, file.Id, "DatePlan", datePlanAttachment.DatePlanId, cancellationToken);
+                return true;
+            }
+
+            return false;
         }
 
         // 4. Check CoupleHeroBackground attachment or pending partner sync preview
@@ -576,7 +662,72 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
             return file.Purpose == (byte)FilePurpose.CoupleHeroBackground;
         }
 
-        // 5. Unattached or owner-uploaded file: ONLY uploader can read
+        // 5. Check SupportTicketMessage attachment
+        var supportAttachment = await (
+            from sm in _dbContext.SupportTicketMessages.AsNoTracking()
+            join st in _dbContext.SupportTickets.AsNoTracking() on sm.TicketId equals st.Id
+            where sm.AttachmentFileId == file.Id
+            select new { st.UserId, st.Id })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (supportAttachment is not null)
+        {
+            if (file.Purpose != (byte)FilePurpose.SupportAttachment)
+            {
+                return false;
+            }
+
+            if (supportAttachment.UserId == currentUserId)
+            {
+                return true;
+            }
+
+            return await UserHasAnyPermissionAsync(
+                currentUserId,
+                [AuthPolicies.CanManageSupportTickets],
+                cancellationToken);
+        }
+
+        // 6. Unattached or owner-uploaded file: ONLY uploader can read
         return file.OwnerUserId.HasValue && file.OwnerUserId.Value == currentUserId;
+    }
+
+    private async Task<bool> UserHasAnyPermissionAsync(
+        Guid userId,
+        string[] permissionCodes,
+        CancellationToken cancellationToken)
+    {
+        return await (
+            from ur in _dbContext.UserRoles.AsNoTracking()
+            join rp in _dbContext.RolePermissions.AsNoTracking() on ur.RoleId equals rp.RoleId
+            join p in _dbContext.Permissions.AsNoTracking() on rp.PermissionId equals p.Id
+            where ur.UserId == userId && permissionCodes.Contains(p.Code)
+            select p.Id)
+            .AnyAsync(cancellationToken);
+    }
+
+    private async Task TryRecordEvidenceAuditAsync(
+        Guid actorUserId,
+        Guid fileId,
+        string targetType,
+        Guid targetId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            _auditWriter.Stage(
+                actorUserId,
+                "Moderation.EvidenceFile.Viewed",
+                "UploadedFile",
+                fileId,
+                null,
+                JsonSerializer.Serialize(new { TargetType = targetType, TargetId = targetId }),
+                eventId: Guid.NewGuid());
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch
+        {
+            _dbContext.ChangeTracker.Clear();
+        }
     }
 }

@@ -20,7 +20,8 @@ public sealed record DashboardCoupleResponse(
 public sealed record DashboardPartnerResponse(
     Guid UserId,
     string DisplayName,
-    string? AvatarUrl);
+    string? AvatarUrl,
+    string? AccountStatus = null);
 
 public sealed record DashboardSummariesResponse(
     int MemoriesCount,

@@ -1,3 +1,4 @@
+using DatingWeb.Application.Admin;
 using DatingWeb.Application.Auth;
 using DatingWeb.Application.Common;
 using DatingWeb.Application.Couples;
@@ -6,11 +7,15 @@ using DatingWeb.Application.Dashboard;
 using DatingWeb.Application.DatePlans;
 using DatingWeb.Application.Files;
 using DatingWeb.Application.Food;
+using DatingWeb.Application.Manager;
 using DatingWeb.Application.Memories;
 using DatingWeb.Application.Notifications;
 using DatingWeb.Application.PiggyBank;
 using DatingWeb.Application.Profile;
+using DatingWeb.Application.Reports;
+using DatingWeb.Application.SupportTickets;
 using DatingWeb.Domain.Entities;
+using DatingWeb.Infrastructure.Admin;
 using DatingWeb.Infrastructure.Auth;
 using DatingWeb.Infrastructure.Common;
 using DatingWeb.Infrastructure.CoupleInvitations;
@@ -19,11 +24,14 @@ using DatingWeb.Infrastructure.Dashboard;
 using DatingWeb.Infrastructure.DatePlans;
 using DatingWeb.Infrastructure.Files;
 using DatingWeb.Infrastructure.Food;
+using DatingWeb.Infrastructure.Manager;
 using DatingWeb.Infrastructure.Memories;
 using DatingWeb.Infrastructure.Notifications;
 using DatingWeb.Infrastructure.Persistence;
 using DatingWeb.Infrastructure.PiggyBank;
 using DatingWeb.Infrastructure.Profile;
+using DatingWeb.Infrastructure.Reports;
+using DatingWeb.Infrastructure.SupportTickets;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -40,6 +48,7 @@ public static class DependencyInjection
         services.Configure<JwtOptions>(configuration.GetSection(JwtOptions.SectionName));
         services.Configure<AuthOptions>(configuration.GetSection(AuthOptions.SectionName));
         services.Configure<EmailVerificationOptions>(configuration.GetSection(EmailVerificationOptions.SectionName));
+        services.Configure<AdminBootstrapOptions>(configuration.GetSection(AdminBootstrapOptions.SectionName));
         services.AddOptions<CoupleDisconnectionOptions>()
             .Bind(configuration.GetSection(CoupleDisconnectionOptions.SectionName))
             .Validate(options => options.MinReasonLength > 0, "CoupleDisconnection:MinReasonLength must be positive.")
@@ -58,6 +67,7 @@ public static class DependencyInjection
             .Validate(options => options.MaxMemoryImageBytes > 0, "FileStorage:MaxMemoryImageBytes must be positive.")
             .Validate(options => options.MaxDatePlanCoverBytes > 0, "FileStorage:MaxDatePlanCoverBytes must be positive.")
             .Validate(options => options.MaxCoupleHeroBackgroundBytes > 0, "FileStorage:MaxCoupleHeroBackgroundBytes must be positive.")
+            .Validate(options => options.MaxSupportAttachmentBytes > 0, "FileStorage:MaxSupportAttachmentBytes must be positive.")
             .Validate(options => options.MaxImagesPerMemory > 0, "FileStorage:MaxImagesPerMemory must be positive.")
             .Validate(options => options.AllowedExtensions is { Length: > 0 }, "FileStorage:AllowedExtensions must not be empty.")
             .Validate(options => options.AllowedContentTypes is { Length: > 0 }, "FileStorage:AllowedContentTypes must not be empty.")
@@ -117,15 +127,23 @@ public static class DependencyInjection
         services.AddScoped<IPiggyBankService, PiggyBankService>();
         services.AddScoped<IDashboardService, DashboardService>();
         services.AddScoped<INotificationService, NotificationService>();
+        services.AddScoped<ReportService>();
+        services.AddScoped<IReportService>(sp => sp.GetRequiredService<ReportService>());
+        services.AddScoped<SupportTicketService>();
+        services.AddScoped<ISupportTicketService>(sp => sp.GetRequiredService<SupportTicketService>());
+        services.AddScoped<IManagerContentService, ManagerContentService>();
+        services.AddScoped<IAdminService, AdminService>();
 
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IDbExceptionMapper, DbExceptionMapper>();
         services.AddScoped<ICoupleAccessGuard, CoupleAccessGuard>();
         services.AddScoped<ITransactionLockHelper, TransactionLockHelper>();
         services.AddScoped<IAuditWriter, AuditWriter>();
+        services.AddScoped<IAppSettingReader, AppSettingReader>();
         services.AddScoped<INotificationWriter, NotificationWriter>();
         services.AddScoped<IIdempotencyService, IdempotencyService>();
         services.AddScoped<ISqlMigrationRunner, SqlMigrationRunner>();
+        services.AddHostedService<AdminBootstrapHostedService>();
 
         return services;
     }

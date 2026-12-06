@@ -131,4 +131,30 @@ public static class ErrorCodes
 
     public const string NotificationNotFound = "NOTIFICATION_NOT_FOUND";
     public const string NotificationNotOwner = "NOTIFICATION_NOT_OWNER";
+
+    public const string ReportNotFound = "REPORT_NOT_FOUND";
+    public const string ReportTargetNotFound = "REPORT_TARGET_NOT_FOUND";
+    public const string ReportDuplicateOpen = "REPORT_DUPLICATE_OPEN";
+    public const string ReportInvalidStatusTransition = "REPORT_INVALID_STATUS_TRANSITION";
+    public const string ReportConcurrencyConflict = "REPORT_CONCURRENCY_CONFLICT";
+    public const string ReportModerationTargetUnsupported = "REPORT_MODERATION_TARGET_UNSUPPORTED";
+
+    public const string SupportTicketNotFound = "SUPPORT_TICKET_NOT_FOUND";
+    public const string SupportTicketClosed = "SUPPORT_TICKET_CLOSED";
+    public const string SupportTicketInvalidStatusTransition = "SUPPORT_TICKET_INVALID_STATUS_TRANSITION";
+    public const string SupportTicketConcurrencyConflict = "SUPPORT_TICKET_CONCURRENCY_CONFLICT";
+
+    public const string TemplateCodeDuplicate = "TEMPLATE_CODE_DUPLICATE";
+    public const string MilestoneTemplateNotFound = "MILESTONE_TEMPLATE_NOT_FOUND";
+    public const string MilestoneTemplateInvalidInterval = "MILESTONE_TEMPLATE_INVALID_INTERVAL";
+
+    public const string AdminSelfActionBlocked = "ADMIN_SELF_ACTION_BLOCKED";
+    public const string AdminLastAdminProtected = "ADMIN_LAST_ADMIN_PROTECTED";
+    public const string AdminSystemRoleProtected = "ADMIN_SYSTEM_ROLE_PROTECTED";
+    public const string AdminRoleNotFound = "ADMIN_ROLE_NOT_FOUND";
+    public const string AdminRoleCodeDuplicate = "ADMIN_ROLE_CODE_DUPLICATE";
+    public const string AdminRoleInUse = "ADMIN_ROLE_IN_USE";
+    public const string AdminPermissionInvalid = "ADMIN_PERMISSION_INVALID";
+    public const string AdminSettingNotFound = "ADMIN_SETTING_NOT_FOUND";
+    public const string AdminSettingInvalidValue = "ADMIN_SETTING_INVALID_VALUE";
 }

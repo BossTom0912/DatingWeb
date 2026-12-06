@@ -8,7 +8,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace DatingWeb.Api.Controllers;
 
 [ApiController]
-[Authorize(Policy = AuthPolicies.CanUseUserApp)]
+[Authorize]
 [Route("api/files")]
 public sealed class FilesController : ApiControllerBase
 {

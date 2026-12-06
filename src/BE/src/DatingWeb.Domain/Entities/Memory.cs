@@ -16,6 +16,9 @@ public sealed class Memory : AuditableEntity
     public bool IsFavorite { get; private set; }
     public MemoryVisibility Visibility { get; private set; } = MemoryVisibility.CoupleOnly;
     public MemoryStatus Status { get; private set; } = MemoryStatus.Active;
+    public Guid? ModeratedByUserId { get; private set; }
+    public DateTime? ModeratedAt { get; private set; }
+    public string? ModerationReason { get; private set; }
     public Guid CreatedByUserId { get; private set; }
     public Guid? UpdatedByUserId { get; private set; }
 
@@ -93,6 +96,31 @@ public sealed class Memory : AuditableEntity
         DeletedAt = deletedAt;
         UpdatedByUserId = deletedByUserId;
         UpdatedAt = deletedAt;
+    }
+
+    public void SetModerationStatus(
+        MemoryStatus newStatus,
+        string? reason,
+        Guid moderatorUserId,
+        DateTime moderatedAtUtc)
+    {
+        if (newStatus is not (MemoryStatus.Active or MemoryStatus.Hidden))
+        {
+            throw new InvalidOperationException("Moderation status must be Active or Hidden.");
+        }
+
+        var trimmedReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+        if (trimmedReason is { Length: > 500 })
+        {
+            throw new InvalidOperationException("Moderation reason cannot exceed 500 characters.");
+        }
+
+        Status = newStatus;
+        ModeratedByUserId = moderatorUserId;
+        ModeratedAt = moderatedAtUtc;
+        ModerationReason = trimmedReason;
+        UpdatedByUserId = moderatorUserId;
+        UpdatedAt = moderatedAtUtc;
     }
 
     private static void ValidateInvariants(decimal? latitude, decimal? longitude, MemoryVisibility visibility)

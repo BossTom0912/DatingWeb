@@ -48,6 +48,7 @@ public sealed class PiggyBankService : IPiggyBankService
     private readonly PiggyBankOptions _options;
     private readonly TimeProvider _timeProvider;
     private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
+    private readonly IAppSettingReader? _appSettingReader;
 
     public PiggyBankService(
         DatingWebDbContext dbContext,
@@ -59,7 +60,8 @@ public sealed class PiggyBankService : IPiggyBankService
         PagingOptions pagingOptions,
         IOptions<PiggyBankOptions> options,
         TimeProvider timeProvider,
-        IRealtimeCoupleNotifier? realtimeNotifier = null)
+        IRealtimeCoupleNotifier? realtimeNotifier = null,
+        IAppSettingReader? appSettingReader = null)
     {
         _dbContext = dbContext;
         _coupleAccessGuard = coupleAccessGuard;
@@ -71,6 +73,7 @@ public sealed class PiggyBankService : IPiggyBankService
         _options = options.Value;
         _timeProvider = timeProvider;
         _realtimeNotifier = realtimeNotifier;
+        _appSettingReader = appSettingReader;
     }
 
     public async Task<ApplicationResult<IReadOnlyList<PiggyBankGoalSummaryResponse>>> ListGoalsAsync(
@@ -915,7 +918,14 @@ public sealed class PiggyBankService : IPiggyBankService
                             "amount");
                     }
 
-                    if (signedDelta > 0m && newBalance > goal.TargetAmount && !_options.AllowOverTargetContribution)
+                    var allowOverTarget = _options.AllowOverTargetContribution
+                        || (_appSettingReader is not null
+                            && await _appSettingReader.GetBoolAsync(
+                                AppSettingKeys.PiggyBankAllowOverTargetContribution,
+                                false,
+                                ct));
+
+                    if (signedDelta > 0m && newBalance > goal.TargetAmount && !allowOverTarget)
                     {
                         return ApplicationResult<PiggyBankTransactionOutcome>.Failure(
                             ApplicationResultStatus.Conflict,
@@ -941,7 +951,7 @@ public sealed class PiggyBankService : IPiggyBankService
                     goal.ApplyTransaction(
                         signedDelta,
                         allowCompletedGoalTransaction,
-                        _options.AllowOverTargetContribution,
+                        allowOverTarget,
                         now);
 
                     _dbContext.Entry(goal).Property(g => g.RowVersion).OriginalValue = input.ExpectedRowVersionBytes;
