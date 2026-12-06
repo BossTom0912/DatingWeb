@@ -18,19 +18,22 @@ public sealed class ProfileService : IProfileService
     private readonly AuthOptions _authOptions;
     private readonly TimeProvider _timeProvider;
     private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
+    private readonly IAppSettingReader? _appSettingReader;
 
     public ProfileService(
         DatingWebDbContext dbContext,
         IAuraIdGenerator auraIdGenerator,
         IOptions<AuthOptions> authOptions,
         TimeProvider? timeProvider = null,
-        IRealtimeCoupleNotifier? realtimeNotifier = null)
+        IRealtimeCoupleNotifier? realtimeNotifier = null,
+        IAppSettingReader? appSettingReader = null)
     {
         _dbContext = dbContext;
         _auraIdGenerator = auraIdGenerator;
         _authOptions = authOptions.Value;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _realtimeNotifier = realtimeNotifier;
+        _appSettingReader = appSettingReader;
     }
 
     public async Task<ApplicationResult<CurrentProfileResponse>> GetCurrentProfileAsync(
@@ -150,7 +153,14 @@ public sealed class ProfileService : IProfileService
         Guid userId,
         CancellationToken cancellationToken)
     {
-        if (!_authOptions.AuraIdAllowUserRegenerate)
+        var allowUserRegenerate = _appSettingReader is not null
+            ? await _appSettingReader.GetBoolAsync(
+                AppSettingKeys.AuthAuraIdAllowUserRegenerate,
+                _authOptions.AuraIdAllowUserRegenerate,
+                cancellationToken)
+            : _authOptions.AuraIdAllowUserRegenerate;
+
+        if (!allowUserRegenerate)
         {
             return ApplicationResult<AuraIdResponse>.Failure(
                 ApplicationResultStatus.Conflict,

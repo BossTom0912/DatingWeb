@@ -112,6 +112,7 @@ public sealed class RoleConfiguration : IEntityTypeConfiguration<Role>
         builder.Property(role => role.Description).HasMaxLength(300);
         builder.Property(role => role.IsSystemRole).HasDefaultValue(true).HasSentinel(true);
         builder.Property(role => role.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
+        builder.Property(role => role.UpdatedAt).HasColumnType("datetime2");
 
         builder.HasIndex(role => role.Code)
             .IsUnique()
@@ -444,6 +445,9 @@ public sealed class FoodCategoryConfiguration : IEntityTypeConfiguration<FoodCat
         builder.Property(category => category.Code).HasMaxLength(50).IsRequired();
         builder.Property(category => category.Name).HasMaxLength(120).IsRequired();
         builder.Property(category => category.IsActive).HasDefaultValue(true).HasSentinel(true);
+        builder.Property(category => category.SortOrder).HasDefaultValue(0);
+        builder.Property(category => category.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
+        builder.Property(category => category.UpdatedAt).HasColumnType("datetime2");
 
         builder.HasIndex(category => category.Code)
             .IsUnique()
@@ -665,6 +669,13 @@ public sealed class DatePlanDiaryNoteConfiguration : IEntityTypeConfiguration<Da
             .HasConversion<byte>()
             .HasDefaultValue(DiaryVisibility.CoupleOnly)
             .HasSentinel((DiaryVisibility)0);
+        builder.Property(note => note.Status)
+            .HasConversion<byte>()
+            .HasDefaultValue(DiaryNoteStatus.Active)
+            .HasSentinel((DiaryNoteStatus)0);
+        builder.Property(note => note.ModeratedByUserId);
+        builder.Property(note => note.ModeratedAt).HasColumnType("datetime2");
+        builder.Property(note => note.ModerationReason).HasMaxLength(500);
         builder.Property(note => note.WrittenAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
         builder.Property(note => note.UpdatedAt).HasColumnType("datetime2");
         builder.Property(note => note.DeletedAt).HasColumnType("datetime2");
@@ -687,6 +698,12 @@ public sealed class DatePlanDiaryNoteConfiguration : IEntityTypeConfiguration<Da
             .HasForeignKey(note => note.UserId)
             .OnDelete(DeleteBehavior.NoAction)
             .HasConstraintName("FK_DatePlanDiaryNotes_Users");
+
+        builder.HasOne<User>()
+            .WithMany()
+            .HasForeignKey(note => note.ModeratedByUserId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_DatePlanDiaryNotes_ModeratedBy");
     }
 }
 
@@ -860,12 +877,27 @@ public sealed class ReportConfiguration : IEntityTypeConfiguration<Report>
             .HasConversion<byte>()
             .HasDefaultValue(ReportStatus.Pending)
             .HasSentinel((ReportStatus)0);
+        builder.Property(report => report.ResolutionNote).HasMaxLength(1000);
+        builder.Property(report => report.ResolvedByUserId);
+        builder.Property(report => report.ResolvedAt).HasColumnType("datetime2");
         builder.Property(report => report.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
         builder.Property(report => report.UpdatedAt).HasColumnType("datetime2");
+        builder.Property(report => report.RowVersion).IsRowVersion().IsConcurrencyToken();
 
         builder.HasIndex(report => new { report.Status, report.CreatedAt })
             .IsDescending(false, true)
             .HasDatabaseName("IX_Reports_Status_CreatedAt");
+
+        builder.HasIndex(report => new { report.ReporterUserId, report.CreatedAt })
+            .IsDescending(false, true)
+            .HasDatabaseName("IX_Reports_Reporter_CreatedAt");
+
+        builder.HasIndex(report => new { report.AssignedManagerId, report.Status })
+            .HasFilter("[AssignedManagerId] IS NOT NULL")
+            .HasDatabaseName("IX_Reports_AssignedManager_Status");
+
+        builder.HasIndex(report => new { report.TargetType, report.TargetId })
+            .HasDatabaseName("IX_Reports_Target");
 
         builder.HasOne<User>()
             .WithMany()
@@ -878,6 +910,12 @@ public sealed class ReportConfiguration : IEntityTypeConfiguration<Report>
             .HasForeignKey(report => report.AssignedManagerId)
             .OnDelete(DeleteBehavior.NoAction)
             .HasConstraintName("FK_Reports_AssignedManager");
+
+        builder.HasOne<User>()
+            .WithMany()
+            .HasForeignKey(report => report.ResolvedByUserId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_Reports_ResolvedBy");
     }
 }
 
@@ -923,12 +961,25 @@ public sealed class SupportTicketConfiguration : IEntityTypeConfiguration<Suppor
             .HasConversion<byte>()
             .HasDefaultValue(SupportTicketPriority.Normal)
             .HasSentinel((SupportTicketPriority)0);
+        builder.Property(ticket => ticket.ResolvedAt).HasColumnType("datetime2");
+        builder.Property(ticket => ticket.ClosedAt).HasColumnType("datetime2");
+        builder.Property(ticket => ticket.ClosedByUserId);
+        builder.Property(ticket => ticket.LastRepliedAt).HasColumnType("datetime2");
         builder.Property(ticket => ticket.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
         builder.Property(ticket => ticket.UpdatedAt).HasColumnType("datetime2");
+        builder.Property(ticket => ticket.RowVersion).IsRowVersion().IsConcurrencyToken();
 
         builder.HasIndex(ticket => new { ticket.Status, ticket.CreatedAt })
             .IsDescending(false, true)
             .HasDatabaseName("IX_SupportTickets_Status_CreatedAt");
+
+        builder.HasIndex(ticket => new { ticket.UserId, ticket.CreatedAt })
+            .IsDescending(false, true)
+            .HasDatabaseName("IX_SupportTickets_User_CreatedAt");
+
+        builder.HasIndex(ticket => new { ticket.AssignedManagerId, ticket.Status })
+            .HasFilter("[AssignedManagerId] IS NOT NULL")
+            .HasDatabaseName("IX_SupportTickets_AssignedManager_Status");
 
         builder.HasOne<User>()
             .WithMany()
@@ -941,6 +992,12 @@ public sealed class SupportTicketConfiguration : IEntityTypeConfiguration<Suppor
             .HasForeignKey(ticket => ticket.AssignedManagerId)
             .OnDelete(DeleteBehavior.NoAction)
             .HasConstraintName("FK_SupportTickets_AssignedManager");
+
+        builder.HasOne<User>()
+            .WithMany()
+            .HasForeignKey(ticket => ticket.ClosedByUserId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_SupportTickets_ClosedBy");
     }
 }
 
@@ -952,10 +1009,16 @@ public sealed class SupportTicketMessageConfiguration : IEntityTypeConfiguration
         builder.ConfigureSequentialGuidKey("PK_SupportTicketMessages");
 
         builder.Property(message => message.Message).HasMaxLength(3000).IsRequired();
+        builder.Property(message => message.AttachmentFileId);
         builder.Property(message => message.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
 
         builder.HasIndex(message => new { message.TicketId, message.CreatedAt })
             .HasDatabaseName("IX_SupportTicketMessages_Ticket_CreatedAt");
+
+        builder.HasIndex(message => message.AttachmentFileId)
+            .IsUnique()
+            .HasFilter("[AttachmentFileId] IS NOT NULL")
+            .HasDatabaseName("UX_SupportTicketMessages_AttachmentFileId");
 
         builder.HasOne<SupportTicket>()
             .WithMany()
@@ -968,6 +1031,12 @@ public sealed class SupportTicketMessageConfiguration : IEntityTypeConfiguration
             .HasForeignKey(message => message.SenderUserId)
             .OnDelete(DeleteBehavior.NoAction)
             .HasConstraintName("FK_SupportTicketMessages_Sender");
+
+        builder.HasOne<UploadedFile>()
+            .WithMany()
+            .HasForeignKey(message => message.AttachmentFileId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_SupportTicketMessages_AttachmentFile");
     }
 }
 
@@ -985,10 +1054,17 @@ public sealed class AppSettingConfiguration : IEntityTypeConfiguration<AppSettin
         builder.Property(setting => setting.Description).HasMaxLength(500);
         builder.Property(setting => setting.IsSensitive).HasDefaultValue(false);
         builder.Property(setting => setting.UpdatedAt).HasColumnType("datetime2");
+        builder.Property(setting => setting.UpdatedByUserId);
 
         builder.HasIndex(setting => setting.Key)
             .IsUnique()
             .HasDatabaseName("UX_AppSettings_Key");
+
+        builder.HasOne<User>()
+            .WithMany()
+            .HasForeignKey(setting => setting.UpdatedByUserId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_AppSettings_UpdatedBy");
     }
 }
 
@@ -1057,6 +1133,15 @@ public sealed class AuditLogConfiguration : IEntityTypeConfiguration<AuditLog>
 
         builder.HasIndex(log => new { log.EntityName, log.EntityId })
             .HasDatabaseName("IX_AuditLogs_Entity");
+
+        builder.HasIndex(log => new { log.ActorUserId, log.CreatedAt })
+            .IsDescending(false, true)
+            .HasFilter("[ActorUserId] IS NOT NULL")
+            .HasDatabaseName("IX_AuditLogs_Actor_CreatedAt");
+
+        builder.HasIndex(log => new { log.Action, log.CreatedAt })
+            .IsDescending(false, true)
+            .HasDatabaseName("IX_AuditLogs_Action_CreatedAt");
 
         builder.HasOne<User>()
             .WithMany()

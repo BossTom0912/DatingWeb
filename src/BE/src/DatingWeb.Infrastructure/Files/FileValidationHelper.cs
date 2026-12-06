@@ -58,6 +58,12 @@ internal static class FileValidationHelper
             return true;
         }
 
+        if (string.Equals(trimmed, nameof(FilePurpose.SupportAttachment), StringComparison.OrdinalIgnoreCase))
+        {
+            purpose = FilePurpose.SupportAttachment;
+            return true;
+        }
+
         return false;
     }
 
@@ -67,7 +73,8 @@ internal static class FileValidationHelper
         string? contentType,
         FilePurpose purpose,
         FileStorageOptions options,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long? maxBytesOverride = null)
     {
         if (contentStream is null || string.IsNullOrWhiteSpace(originalFileName))
         {
@@ -81,7 +88,7 @@ internal static class FileValidationHelper
         var safeFileName = ValidateFileNameAndGetSafeName(originalFileName, options, out var normalizedExtension);
         var normalizedMime = ValidateMimeType(contentType, normalizedExtension, options);
 
-        var maxBytes = options.GetMaxSizeBytes(purpose);
+        var maxBytes = maxBytesOverride ?? options.GetMaxSizeBytes(purpose);
         if (contentStream.CanSeek)
         {
             if (contentStream.Length == 0)

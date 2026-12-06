@@ -12,6 +12,11 @@ public static class RealtimeCoupleEvents
     public const string HeroBackgroundChanged = "HeroBackgroundChanged";
     public const string DatePlanChanged = "DatePlanChanged";
     public const string PiggyBankChanged = "PiggyBankChanged";
+    public const string SessionRevoked = "SessionRevoked";
+    public const string ReportUpdated = "ReportUpdated";
+    public const string SupportTicketUpdated = "SupportTicketUpdated";
+    public const string ContentModerated = "ContentModerated";
+    public const string AdminQueueChanged = "AdminQueueChanged";
 }
 
 /// <summary>

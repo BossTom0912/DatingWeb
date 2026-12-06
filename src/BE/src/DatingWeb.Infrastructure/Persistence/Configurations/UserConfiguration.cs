@@ -57,6 +57,14 @@ public sealed class UserConfiguration : IEntityTypeConfiguration<User>
         builder.Property(user => user.LastLoginAt)
             .HasColumnType("datetime2");
 
+        builder.Property(user => user.LockReason)
+            .HasMaxLength(500);
+
+        builder.Property(user => user.LockedAt)
+            .HasColumnType("datetime2");
+
+        builder.Property(user => user.LockedByUserId);
+
         builder.Property(user => user.CreatedAt)
             .HasColumnType("datetime2")
             .HasDefaultValueSql("SYSUTCDATETIME()");
@@ -79,5 +87,15 @@ public sealed class UserConfiguration : IEntityTypeConfiguration<User>
             .IsUnique()
             .HasFilter("[IsDeleted] = 0")
             .HasDatabaseName("UX_Users_NormalizedUserName");
+
+        builder.HasIndex(user => new { user.Status, user.CreatedAt })
+            .IsDescending(false, true)
+            .HasDatabaseName("IX_Users_Status_CreatedAt");
+
+        builder.HasOne<User>()
+            .WithMany()
+            .HasForeignKey(user => user.LockedByUserId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_Users_LockedBy");
     }
 }

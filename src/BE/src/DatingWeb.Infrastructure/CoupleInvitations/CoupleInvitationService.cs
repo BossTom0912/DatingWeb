@@ -467,6 +467,20 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
                 "Invitation receiver is missing.");
         }
 
+        var senderUser = await _dbContext.Users
+            .AsNoTracking()
+            .Where(u => u.Id == invitation.SenderUserId)
+            .Select(u => new { u.IsDeleted, u.Status })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (senderUser is not null && (senderUser.IsDeleted || senderUser.Status != UserStatus.Active))
+        {
+            return ApplicationResult<CoupleSummaryResponse>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.UserInvalidStatus,
+                "The invitation sender account is no longer active.");
+        }
+
         if (await HasActiveCoupleAsync(invitation.SenderUserId, cancellationToken)
             || await HasActiveCoupleAsync(invitation.ReceiverUserId.Value, cancellationToken))
         {

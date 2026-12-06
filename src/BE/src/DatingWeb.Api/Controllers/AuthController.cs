@@ -98,7 +98,7 @@ public sealed class AuthController : ControllerBase
         return ToActionResult(result);
     }
 
-    [Authorize(Policy = AuthPolicies.CanUseUserApp)]
+    [Authorize]
     [HttpPost("logout")]
     [ProducesResponseType(typeof(ApiResponse<LogoutResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<LogoutResponse>), StatusCodes.Status401Unauthorized)]
@@ -117,7 +117,7 @@ public sealed class AuthController : ControllerBase
         return ToActionResult(result);
     }
 
-    [Authorize(Policy = AuthPolicies.CanUseUserApp)]
+    [Authorize]
     [HttpPost("logout-all")]
     [ProducesResponseType(typeof(ApiResponse<LogoutAllResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<LogoutAllResponse>), StatusCodes.Status401Unauthorized)]

@@ -16,17 +16,20 @@ public sealed class DashboardService : IDashboardService
     private readonly IDaysTogetherCalculator _daysTogetherCalculator;
     private readonly DashboardOptions _options;
     private readonly TimeProvider _timeProvider;
+    private readonly IAppSettingReader? _appSettingReader;
 
     public DashboardService(
         DatingWebDbContext dbContext,
         IDaysTogetherCalculator daysTogetherCalculator,
         IOptions<DashboardOptions> options,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        IAppSettingReader? appSettingReader = null)
     {
         _dbContext = dbContext;
         _daysTogetherCalculator = daysTogetherCalculator;
         _options = options.Value;
         _timeProvider = timeProvider;
+        _appSettingReader = appSettingReader;
     }
 
     public async Task<ApplicationResult<DashboardResponse>> GetDashboardAsync(
@@ -92,7 +95,8 @@ public sealed class DashboardService : IDashboardService
             {
                 UserId = user.Id,
                 DisplayName = userProfile != null ? userProfile.DisplayName : user.UserName,
-                AvatarFileId = userProfile != null ? userProfile.AvatarFileId : (Guid?)null
+                AvatarFileId = userProfile != null ? userProfile.AvatarFileId : (Guid?)null,
+                AccountStatus = user.Status.ToString()
             })
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -121,7 +125,8 @@ public sealed class DashboardService : IDashboardService
             partner = new DashboardPartnerResponse(
                 partnerRecord.UserId,
                 partnerRecord.DisplayName,
-                avatarUrl);
+                avatarUrl,
+                partnerRecord.AccountStatus);
         }
 
         var memoriesCount = await _dbContext.Memories
@@ -158,7 +163,24 @@ public sealed class DashboardService : IDashboardService
                     && goal.Status == PiggyBankGoalStatus.Active,
                 cancellationToken);
 
-        var windowEnd = utcToday.AddDays(_options.UpcomingMilestoneWindowDays);
+        var upcomingWindowDays = _appSettingReader is not null
+            ? await _appSettingReader.GetIntAsync(
+                AppSettingKeys.DashboardUpcomingMilestoneWindowDays,
+                _options.UpcomingMilestoneWindowDays,
+                min: 1,
+                max: 365,
+                cancellationToken: cancellationToken)
+            : _options.UpcomingMilestoneWindowDays;
+        var maxUpcomingMilestones = _appSettingReader is not null
+            ? await _appSettingReader.GetIntAsync(
+                AppSettingKeys.DashboardMaxUpcomingMilestones,
+                _options.MaxUpcomingMilestones,
+                min: 1,
+                max: 50,
+                cancellationToken: cancellationToken)
+            : _options.MaxUpcomingMilestones;
+
+        var windowEnd = utcToday.AddDays(upcomingWindowDays);
         var milestoneRows = await _dbContext.CoupleMilestones
             .AsNoTracking()
             .Where(
@@ -168,7 +190,7 @@ public sealed class DashboardService : IDashboardService
                     && milestone.TargetDate <= windowEnd)
             .OrderBy(milestone => milestone.TargetDate)
             .ThenBy(milestone => milestone.Id)
-            .Take(_options.MaxUpcomingMilestones)
+            .Take(maxUpcomingMilestones)
             .Select(milestone => new
             {
                 milestone.Id,

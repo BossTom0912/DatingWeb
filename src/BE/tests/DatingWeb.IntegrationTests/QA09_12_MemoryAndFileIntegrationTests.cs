@@ -388,8 +388,8 @@ public class QA09_12_MemoryAndFileIntegrationTests : IClassFixture<SqlServerData
         var userB = await RegisterAndLoginAsync(factory, client, "qa12_b");
         var userC = await RegisterAndLoginAsync(factory, client, "qa12_c");
 
-        // 1. Upload validations: SupportAttachment, empty, oversized, bad ext, double ext, traversal, spoofed MIME/signature
-        Assert.Equal(HttpStatusCode.BadRequest, (await UploadFileAsync(client, userA.Token, ValidJpegBytes(), "a.jpg", "image/jpeg", "SupportAttachment")).StatusCode);
+        // 1. Upload validations: UnknownPurpose, empty, oversized, bad ext, double ext, traversal, spoofed MIME/signature
+        Assert.Equal(HttpStatusCode.BadRequest, (await UploadFileAsync(client, userA.Token, ValidJpegBytes(), "a.jpg", "image/jpeg", "UnknownPurpose")).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await UploadFileAsync(client, userA.Token, Array.Empty<byte>(), "empty.jpg", "image/jpeg", "Avatar")).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await UploadFileAsync(client, userA.Token, ValidJpegBytes(), "shell.php.jpg", "image/jpeg", "MemoryImage")).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await UploadFileAsync(client, userA.Token, ValidJpegBytes(), "a.png.jpg", "image/jpeg", "MemoryImage")).StatusCode);
