@@ -30,7 +30,11 @@ TestResults/
 coverage/
 *.trx
 
-# Generated QA artifacts
+# Generated QA artifacts & local-only reports/scripts
+outputs/
+**/AgentReport/
+tools/
+src/BE/docs/build_requirement_docx.py
 **/docs/requirement/rendered/
 ~$*
 
