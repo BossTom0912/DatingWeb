@@ -1,5 +1,14 @@
-import { apiRequest, apiRequestWithMeta } from './client';
+import { apiFetchAuthenticatedBlob, apiRequest, apiRequestWithMeta } from './client';
+import { sessionManager } from './sessionManager';
 import {
+  AdminAppSettingResponse,
+  AdminAuditLogItemResponse,
+  AdminDisconnectionRequestItemResponse,
+  AdminOverviewResponse,
+  AdminRoleItemResponse,
+  AdminRolesMatrixResponse,
+  AdminUserDetailResponse,
+  AdminUserSummaryResponse,
   AuraIdResponse,
   AuraLookupResponse,
   AuthTokenResponse,
@@ -16,6 +25,8 @@ import {
   CreateOrUpdateMemoryRequest,
   CreatePiggyBankGoalRequest,
   CreatePiggyBankTransactionRequest,
+  CreateReportRequest,
+  CreateSupportTicketRequest,
   CurrentCoupleResponse,
   CurrentProfileResponse,
   CurrentUserResponse,
@@ -37,6 +48,11 @@ import {
   FoodRouletteSpinResultResponse,
   LogoutAllResponse,
   LogoutResponse,
+  ManagerDashboardResponse,
+  ManagerFoodCategoryResponse,
+  ManagerMilestoneTemplateResponse,
+  ManagerReportDetailResponse,
+  ManagerReportSummaryResponse,
   MarkAllNotificationsReadResponse,
   MemoryDetailResponse,
   MemoryQueryParams,
@@ -52,12 +68,19 @@ import {
   PiggyBankTransactionResponse,
   PiggyBankTransactionResultResponse,
   PiggyBankTransactionType,
+  ReplySupportTicketRequest,
+  ReportNoteResponse,
+  SupportTicketDetailResponse,
+  SupportTicketMessageResponse,
+  SupportTicketSummaryResponse,
   UpdateDatePlanRequest,
   UpdateFoodItemRequest,
   UpdateNotificationSettingsRequest,
   UpdatePiggyBankGoalRequest,
   UpdateProfileRequest,
   UploadedFileDto,
+  UserReportDetailResponse,
+  UserReportSummaryResponse,
 } from './types';
 
 function toQueryString(params: Record<string, string | number | boolean | undefined | null>): string {
@@ -585,4 +608,326 @@ export const notificationsApi = {
     apiRequest<MarkAllNotificationsReadResponse>('/api/notifications/read-all', {
       method: 'POST',
     }),
+};
+
+// 12. User Reports (Phase 3 UC-16)
+export const reportsApi = {
+  create: (body: CreateReportRequest) =>
+    apiRequest<UserReportDetailResponse>('/api/reports', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  listMy: (params: { pageNumber?: number; pageSize?: number; status?: string } = {}, signal?: AbortSignal) =>
+    apiRequest<PagedResult<UserReportSummaryResponse>>(`/api/reports/my${toQueryString(params)}`, { signal }),
+
+  getMyById: (id: string, signal?: AbortSignal) =>
+    apiRequest<UserReportDetailResponse>(`/api/reports/my/${id}`, { signal }),
+};
+
+// 13. User Support Tickets (Phase 3 UC-16)
+export const supportTicketsApi = {
+  create: (body: CreateSupportTicketRequest) =>
+    apiRequest<SupportTicketDetailResponse>('/api/support-tickets', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  listMy: (
+    params: { pageNumber?: number; pageSize?: number; status?: string; priority?: string; search?: string } = {},
+    signal?: AbortSignal,
+  ) =>
+    apiRequest<PagedResult<SupportTicketSummaryResponse>>(`/api/support-tickets/my${toQueryString(params)}`, { signal }),
+
+  getMyById: (id: string, signal?: AbortSignal) =>
+    apiRequest<SupportTicketDetailResponse>(`/api/support-tickets/my/${id}`, { signal }),
+
+  reply: (id: string, body: ReplySupportTicketRequest) =>
+    apiRequest<SupportTicketMessageResponse>(`/api/support-tickets/my/${id}/messages`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  close: (id: string) =>
+    apiRequest<SupportTicketDetailResponse>(`/api/support-tickets/my/${id}/close`, {
+      method: 'POST',
+    }),
+};
+
+// 14. Manager Console APIs (Phase 3)
+export const managerApi = {
+  getDashboard: (signal?: AbortSignal) =>
+    apiRequest<ManagerDashboardResponse>('/api/manager/dashboard', { signal }),
+
+  listReports: (
+    params: {
+      pageNumber?: number;
+      pageSize?: number;
+      status?: string;
+      targetType?: string;
+      assignedToMe?: boolean;
+      unassignedOnly?: boolean;
+      search?: string;
+    } = {},
+    signal?: AbortSignal,
+  ) =>
+    apiRequest<PagedResult<ManagerReportSummaryResponse>>(`/api/manager/reports${toQueryString(params)}`, { signal }),
+
+  getReportDetail: (id: string, signal?: AbortSignal) =>
+    apiRequest<ManagerReportDetailResponse>(`/api/manager/reports/${id}`, { signal }),
+
+  assignReport: (id: string, body: { assignedManagerId: string | null; expectedRowVersion?: string | null }) =>
+    apiRequest<ManagerReportDetailResponse>(`/api/manager/reports/${id}/assign`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  addReportNote: (id: string, note: string) =>
+    apiRequest<ReportNoteResponse>(`/api/manager/reports/${id}/notes`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    }),
+
+  updateReportStatus: (
+    id: string,
+    body: { status: string; resolutionNote?: string | null; expectedRowVersion?: string | null },
+  ) =>
+    apiRequest<ManagerReportDetailResponse>(`/api/manager/reports/${id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  moderateReportTarget: (
+    id: string,
+    body: { action: 'Hide' | 'Restore'; reason: string; expectedRowVersion?: string | null },
+  ) =>
+    apiRequest<ManagerReportDetailResponse>(`/api/manager/reports/${id}/moderate-target`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  listSupportTickets: (
+    params: {
+      pageNumber?: number;
+      pageSize?: number;
+      status?: string;
+      priority?: string;
+      assignedToMe?: boolean;
+      unassignedOnly?: boolean;
+      search?: string;
+    } = {},
+    signal?: AbortSignal,
+  ) =>
+    apiRequest<PagedResult<SupportTicketSummaryResponse>>(`/api/manager/support-tickets${toQueryString(params)}`, {
+      signal,
+    }),
+
+  getSupportTicketDetail: (id: string, signal?: AbortSignal) =>
+    apiRequest<SupportTicketDetailResponse>(`/api/manager/support-tickets/${id}`, { signal }),
+
+  assignSupportTicket: (id: string, body: { assignedManagerId: string | null; expectedRowVersion?: string | null }) =>
+    apiRequest<SupportTicketDetailResponse>(`/api/manager/support-tickets/${id}/assign`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  replySupportTicket: (id: string, body: ReplySupportTicketRequest) =>
+    apiRequest<SupportTicketMessageResponse>(`/api/manager/support-tickets/${id}/messages`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updateSupportTicket: (
+    id: string,
+    body: { status?: string | null; priority?: string | null; expectedRowVersion?: string | null },
+  ) =>
+    apiRequest<SupportTicketDetailResponse>(`/api/manager/support-tickets/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  listFoodCategories: (signal?: AbortSignal) =>
+    apiRequest<ManagerFoodCategoryResponse[]>('/api/manager/templates/food-categories', { signal }),
+
+  createFoodCategory: (body: { code: string; name: string; sortOrder: number; isActive: boolean }) =>
+    apiRequest<ManagerFoodCategoryResponse>('/api/manager/templates/food-categories', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updateFoodCategory: (id: string, body: { code: string; name: string; sortOrder: number; isActive: boolean }) =>
+    apiRequest<ManagerFoodCategoryResponse>(`/api/manager/templates/food-categories/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  listMilestones: (signal?: AbortSignal) =>
+    apiRequest<ManagerMilestoneTemplateResponse[]>('/api/manager/templates/milestones', { signal }),
+
+  createMilestone: (body: {
+    code: string;
+    name: string;
+    dayNumber?: number | null;
+    monthNumber?: number | null;
+    isActive: boolean;
+  }) =>
+    apiRequest<ManagerMilestoneTemplateResponse>('/api/manager/templates/milestones', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updateMilestone: (
+    id: string,
+    body: {
+      code: string;
+      name: string;
+      dayNumber?: number | null;
+      monthNumber?: number | null;
+      isActive: boolean;
+    },
+  ) =>
+    apiRequest<ManagerMilestoneTemplateResponse>(`/api/manager/templates/milestones/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+};
+
+// 15. Admin Governance APIs (Phase 3)
+export const adminApi = {
+  getOverview: (signal?: AbortSignal) =>
+    apiRequest<AdminOverviewResponse>('/api/admin/overview', { signal }),
+
+  listUsers: (
+    params: {
+      pageNumber?: number;
+      pageSize?: number;
+      search?: string;
+      status?: string;
+      roleCode?: string;
+      hasActiveCouple?: boolean;
+    } = {},
+    signal?: AbortSignal,
+  ) =>
+    apiRequest<PagedResult<AdminUserSummaryResponse>>(`/api/admin/users${toQueryString(params)}`, { signal }),
+
+  getUserDetail: (id: string, signal?: AbortSignal) =>
+    apiRequest<AdminUserDetailResponse>(`/api/admin/users/${id}`, { signal }),
+
+  lockUser: (id: string, reason: string) =>
+    apiRequest<AdminUserDetailResponse>(`/api/admin/users/${id}/lock`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  unlockUser: (id: string) =>
+    apiRequest<AdminUserDetailResponse>(`/api/admin/users/${id}/unlock`, {
+      method: 'POST',
+    }),
+
+  forceLogoutUser: (id: string) =>
+    apiRequest<{ userId: string; revokedRefreshTokensCount: number }>(`/api/admin/users/${id}/force-logout`, {
+      method: 'POST',
+    }),
+
+  softDeleteUser: (id: string, reason: string) =>
+    apiRequest<AdminUserDetailResponse>(`/api/admin/users/${id}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ reason }),
+    }),
+
+  forceRegenerateAuraId: (id: string) =>
+    apiRequest<{ userId: string; oldAuraId: string; newAuraId: string }>(
+      `/api/admin/users/${id}/force-regenerate-aura-id`,
+      { method: 'POST' },
+    ),
+
+  updateUserRoles: (id: string, roleCodes: string[]) =>
+    apiRequest<AdminUserDetailResponse>(`/api/admin/users/${id}/roles`, {
+      method: 'PUT',
+      body: JSON.stringify({ roleCodes }),
+    }),
+
+  listDisconnectionRequests: (
+    params: { pageNumber?: number; pageSize?: number; status?: string; search?: string } = {},
+    signal?: AbortSignal,
+  ) =>
+    apiRequest<PagedResult<AdminDisconnectionRequestItemResponse>>(
+      `/api/admin/couple-disconnection-requests${toQueryString(params)}`,
+      { signal },
+    ),
+
+  decideDisconnectionRequest: (requestId: string, body: { approve: boolean; reason: string }) =>
+    apiRequest<CoupleDisconnectionRequestResponse>(
+      `/api/admin/couple-disconnection-requests/${requestId}/decision`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+
+  getRolesMatrix: (signal?: AbortSignal) =>
+    apiRequest<AdminRolesMatrixResponse>('/api/admin/roles', { signal }),
+
+  createRole: (body: { code: string; name: string; description?: string | null; permissionCodes: string[] }) =>
+    apiRequest<AdminRoleItemResponse>('/api/admin/roles', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updateRolePermissions: (
+    id: string,
+    body: { permissionCodes: string[]; name?: string | null; description?: string | null },
+  ) =>
+    apiRequest<AdminRoleItemResponse>(`/api/admin/roles/${id}/permissions`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  deleteRole: (id: string) =>
+    apiRequest<boolean>(`/api/admin/roles/${id}`, {
+      method: 'DELETE',
+    }),
+
+  listSettings: (signal?: AbortSignal) =>
+    apiRequest<AdminAppSettingResponse[]>('/api/admin/settings', { signal }),
+
+  updateSetting: (key: string, body: { value: string; description?: string | null }) =>
+    apiRequest<AdminAppSettingResponse>(`/api/admin/settings/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  listAuditLogs: (
+    params: {
+      pageNumber?: number;
+      pageSize?: number;
+      actorUserId?: string;
+      action?: string;
+      entityName?: string;
+      entityId?: string;
+      correlationId?: string;
+      fromUtc?: string;
+      toUtc?: string;
+      search?: string;
+    } = {},
+    signal?: AbortSignal,
+  ) =>
+    apiRequest<PagedResult<AdminAuditLogItemResponse>>(`/api/admin/audit-logs${toQueryString(params)}`, { signal }),
+
+  exportAuditLogs: async (
+    params: {
+      format: 'csv' | 'json';
+      actorUserId?: string;
+      action?: string;
+      entityName?: string;
+      fromUtc?: string;
+      toUtc?: string;
+      search?: string;
+    },
+  ): Promise<Blob> => {
+    return apiFetchAuthenticatedBlob(
+      `/api/admin/audit-logs/export${toQueryString(params)}`,
+      sessionManager.getGeneration(),
+    );
+  },
 };

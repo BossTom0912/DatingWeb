@@ -13,6 +13,9 @@ import {
   Bell,
   History,
   Lock,
+  LifeBuoy,
+  Shield,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   Couple,
@@ -49,9 +52,20 @@ import {
   CoupleHistorySummaryResponse,
   CurrentCoupleResponse,
   CurrentProfileResponse,
+  CurrentUserResponse,
   DashboardResponse,
   PiggyBankGoalSummaryResponse,
+  ReportTargetType,
 } from './api/types';
+import {
+  canAccessAdminConsole,
+  canAccessManagerConsole,
+  canUseUserApp,
+  parseWorkspaceHash,
+  resolveDefaultWorkspace,
+  syncWorkspaceHash,
+  WorkspaceMode,
+} from './utils/permissions';
 import { formatDateOnlyDisplay } from './utils/dateTime';
 import Sidebar from './components/Sidebar';
 import LandingScreen from './components/LandingScreen';
@@ -63,6 +77,10 @@ import PersonalProfileScreen from './components/PersonalProfileScreen';
 import PiggyBankScreen from './components/PiggyBankScreen';
 import NotificationsPanel from './components/NotificationsPanel';
 import MemoryFormModal from './components/MemoryFormModal';
+import SupportCenterScreen from './components/SupportCenterScreen';
+import ReportContentModal from './components/ReportContentModal';
+import ManagerConsole from './components/manager/ManagerConsole';
+import AdminConsole from './components/admin/AdminConsole';
 import AuthImage from './components/AuthImage';
 
 // PRESET DEMO DATA (Strictly isolated to Demo mode; NEVER imported to server or used for authenticated sessions)
@@ -144,6 +162,14 @@ export default function App() {
   const [contextGeneration, setContextGeneration] = useState(() => sessionManager.getGeneration());
 
   // Authenticated Server Identity & Couple State
+  const [currentAuthUser, setCurrentAuthUser] = useState<CurrentUserResponse | null>(null);
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('app');
+  const [initialConsoleSubTab, setInitialConsoleSubTab] = useState<string | undefined>(undefined);
+  const [reportTarget, setReportTarget] = useState<{
+    targetType: ReportTargetType;
+    targetId: string;
+    title: string;
+  } | null>(null);
   const [profile, setProfile] = useState<CurrentProfileResponse | null>(null);
   const [activeCoupleDto, setActiveCoupleDto] = useState<CurrentCoupleResponse | null>(null);
   const [coupleHistory, setCoupleHistory] = useState<CoupleHistorySummaryResponse[]>([]);
@@ -330,26 +356,47 @@ export default function App() {
       setIsRestoringSession(true);
       setRestoreError(null);
       try {
-        const [, meProfile] = await Promise.all([authApi.me(), profileApi.getMe()]);
+        const meAuth = await authApi.me();
         if (isCancelled()) return;
+        setCurrentAuthUser(meAuth);
+
+        const userAppAllowed = canUseUserApp(meAuth);
+        let meProfile: CurrentProfileResponse | null = null;
+        if (userAppAllowed) {
+          meProfile = await profileApi.getMe().catch((err) => {
+            if (err instanceof ApiRequestError && err.status === 403) return null;
+            throw err;
+          });
+        }
+        if (isCancelled()) return;
+
         setProfile(meProfile);
         setIsAuthenticated(true);
         setIsDemoMode(false);
         setRestoreError(null);
-        await loadAuthenticatedOverview(null);
+
+        const defaultWs = resolveDefaultWorkspace(meAuth);
+        const parsedHash = parseWorkspaceHash();
+        setWorkspaceMode(defaultWs);
+        setInitialConsoleSubTab(parsedHash?.subTab);
+
+        if (userAppAllowed) {
+          await loadAuthenticatedOverview(null);
+        }
         if (isCancelled()) return;
-        if (sessionStorage.getItem('aura_ui_entered') === 'true') {
+        if (defaultWs !== 'app' || sessionStorage.getItem('aura_ui_entered') === 'true') {
           setHasEntered(true);
         }
       } catch (err) {
         if (isCancelled() || isAbortError(err)) return;
         const isInvalidAuth =
-          err instanceof ApiRequestError &&
-          (err.status === 401 || err.status === 403 || err.status === 409);
+          err instanceof ApiRequestError && (err.status === 401 || err.status === 409);
 
         if (isInvalidAuth || !sessionManager.getAuthSession()) {
           sessionManager.clearAuthSession();
           resetAuthenticatedCaches();
+          setCurrentAuthUser(null);
+          setWorkspaceMode('app');
           setIsAuthenticated(false);
           setHasEntered(false);
           setRestoreError(null);
@@ -424,10 +471,35 @@ export default function App() {
     setSessionNotice(null);
     setIsDemoMode(false);
     setIsAuthenticated(true);
-    setHasEntered(false);
-    sessionStorage.removeItem('aura_ui_entered');
     setProfile(loadedProfile);
-    await loadAuthenticatedOverview(null);
+
+    let meAuth: CurrentUserResponse | null = null;
+    try {
+      meAuth = await authApi.me();
+    } catch {
+      meAuth = {
+        id: _tokens.user.id,
+        email: _tokens.user.email,
+        userName: _tokens.user.userName,
+        roles: _tokens.user.roles,
+        permissions: [],
+      };
+    }
+    setCurrentAuthUser(meAuth);
+
+    const defaultWs = resolveDefaultWorkspace(meAuth);
+    setWorkspaceMode(defaultWs);
+    if (defaultWs !== 'app') {
+      setHasEntered(true);
+      sessionStorage.setItem('aura_ui_entered', 'true');
+    } else {
+      setHasEntered(false);
+      sessionStorage.removeItem('aura_ui_entered');
+    }
+
+    if (canUseUserApp(meAuth)) {
+      await loadAuthenticatedOverview(null);
+    }
   };
 
   const COUPLE_REFRESH_COALESCE_MS = 1500;
@@ -504,13 +576,13 @@ export default function App() {
 
   useEffect(() => {
     realtimeClient.syncSession(
-      isAuthenticated && Boolean(profile?.id),
+      isAuthenticated && Boolean(profile?.id || currentAuthUser?.id),
       sessionManager.getAuthEpoch(),
     );
-  }, [isAuthenticated, profile?.id]);
+  }, [isAuthenticated, profile?.id, currentAuthUser?.id]);
 
   useEffect(() => {
-    if (!isAuthenticated || !profile?.id) return;
+    if (!isAuthenticated || !(profile?.id || currentAuthUser?.id)) return;
 
     const refreshHeroDashboardSilently = async () => {
       if (selectedHistoryCoupleIdRef.current) return;
@@ -543,8 +615,28 @@ export default function App() {
     };
 
     const handleRealtimeEvent = (event: RealtimeCoupleEventMessage) => {
+      if (event.eventType === 'SessionRevoked') {
+        void realtimeClient.disconnect();
+        sessionManager.clearAuthSession();
+        resetAuthenticatedCaches();
+        setCurrentAuthUser(null);
+        setWorkspaceMode('app');
+        setIsAuthenticated(false);
+        setHasEntered(false);
+        setSessionNotice(
+          'Phiên đăng nhập đã bị quản trị viên thu hồi hoặc quyền tài khoản vừa thay đổi. Vui lòng đăng nhập lại.',
+        );
+        return;
+      }
+
       if (event.eventType === 'CoupleStateChanged') {
         void latestRefreshCoupleRef.current('realtime');
+        return;
+      }
+
+      if (event.eventType === 'ContentModerated') {
+        setMemoryRefreshNonce((n) => n + 1);
+        void latestRefreshUnreadRef.current();
         return;
       }
 
@@ -562,7 +654,9 @@ export default function App() {
       if (
         event.eventType === 'NotificationChanged' ||
         event.eventType === 'InvitationChanged' ||
-        event.eventType === 'DisconnectionChanged'
+        event.eventType === 'DisconnectionChanged' ||
+        event.eventType === 'ReportUpdated' ||
+        event.eventType === 'SupportTicketUpdated'
       ) {
         void latestRefreshUnreadRef.current();
       }
@@ -639,12 +733,28 @@ export default function App() {
     sessionStorage.removeItem('aura_ui_entered');
     setContextGeneration(sessionManager.getGeneration());
     resetAuthenticatedCaches();
+    setCurrentAuthUser(null);
+    setWorkspaceMode('app');
     setRestoreError(null);
     setIsAuthenticated(false);
     setIsDemoMode(false);
     setHasEntered(false);
     setActiveTab('dashboard');
+    if (typeof window !== 'undefined' && window.location.hash) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
   };
+
+  const handleSwitchWorkspace = useCallback((mode: WorkspaceMode) => {
+    setWorkspaceMode(mode);
+    setInitialConsoleSubTab(undefined);
+    if (mode !== 'app') {
+      setHasEntered(true);
+      sessionStorage.setItem('aura_ui_entered', 'true');
+    } else {
+      syncWorkspaceHash('app', activeTab);
+    }
+  }, [activeTab]);
 
   const handleLogoutAll = async () => {
     void realtimeClient.disconnect();
@@ -769,29 +879,105 @@ export default function App() {
     );
   }
 
+  if (isAuthenticated && currentAuthUser && workspaceMode === 'manager' && canAccessManagerConsole(currentAuthUser)) {
+    return (
+      <>
+        <ManagerConsole
+          currentAuthUser={currentAuthUser}
+          displayName={profile?.displayName ?? currentAuthUser.userName ?? currentAuthUser.email ?? 'Manager'}
+          contextKey={appContextKey}
+          unreadNotificationsCount={unreadNotificationsCount}
+          initialSubTab={initialConsoleSubTab}
+          onSwitchWorkspace={handleSwitchWorkspace}
+          onOpenNotifications={() => setIsNotificationsOpen(true)}
+          onLogout={() => void handleLogout()}
+        />
+        <NotificationsPanel
+          isOpen={isNotificationsOpen}
+          onClose={() => setIsNotificationsOpen(false)}
+          contextGeneration={contextGeneration}
+          onUnreadCountChange={setUnreadNotificationsCount}
+          onNavigateFromNotification={(target) => {
+            if (target === 'support') {
+              setInitialConsoleSubTab('tickets');
+            }
+          }}
+        />
+      </>
+    );
+  }
+
+  if (isAuthenticated && currentAuthUser && workspaceMode === 'admin' && canAccessAdminConsole(currentAuthUser)) {
+    return (
+      <>
+        <AdminConsole
+          currentAuthUser={currentAuthUser}
+          displayName={profile?.displayName ?? currentAuthUser.userName ?? currentAuthUser.email ?? 'Admin'}
+          unreadNotificationsCount={unreadNotificationsCount}
+          initialSubTab={initialConsoleSubTab}
+          onSwitchWorkspace={handleSwitchWorkspace}
+          onOpenNotifications={() => setIsNotificationsOpen(true)}
+          onLogout={() => void handleLogout()}
+        />
+        <NotificationsPanel
+          isOpen={isNotificationsOpen}
+          onClose={() => setIsNotificationsOpen(false)}
+          contextGeneration={contextGeneration}
+          onUnreadCountChange={setUnreadNotificationsCount}
+          onNavigateFromNotification={() => undefined}
+        />
+      </>
+    );
+  }
+
   if (!hasEntered) {
     return (
-      <LandingScreen
-        couple={effectiveCouple}
-        currentUser={profile?.userName ?? null}
-        currentUserId={profile?.id ?? null}
-        isAuthenticated={isAuthenticated}
-        coupleHistory={coupleHistory}
-        contextGeneration={contextGeneration}
-        externalNotice={sessionNotice}
-        onEnterApp={handleEnterApp}
-        onEnterHistoryCouple={(histId) => {
-          setActiveTab('dashboard');
-          setHasEntered(true);
-          sessionStorage.setItem('aura_ui_entered', 'true');
-          void handleSelectCoupleScope(histId);
-        }}
-        onAuthenticated={handleAuthenticated}
-        onRefreshCoupleState={() => handleRefreshCoupleState('local')}
-        onEnterDemoMode={handleEnterDemoMode}
-        onLogout={handleLogout}
-        onLogoutAll={handleLogoutAll}
-      />
+      <div className="relative">
+        {isAuthenticated && currentAuthUser && (canAccessManagerConsole(currentAuthUser) || canAccessAdminConsole(currentAuthUser)) && (
+          <div className="fixed top-4 right-4 z-50 flex items-center gap-2 rounded-full bg-white/95 backdrop-blur-md border border-outline-variant/30 px-3 py-1.5 shadow-lg">
+            <span className="text-[11px] font-bold text-stone-500 hidden sm:inline">Bàn làm việc:</span>
+            {canAccessManagerConsole(currentAuthUser) && (
+              <button
+                type="button"
+                onClick={() => handleSwitchWorkspace('manager')}
+                className="inline-flex items-center gap-1 rounded-full bg-[#78555e] text-white px-3 py-1 text-[11px] font-bold hover:opacity-95 cursor-pointer"
+              >
+                <Shield className="w-3 h-3" /> Manager Console
+              </button>
+            )}
+            {canAccessAdminConsole(currentAuthUser) && (
+              <button
+                type="button"
+                onClick={() => handleSwitchWorkspace('admin')}
+                className="inline-flex items-center gap-1 rounded-full bg-stone-900 text-white px-3 py-1 text-[11px] font-bold hover:opacity-95 cursor-pointer"
+              >
+                <ShieldCheck className="w-3 h-3" /> Admin Console
+              </button>
+            )}
+          </div>
+        )}
+        <LandingScreen
+          couple={effectiveCouple}
+          currentUser={profile?.userName ?? null}
+          currentUserId={profile?.id ?? null}
+          isAuthenticated={isAuthenticated}
+          coupleHistory={coupleHistory}
+          contextGeneration={contextGeneration}
+          externalNotice={sessionNotice}
+          onEnterApp={handleEnterApp}
+          onEnterHistoryCouple={(histId) => {
+            setActiveTab('dashboard');
+            setHasEntered(true);
+            sessionStorage.setItem('aura_ui_entered', 'true');
+            void handleSelectCoupleScope(histId);
+          }}
+          onAuthenticated={handleAuthenticated}
+          onRefreshCoupleState={() => handleRefreshCoupleState('local')}
+          onEnterDemoMode={handleEnterDemoMode}
+          onLogout={handleLogout}
+          onLogoutAll={handleLogoutAll}
+        />
+      </div>
     );
   }
 
@@ -852,6 +1038,9 @@ export default function App() {
               setEditingMemory(mem);
               setShowAddMemoryModal(true);
             }}
+            onReportMemory={(memoryId, title) =>
+              setReportTarget({ targetType: 'Memory', targetId: memoryId, title })
+            }
           />
         );
       case 'food':
@@ -888,6 +1077,9 @@ export default function App() {
               setFocusedPiggyGoalId(goalId);
               setActiveTab('piggy');
             }}
+            onReportDiaryNote={(noteId, planTitle) =>
+              setReportTarget({ targetType: 'Diary', targetId: noteId, title: `Nhật ký — ${planTitle}` })
+            }
             plannerData={demoPlannerData}
             setPlannerData={setDemoPlannerData}
           />
@@ -913,6 +1105,8 @@ export default function App() {
             setSavingsTransactions={setDemoSavingsTransactions}
           />
         );
+      case 'support':
+        return <SupportCenterScreen isDemoMode={isDemoMode} contextKey={appContextKey} />;
       case 'profile':
         return (
           <PersonalProfileScreen
@@ -947,6 +1141,9 @@ export default function App() {
         isReadOnlyHistory={isReadOnlyHistory}
         unreadNotificationsCount={unreadNotificationsCount}
         contextKey={appContextKey}
+        canAccessManager={canAccessManagerConsole(currentAuthUser)}
+        canAccessAdmin={canAccessAdminConsole(currentAuthUser)}
+        onSwitchWorkspace={handleSwitchWorkspace}
         onAddMemoryClick={() => {
           setEditingMemory(null);
           setShowAddMemoryModal(true);
@@ -1099,6 +1296,7 @@ export default function App() {
                     { id: 'food', name: 'Food Roulette', icon: Utensils },
                     { id: 'planner', name: 'Date Planner', icon: CalendarDays },
                     { id: 'piggy', name: 'Piggy Bank', icon: PiggyIcon },
+                    ...(!isDemoMode ? [{ id: 'support', name: 'Hỗ trợ & Báo cáo', icon: LifeBuoy }] : []),
                   ].map((item) => {
                     const Icon = item.icon;
                     const isActive = activeTab === item.id;
@@ -1219,6 +1417,17 @@ export default function App() {
           setActiveTab('map');
         }}
       />
+
+      {/* REPORT CONTENT MODAL (Phase 3 UC-16) */}
+      {isAuthenticated && reportTarget && (
+        <ReportContentModal
+          isOpen={Boolean(reportTarget)}
+          targetType={reportTarget.targetType}
+          targetId={reportTarget.targetId}
+          targetTitle={reportTarget.title}
+          onClose={() => setReportTarget(null)}
+        />
+      )}
 
       {/* NOTIFICATIONS DRAWER */}
       {isAuthenticated && (

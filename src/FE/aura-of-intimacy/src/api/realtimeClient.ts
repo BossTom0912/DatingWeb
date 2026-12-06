@@ -14,7 +14,12 @@ export type RealtimeCoupleEventType =
   | 'NotificationChanged'
   | 'HeroBackgroundChanged'
   | 'DatePlanChanged'
-  | 'PiggyBankChanged';
+  | 'PiggyBankChanged'
+  | 'SessionRevoked'
+  | 'ReportUpdated'
+  | 'SupportTicketUpdated'
+  | 'ContentModerated'
+  | 'AdminQueueChanged';
 
 export interface RealtimeCoupleEventMessage {
   eventType: RealtimeCoupleEventType;
