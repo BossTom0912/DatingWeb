@@ -119,6 +119,7 @@ GO
             File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-06-g06-piggy-bank.sql"), "-- patch8");
             File.WriteAllText(Path.Combine(migrationsDir, "2026-11-29-07-g09-hero-sync-and-dateplan-locations.sql"), "-- patch9");
             File.WriteAllText(Path.Combine(migrationsDir, "2026-11-29-08-g10-piggy-dateplan-sync.sql"), "-- patch10");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-12-05-09-security-stamp-invitation-message-dateplan-cancelled.sql"), "-- patch11");
 
             // Should pass without throwing
             SqlMigrationRunner.PreflightScripts(tempDir, isFreshInit: true);
@@ -259,6 +260,37 @@ GO
             var ex = Assert.Throws<FileNotFoundException>(() =>
                 SqlMigrationRunner.PreflightScripts(tempDir, isFreshInit: false));
             Assert.Contains("2026-11-29-08-g10-piggy-dateplan-sync.sql", ex.Message);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void PreflightScripts_MissingPatch09_ThrowsFileNotFoundException()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"scripts_dir_{Guid.NewGuid():N}");
+        var migrationsDir = Path.Combine(tempDir, "migrations");
+        Directory.CreateDirectory(migrationsDir);
+
+        try
+        {
+            File.WriteAllText(Path.Combine(tempDir, "DB_DATINGWEB_V1.sql"), "-- baseline");
+            File.WriteAllText(Path.Combine(tempDir, "2026-07-13-add-pending-registrations.sql"), "-- patch1");
+            File.WriteAllText(Path.Combine(tempDir, "2026-07-15-add-couple-disconnection-requests.sql"), "-- patch2");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-01-g01-core-idempotency-audit-settings.sql"), "-- patch3");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-02-g02-couple-lifecycle.sql"), "-- patch4");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-03-g03-files-memory.sql"), "-- patch5");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-04-g04-food-roulette.sql"), "-- patch6");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-05-g05-date-planner.sql"), "-- patch7");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-20-06-g06-piggy-bank.sql"), "-- patch8");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-29-07-g09-hero-sync-and-dateplan-locations.sql"), "-- patch9");
+            File.WriteAllText(Path.Combine(migrationsDir, "2026-11-29-08-g10-piggy-dateplan-sync.sql"), "-- patch10");
+
+            var ex = Assert.Throws<FileNotFoundException>(() =>
+                SqlMigrationRunner.PreflightScripts(tempDir, isFreshInit: false));
+            Assert.Contains("2026-12-05-09-security-stamp-invitation-message-dateplan-cancelled.sql", ex.Message);
         }
         finally
         {

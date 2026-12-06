@@ -158,11 +158,24 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             await using var piggyDpFkCmd = new SqlCommand(checkPiggyDpFk, conn);
             Assert.Equal(1, (int)(await piggyDpFkCmd.ExecuteScalarAsync())!);
 
-            // 10. Verify schema versions tracked
+            // 10. Verify Migration 09 columns and defaults
+            var checkUsersStamp = "SELECT COUNT(1) FROM sys.columns WHERE object_id = OBJECT_ID(N'app.Users') AND name = N'SecurityStamp'";
+            await using var stampCmd = new SqlCommand(checkUsersStamp, conn);
+            Assert.Equal(1, (int)(await stampCmd.ExecuteScalarAsync())!);
+
+            var checkInvMsg = "SELECT COUNT(1) FROM sys.columns WHERE object_id = OBJECT_ID(N'app.CoupleInvitations') AND name = N'Message' AND max_length = 400";
+            await using var invMsgCmd = new SqlCommand(checkInvMsg, conn);
+            Assert.Equal(1, (int)(await invMsgCmd.ExecuteScalarAsync())!);
+
+            var checkPlanCancelledAt = "SELECT COUNT(1) FROM sys.columns WHERE object_id = OBJECT_ID(N'app.DatePlans') AND name = N'CancelledAt'";
+            await using var cancelledCmd = new SqlCommand(checkPlanCancelledAt, conn);
+            Assert.Equal(1, (int)(await cancelledCmd.ExecuteScalarAsync())!);
+
+            // 11. Verify schema versions tracked
             var checkVersions = "SELECT COUNT(1) FROM app.SchemaVersions";
             await using var verCmd = new SqlCommand(checkVersions, conn);
             var versionCount = (int)(await verCmd.ExecuteScalarAsync())!;
-            Assert.Equal(11, versionCount);
+            Assert.Equal(12, versionCount);
         }
         finally
         {
@@ -382,7 +395,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 }
                 await vReader.CloseAsync();
 
-                Assert.Equal(11, versions.Count);
+                Assert.Equal(12, versions.Count);
                 Assert.Equal("DB_DATINGWEB_V1.sql", versions[0]);
                 Assert.Equal("2026-07-13-add-pending-registrations.sql", versions[1]);
                 Assert.Equal("2026-07-15-add-couple-disconnection-requests.sql", versions[2]);
@@ -394,6 +407,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 Assert.Equal("migrations/2026-11-20-06-g06-piggy-bank.sql", versions[8]);
                 Assert.Equal("migrations/2026-11-29-07-g09-hero-sync-and-dateplan-locations.sql", versions[9]);
                 Assert.Equal("migrations/2026-11-29-08-g10-piggy-dateplan-sync.sql", versions[10]);
+                Assert.Equal("migrations/2026-12-05-09-security-stamp-invitation-message-dateplan-cancelled.sql", versions[11]);
 
                 // Verify legacy V1 spin snapshot was backfilled from FoodItems.Name and UX_FoodItems_Couple_Name exists
                 var spinCheck = "SELECT SelectedFoodItemNameSnapshot FROM app.FoodRouletteSpins WHERE Note = 'Legacy spin'";
@@ -482,7 +496,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 var checkVersions = "SELECT COUNT(1) FROM app.SchemaVersions";
                 await using var verCmd = new SqlCommand(checkVersions, conn);
                 var versionCount = (int)(await verCmd.ExecuteScalarAsync())!;
-                Assert.Equal(11, versionCount);
+                Assert.Equal(12, versionCount);
 
                 // 3. Direct SQL script rerun: execute raw batches of G01..G06 migration scripts a second time directly
                 // Proves the SQL script itself is idempotent (IF NOT EXISTS checks for tables, columns, indexes, FKs)
@@ -566,10 +580,20 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                     await rawCmd.ExecuteNonQueryAsync(); // Must not throw object already exists error
                 }
 
-                // Verify version count remains exactly 11 after direct script execution
+                var g09PatchPath = Path.Combine(_scriptsPath, "migrations", "2026-12-05-09-security-stamp-invitation-message-dateplan-cancelled.sql");
+                var g09Content = await File.ReadAllTextAsync(g09PatchPath);
+                var g09Batches = SqlMigrationRunner.SanitizeAndSplitBatches(g09Content, targetDb);
+
+                foreach (var batch in g09Batches)
+                {
+                    await using var rawCmd = new SqlCommand(batch, conn);
+                    await rawCmd.ExecuteNonQueryAsync(); // Must not throw object already exists error
+                }
+
+                // Verify version count remains exactly 12 after direct script execution
                 var checkVersionsAfter = "SELECT COUNT(1) FROM app.SchemaVersions";
                 await using var verCmdAfter = new SqlCommand(checkVersionsAfter, conn);
-                Assert.Equal(11, (int)(await verCmdAfter.ExecuteScalarAsync())!);
+                Assert.Equal(12, (int)(await verCmdAfter.ExecuteScalarAsync())!);
             }
         }
         finally
@@ -1229,7 +1253,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             {
                 await finalConn.OpenAsync();
                 await using var verCmd = new SqlCommand("SELECT COUNT(1) FROM app.SchemaVersions", finalConn);
-                Assert.Equal(11, (int)(await verCmd.ExecuteScalarAsync())!);
+                Assert.Equal(12, (int)(await verCmd.ExecuteScalarAsync())!);
             }
         }
         finally
@@ -1414,7 +1438,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             {
                 await finalConn.OpenAsync();
                 await using var verCmd = new SqlCommand("SELECT COUNT(1) FROM app.SchemaVersions", finalConn);
-                Assert.Equal(11, (int)(await verCmd.ExecuteScalarAsync())!);
+                Assert.Equal(12, (int)(await verCmd.ExecuteScalarAsync())!);
             }
         }
         finally

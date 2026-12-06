@@ -10,4 +10,5 @@ public sealed record CoupleInvitationSummaryResponse(
     string Status,
     DateTime ExpiresAt,
     DateTime? RespondedAt,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    string? Message = null);

@@ -6,6 +6,7 @@ using DatingWeb.Contracts.Common;
 using DatingWeb.Contracts.Memories;
 using DatingWeb.Domain.Entities;
 using DatingWeb.Domain.Enums;
+using DatingWeb.Infrastructure.Common;
 using DatingWeb.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -197,10 +198,7 @@ public sealed class MemoryService : IMemoryService
         var ascending = string.Equals(sortDirection, "asc", StringComparison.OrdinalIgnoreCase);
         memoriesQuery = ApplySorting(memoriesQuery, sortBy, ascending);
 
-        var pagedMemories = await memoriesQuery
-            .Skip((query.PageNumber - 1) * query.PageSize)
-            .Take(query.PageSize)
-            .ToListAsync(cancellationToken);
+        var pagedMemories = await memoriesQuery.ToPagedListAsync(query.PageNumber, query.PageSize, totalItems, cancellationToken);
 
         var imagesByMemory = await LoadImagesForMemoriesAsync(
             pagedMemories.Select(m => m.Id).ToArray(),
@@ -224,8 +222,8 @@ public sealed class MemoryService : IMemoryService
                 m.Status.ToString(),
                 m.CreatedByUserId,
                 m.UpdatedByUserId,
-                m.CreatedAt,
-                m.UpdatedAt,
+                UtcDateTimeHelper.NormalizeUtc(m.CreatedAt),
+                UtcDateTimeHelper.NormalizeUtc(m.UpdatedAt),
                 images.Count,
                 images.Count > 0 ? images[0].ContentUrl : null,
                 images);
@@ -1313,8 +1311,8 @@ public sealed class MemoryService : IMemoryService
             memory.Status.ToString(),
             memory.CreatedByUserId,
             memory.UpdatedByUserId,
-            memory.CreatedAt,
-            memory.UpdatedAt,
+            UtcDateTimeHelper.NormalizeUtc(memory.CreatedAt),
+            UtcDateTimeHelper.NormalizeUtc(memory.UpdatedAt),
             images);
     }
 

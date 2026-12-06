@@ -10,4 +10,5 @@ public sealed class JwtOptions
     public int AccessTokenMinutes { get; init; } = 15;
     public int RefreshTokenDays { get; init; } = 30;
     public int ClockSkewSeconds { get; init; } = 60;
+    public int SecurityStampCacheSeconds { get; init; } = 0;
 }
