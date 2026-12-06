@@ -203,6 +203,9 @@ Do not expose internal exception names, SQL errors, stack traces, provider secre
 | `COUPLE_NOT_ACTIVE` | 409 | Couple is not active. |
 | `COUPLE_DISCONNECTED_READONLY` | 409 | Cannot write to disconnected couple data (D02). |
 | `COUPLE_MEMBER_NOT_FOUND` | 404 | Current user is not a member. |
+| `COUPLE_HERO_SYNC_REQUEST_NOT_FOUND` | 404 | Hero background sync request was not found or is not visible to caller. |
+| `COUPLE_HERO_SYNC_TARGET_ONLY` | 403 | Only the invited partner (`TargetUserId`) can respond to this hero background sync request. |
+| `COUPLE_HERO_SYNC_NOT_PENDING` | 409 | Hero background sync request is no longer pending. |
 | `COUPLE_DISCONNECTION_REQUEST_NOT_FOUND` | 404 | No visible current couple cancellation request exists. |
 | `COUPLE_DISCONNECTION_REQUEST_ALREADY_PENDING` | 409 | An open cancellation request already exists for this couple. |
 | `COUPLE_DISCONNECTION_REQUEST_RESPONDER_ONLY` | 403 | Only the other active member can respond to this request. |
@@ -263,6 +266,7 @@ Do not expose internal exception names, SQL errors, stack traces, provider secre
 | `DATE_PLAN_DIARY_NOTE_AUTHOR_ONLY` | 403 | Only author can update or delete a CoupleOnly diary note (D05/F13, R2-05, R2-10). |
 | `DATE_PLAN_DIARY_NOTE_READONLY` | 409 | Diary note cannot be modified after couple disconnect or plan archive. |
 | `DATE_PLAN_COUPLE_READONLY` | 409 | Couple is disconnected, date plan is read-only (D02). |
+| `DATE_PLAN_BUDGET_BELOW_PIGGY_CURRENT_AMOUNT` | 409 | Cannot lower date plan budget below the linked Piggy Bank goal's current accumulated balance. |
 
 ---
 
@@ -281,6 +285,9 @@ Do not expose internal exception names, SQL errors, stack traces, provider secre
 | `PIGGY_GOAL_CONCURRENCY_CONFLICT` | 409 | Goal RowVersion was changed by another concurrent request (D06). |
 | `PIGGY_TRANSACTION_NOT_FOUND` | 404 | Transaction not found. |
 | `PIGGY_COUPLE_READONLY` | 409 | Couple is disconnected, piggy bank data is read-only (D02). |
+| `PIGGY_GOAL_LINKED_TO_ACTIVE_DATE_PLAN` | 409 | Goal is synchronized with an active (`Draft`/`Planned`) date plan; update or clear budget via the date plan instead. |
+| `PIGGY_GOAL_HAS_TRANSACTIONS` | 409 | Linked Piggy Bank goal already has recorded transactions or non-zero balance, blocking budget removal or unlink. |
+| `PIGGY_TARGET_BELOW_CURRENT_AMOUNT` | 409 | Cannot lower target amount below the goal's current accumulated balance. |
 
 ---
 

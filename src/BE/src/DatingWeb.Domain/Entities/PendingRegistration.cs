@@ -51,6 +51,25 @@ public sealed class PendingRegistration : Entity
         FailedAttemptCount = 0;
     }
 
+    public void RefreshRegistration(
+        string userName,
+        string normalizedUserName,
+        string displayName,
+        string passwordHash,
+        string codeHash,
+        DateTime expiresAt,
+        DateTime sentAt)
+    {
+        UserName = userName;
+        NormalizedUserName = normalizedUserName;
+        DisplayName = displayName;
+        PasswordHash = passwordHash;
+        CodeHash = codeHash;
+        ExpiresAt = expiresAt;
+        LastCodeSentAt = sentAt;
+        FailedAttemptCount = 0;
+    }
+
     public void RecordFailedAttempt()
     {
         FailedAttemptCount++;

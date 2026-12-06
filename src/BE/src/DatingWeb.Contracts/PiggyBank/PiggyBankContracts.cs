@@ -63,7 +63,8 @@ public sealed record PiggyBankGoalDetailResponse(
     string RowVersion,
     Guid? DatePlanId = null,
     string? DatePlanTitle = null,
-    string? DatePlanStatus = null);
+    string? DatePlanStatus = null,
+    DateTime? DatePlanCancelledAt = null);
 
 public sealed class PiggyBankTransactionQuery : PagedQuery
 {

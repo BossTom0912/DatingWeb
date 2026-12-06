@@ -91,9 +91,12 @@ public static class DependencyInjection
             options.UseSqlServer(connectionString);
         });
 
+        services.AddMemoryCache();
+        services.AddHttpContextAccessor();
         services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
         services.AddScoped<IPasswordHasher<PendingRegistration>, PasswordHasher<PendingRegistration>>();
         services.AddScoped<IPasswordHashService, PasswordHashService>();
+        services.AddScoped<IUserSessionSecurityValidator, UserSessionSecurityValidator>();
         services.AddScoped<IEmailSender, SmtpEmailSender>();
         services.AddScoped<ITokenService, TokenService>();
         services.AddScoped<IAuraIdGenerator, AuraIdGenerator>();

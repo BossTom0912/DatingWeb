@@ -4,6 +4,7 @@ using DatingWeb.Application.Notifications;
 using DatingWeb.Contracts.Common;
 using DatingWeb.Contracts.Notifications;
 using DatingWeb.Domain.Entities;
+using DatingWeb.Infrastructure.Common;
 using DatingWeb.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -62,9 +63,7 @@ public sealed class NotificationService : INotificationService
         var items = await baseQuery
             .OrderByDescending(notification => notification.CreatedAt)
             .ThenByDescending(notification => notification.Id)
-            .Skip((query.PageNumber - 1) * query.PageSize)
-            .Take(query.PageSize)
-            .ToArrayAsync(cancellationToken);
+            .ToPagedListAsync(query.PageNumber, query.PageSize, totalItems, cancellationToken);
 
         var responses = items
             .Select(MapNotification)
@@ -365,10 +364,5 @@ public sealed class NotificationService : INotificationService
             setting.UpdatedAt.HasValue ? NormalizeUtc(setting.UpdatedAt.Value) : null);
     }
 
-    private static DateTime NormalizeUtc(DateTime value)
-    {
-        return value.Kind == DateTimeKind.Utc
-            ? value
-            : DateTime.SpecifyKind(value, DateTimeKind.Utc);
-    }
+    private static DateTime NormalizeUtc(DateTime value) => UtcDateTimeHelper.NormalizeUtc(value);
 }

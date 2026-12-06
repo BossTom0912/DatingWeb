@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Heart,
   MapPin,
@@ -26,6 +26,56 @@ import { sessionManager } from '../api/sessionManager';
 import { MemoryVisibility } from '../api/types';
 import AuthImage from './AuthImage';
 
+const MEMORY_PAGE_SIZE = 50;
+
+function mergeUniqueMemoriesById(
+  existing: MemoryLocation[],
+  incoming: MemoryLocation[],
+): MemoryLocation[] {
+  const seen = new Set(existing.map((m) => m.id));
+  const merged = [...existing];
+  for (const item of incoming) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+function hasMemoryViewChanged(a: MemoryLocation, b: MemoryLocation): boolean {
+  if (
+    a.name !== b.name ||
+    a.location !== b.location ||
+    a.date !== b.date ||
+    a.rawDate !== b.rawDate ||
+    a.image !== b.image ||
+    a.type !== b.type ||
+    (a.description ?? '') !== (b.description ?? '') ||
+    (a.visibility ?? 'CoupleOnly') !== (b.visibility ?? 'CoupleOnly') ||
+    Boolean(a.isFavorite) !== Boolean(b.isFavorite) ||
+    (a.latitude ?? null) !== (b.latitude ?? null) ||
+    (a.longitude ?? null) !== (b.longitude ?? null) ||
+    a.coordinates.x !== b.coordinates.x ||
+    a.coordinates.y !== b.coordinates.y
+  ) {
+    return true;
+  }
+  const imgsA = a.images ?? [];
+  const imgsB = b.images ?? [];
+  if (imgsA.length !== imgsB.length) return true;
+  for (let i = 0; i < imgsA.length; i += 1) {
+    if (
+      imgsA[i].id !== imgsB[i].id ||
+      imgsA[i].fileId !== imgsB[i].fileId ||
+      imgsA[i].contentUrl !== imgsB[i].contentUrl
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 interface MemoryMapScreenProps {
   couple: Couple;
   isDemoMode: boolean;
@@ -36,6 +86,7 @@ interface MemoryMapScreenProps {
   refreshNonce: number;
   visitedMemories: MemoryLocation[];
   setVisitedMemories: React.Dispatch<React.SetStateAction<MemoryLocation[]>>;
+  onMemoriesChanged?: () => void;
   onAddMemoryClick: () => void;
   onEditMemoryClick: (memory: MemoryLocation) => void;
 }
@@ -50,6 +101,7 @@ export default function MemoryMapScreen({
   refreshNonce,
   visitedMemories,
   setVisitedMemories,
+  onMemoriesChanged,
   onAddMemoryClick,
   onEditMemoryClick,
 }: MemoryMapScreenProps) {
@@ -61,59 +113,221 @@ export default function MemoryMapScreen({
   const [zoomLevel, setZoomLevel] = useState(1);
 
   const [serverMemories, setServerMemories] = useState<MemoryLocation[]>([]);
+  const [memPage, setMemPage] = useState(1);
+  const [memHasNext, setMemHasNext] = useState(false);
+  const [memTotal, setMemTotal] = useState(0);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isMutating, setIsMutating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const memPageRef = useRef(memPage);
+  memPageRef.current = memPage;
+  const prevFilterSigRef = useRef<string | null>(null);
+  const prevSearchRef = useRef(searchQuery);
+  const loadSeqRef = useRef(0);
+  const listAbortRef = useRef<AbortController | null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
 
   const canQueryServer = !isDemoMode && (couple.isConnected || isReadOnlyHistory);
   const canWrite = isDemoMode || (couple.isConnected && !isReadOnlyHistory);
   const contextKey = `mem-${contextGeneration}-${selectedCoupleId ?? 'active'}`;
 
-  const loadMemories = async () => {
+  useEffect(() => {
+    return () => {
+      listAbortRef.current?.abort();
+      detailAbortRef.current?.abort();
+    };
+  }, []);
+
+  const loadMemories = async (
+    pageCountToLoad = 1,
+    appendPage = false,
+    isCancelled: () => boolean = () => false,
+  ) => {
     if (!canQueryServer) {
+      listAbortRef.current?.abort();
+      loadSeqRef.current += 1;
+      memPageRef.current = 1;
       setServerMemories([]);
+      setMemPage(1);
+      setMemHasNext(false);
+      setMemTotal(0);
+      setIsLoading(false);
+      setIsLoadingMore(false);
       return;
     }
 
+    if (!appendPage) {
+      listAbortRef.current?.abort();
+    }
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     const gen = sessionManager.getGeneration();
-    setIsLoading(true);
+    if (appendPage) {
+      setIsLoadingMore(true);
+    } else {
+      setIsLoading(true);
+    }
     setError(null);
     try {
-      const result = await memoriesApi.list({
-        pageNumber: 1,
-        pageSize: 100,
-        type: activeSubTab === 'wishlist' ? 'Wishlist' : 'Visited',
+      const baseQuery = {
+        pageSize: MEMORY_PAGE_SIZE,
+        type: activeSubTab === 'wishlist' ? ('Wishlist' as const) : ('Visited' as const),
         visibility: visibilityFilter === 'All' ? undefined : visibilityFilter,
         isFavorite: favoriteOnly ? true : undefined,
         search: searchQuery.trim() || undefined,
         coupleId: selectedCoupleId ?? undefined,
-        sortBy: 'memoryDate',
-        sortDirection: 'desc',
-      });
-      if (gen !== sessionManager.getGeneration()) return;
-      const adapted = result.items.map(adaptServerMemoryToView);
-      setServerMemories(adapted);
+        sortBy: 'memoryDate' as const,
+        sortDirection: 'desc' as const,
+      };
+
+      if (appendPage) {
+        const result = await memoriesApi.list(
+          {
+            ...baseQuery,
+            pageNumber: pageCountToLoad,
+          },
+          controller.signal,
+        );
+        if (
+          isCancelled() ||
+          controller.signal.aborted ||
+          seq !== loadSeqRef.current ||
+          gen !== sessionManager.getGeneration()
+        ) {
+          return;
+        }
+        const adapted = result.items.map(adaptServerMemoryToView);
+        setServerMemories((prev) => mergeUniqueMemoriesById(prev, adapted));
+        memPageRef.current = result.pageNumber;
+        setMemPage(result.pageNumber);
+        setMemHasNext(result.hasNextPage);
+        setMemTotal(result.totalItems);
+        return;
+      }
+
+      const pages = Array.from({ length: Math.max(1, pageCountToLoad) }, (_, idx) => idx + 1);
+      const results = await Promise.all(
+        pages.map((p) => memoriesApi.list({ ...baseQuery, pageNumber: p }, controller.signal)),
+      );
+      if (
+        isCancelled() ||
+        controller.signal.aborted ||
+        seq !== loadSeqRef.current ||
+        gen !== sessionManager.getGeneration()
+      ) {
+        return;
+      }
+
+      let combined: MemoryLocation[] = [];
+      for (const r of results) {
+        combined = mergeUniqueMemoriesById(combined, r.items.map(adaptServerMemoryToView));
+      }
+      const last = results[results.length - 1];
+      const nextPage = last?.pageNumber ?? 1;
+      memPageRef.current = nextPage;
+      setServerMemories(combined);
+      setMemPage(nextPage);
+      setMemHasNext(last?.hasNextPage ?? false);
+      setMemTotal(last?.totalItems ?? combined.length);
     } catch (err) {
-      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
+      if (
+        isCancelled() ||
+        controller.signal.aborted ||
+        isAbortError(err) ||
+        seq !== loadSeqRef.current ||
+        gen !== sessionManager.getGeneration()
+      ) {
+        return;
+      }
       setError(formatApiErrorMessage(err, 'Không thể tải danh sách kỷ niệm từ máy chủ.'));
     } finally {
-      if (gen === sessionManager.getGeneration()) {
+      if (gen === sessionManager.getGeneration() && seq === loadSeqRef.current) {
         setIsLoading(false);
+        setIsLoadingMore(false);
       }
     }
   };
 
+  const latestLoadMemoriesRef = useRef(loadMemories);
+  latestLoadMemoriesRef.current = loadMemories;
+
   useEffect(() => {
+    listAbortRef.current?.abort();
+    detailAbortRef.current?.abort();
+    loadSeqRef.current += 1;
+    memPageRef.current = 1;
     setSelectedMemory(null);
     setError(null);
+    setServerMemories([]);
+    setMemPage(1);
+    setMemHasNext(false);
+    setMemTotal(0);
+    setIsLoading(false);
+    setIsLoadingMore(false);
+    prevFilterSigRef.current = null;
   }, [contextGeneration, selectedCoupleId]);
 
   useEffect(() => {
     if (!canQueryServer) return;
-    const timeoutId = window.setTimeout(() => {
-      void loadMemories();
-    }, 150);
-    return () => window.clearTimeout(timeoutId);
+
+    const filterSig = `${activeSubTab}|${visibilityFilter}|${favoriteOnly}|${searchQuery}|${selectedCoupleId ?? ''}|${contextGeneration}`;
+    const isFilterChanged = prevFilterSigRef.current !== filterSig;
+    const isSearchTyping = prevSearchRef.current !== searchQuery;
+    prevSearchRef.current = searchQuery;
+
+    if (isFilterChanged) {
+      listAbortRef.current?.abort();
+      detailAbortRef.current?.abort();
+      loadSeqRef.current += 1;
+      memPageRef.current = 1;
+      setSelectedMemory(null);
+      setServerMemories([]);
+      setMemPage(1);
+      setMemHasNext(false);
+      setMemTotal(0);
+      setIsLoadingMore(false);
+      setIsLoading(true);
+    }
+
+    const targetPages = isFilterChanged ? 1 : memPageRef.current;
+    prevFilterSigRef.current = filterSig;
+
+    let cancelled = false;
+    let completed = false;
+
+    const execute = async () => {
+      await latestLoadMemoriesRef.current(targetPages, false, () => cancelled);
+      if (!cancelled) {
+        completed = true;
+      }
+    };
+
+    if (isSearchTyping) {
+      const timeoutId = window.setTimeout(() => {
+        if (!cancelled) {
+          void execute();
+        }
+      }, 150);
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timeoutId);
+        if (!completed && prevFilterSigRef.current === filterSig) {
+          prevFilterSigRef.current = null;
+        }
+      };
+    }
+
+    void execute();
+    return () => {
+      cancelled = true;
+      if (!completed && prevFilterSigRef.current === filterSig) {
+        prevFilterSigRef.current = null;
+      }
+    };
   }, [
     canQueryServer,
     activeSubTab,
@@ -146,26 +360,50 @@ export default function MemoryMapScreen({
     setSelectedMemory(memory);
     if (isDemoMode) return;
 
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+
     const gen = sessionManager.getGeneration();
     try {
-      const detail = await memoriesApi.getById(memory.id);
-      if (gen !== sessionManager.getGeneration()) return;
-      setSelectedMemory(adaptServerMemoryToView(detail));
+      const detail = await memoriesApi.getById(memory.id, controller.signal);
+      if (controller.signal.aborted || gen !== sessionManager.getGeneration()) return;
+      setSelectedMemory((current) =>
+        current && current.id === memory.id ? adaptServerMemoryToView(detail) : current,
+      );
     } catch (err) {
-      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
+      if (controller.signal.aborted || isAbortError(err) || gen !== sessionManager.getGeneration()) return;
       setError(formatApiErrorMessage(err, 'Không thể tải chi tiết kỷ niệm.'));
     }
   };
 
   useEffect(() => {
-    if (selectedMemory && !displayedMemories.some((m) => m.id === selectedMemory.id)) {
+    if (!selectedMemory) return;
+    const match = displayedMemories.find((m) => m.id === selectedMemory.id);
+    if (!match) {
       setSelectedMemory(null);
+      return;
+    }
+    if (hasMemoryViewChanged(selectedMemory, match)) {
+      setSelectedMemory(match);
     }
   }, [displayedMemories, selectedMemory]);
 
   const handleTabChange = (tab: 'visited' | 'wishlist') => {
+    if (tab === activeSubTab) return;
+    listAbortRef.current?.abort();
+    detailAbortRef.current?.abort();
+    loadSeqRef.current += 1;
+    memPageRef.current = 1;
     setActiveSubTab(tab);
     setSelectedMemory(null);
+    if (!isDemoMode) {
+      setServerMemories([]);
+      setMemPage(1);
+      setMemHasNext(false);
+      setMemTotal(0);
+      setIsLoadingMore(false);
+    }
   };
 
   const handleToggleFavorite = async (memory: MemoryLocation, e: React.MouseEvent) => {
@@ -173,9 +411,13 @@ export default function MemoryMapScreen({
     if (!canWrite) return;
 
     if (isDemoMode) {
+      const nextFavorite = !memory.isFavorite;
       setVisitedMemories((prev) =>
-        prev.map((m) => (m.id === memory.id ? { ...m, isFavorite: !m.isFavorite } : m)),
+        prev.map((m) => (m.id === memory.id ? { ...m, isFavorite: nextFavorite } : m)),
       );
+      if (selectedMemory?.id === memory.id) {
+        setSelectedMemory((prev) => (prev ? { ...prev, isFavorite: nextFavorite } : prev));
+      }
       return;
     }
 
@@ -211,7 +453,8 @@ export default function MemoryMapScreen({
       await memoriesApi.delete(memory.id);
       if (gen !== sessionManager.getGeneration()) return;
       setSelectedMemory(null);
-      await loadMemories();
+      await loadMemories(memPageRef.current, false);
+      onMemoriesChanged?.();
     } catch (err) {
       if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
       setError(formatApiErrorMessage(err, 'Không thể xóa kỷ niệm.'));
@@ -279,7 +522,7 @@ export default function MemoryMapScreen({
 
             <button
               type="button"
-              onClick={() => void loadMemories()}
+              onClick={() => void loadMemories(memPage, false)}
               disabled={isLoading}
               className="inline-flex items-center gap-1 rounded-full border border-outline-variant bg-white px-3 py-2 text-xs font-bold text-primary hover:bg-primary-container/25 cursor-pointer"
             >
@@ -540,7 +783,13 @@ export default function MemoryMapScreen({
         {/* RIGHT COLUMN: SPOT JOURNAL / RECENT LIST (4 Columns) */}
         <div className="lg:col-span-4 flex flex-col h-full overflow-hidden space-y-4">
           <div className="flex items-center justify-between shrink-0">
-            <h3 className="font-headline text-xl font-bold text-primary">Danh sách ({displayedMemories.length})</h3>
+            <h3 className="font-headline text-xl font-bold text-primary">
+              Danh sách (
+              {!isDemoMode && memTotal > displayedMemories.length
+                ? `${displayedMemories.length}/${memTotal}`
+                : displayedMemories.length}
+              )
+            </h3>
             <span className="font-body text-xs font-semibold text-on-surface-variant/70 uppercase tracking-widest">
               {activeSubTab === 'visited' ? 'Đã đi' : 'Muốn đi'}
             </span>
@@ -548,61 +797,81 @@ export default function MemoryMapScreen({
 
           <div className="flex-1 overflow-y-auto custom-scrollbar pr-1 space-y-3">
             {displayedMemories.length > 0 ? (
-              displayedMemories.map((spot) => (
-                <div
-                  key={spot.id}
-                  onClick={() => void handleSelectMemory(spot)}
-                  className={`bg-white p-3.5 rounded-2xl shadow-sm border transition-all cursor-pointer group flex gap-3 ${
-                    selectedMemory?.id === spot.id
-                      ? 'border-primary ring-2 ring-primary-container bg-primary-container/5'
-                      : 'border-outline-variant/30 hover:border-primary/45'
-                  }`}
-                >
-                  <div className="w-16 h-16 rounded-xl overflow-hidden bg-surface-container shrink-0">
-                    <AuthImage
-                      className="w-full h-full object-cover filter saturate-90 group-hover:scale-105 transition-transform"
-                      src={spot.image}
-                      fallbackSrc={isDemoMode ? 'https://images.unsplash.com/photo-1518199266791-5375a83190b7?q=80&w=600&auto=format&fit=cover' : undefined}
-                      fallbackLabel="Ảnh"
-                      alt={spot.name}
-                      contextKey={contextKey}
-                    />
-                  </div>
-                  <div className="flex-1 min-w-0 flex flex-col justify-between">
-                    <div>
-                      <div className="flex items-center gap-1">
-                        <h4 className="font-headline text-sm font-bold text-on-surface truncate group-hover:text-primary transition-colors">
-                          {spot.name}
-                        </h4>
-                        {!isDemoMode && spot.visibility === 'Private' && (
-                          <Lock className="w-3 h-3 text-tertiary shrink-0" />
+              <>
+                {displayedMemories.map((spot) => (
+                  <div
+                    key={spot.id}
+                    onClick={() => void handleSelectMemory(spot)}
+                    className={`bg-white p-3.5 rounded-2xl shadow-sm border transition-all cursor-pointer group flex gap-3 ${
+                      selectedMemory?.id === spot.id
+                        ? 'border-primary ring-2 ring-primary-container bg-primary-container/5'
+                        : 'border-outline-variant/30 hover:border-primary/45'
+                    }`}
+                  >
+                    <div className="w-16 h-16 rounded-xl overflow-hidden bg-surface-container shrink-0">
+                      <AuthImage
+                        className="w-full h-full object-cover filter saturate-90 group-hover:scale-105 transition-transform"
+                        src={spot.image}
+                        fallbackSrc={isDemoMode ? 'https://images.unsplash.com/photo-1518199266791-5375a83190b7?q=80&w=600&auto=format&fit=cover' : undefined}
+                        fallbackLabel="Ảnh"
+                        alt={spot.name}
+                        contextKey={contextKey}
+                      />
+                    </div>
+                    <div className="flex-1 min-w-0 flex flex-col justify-between">
+                      <div>
+                        <div className="flex items-center gap-1">
+                          <h4 className="font-headline text-sm font-bold text-on-surface truncate group-hover:text-primary transition-colors">
+                            {spot.name}
+                          </h4>
+                          {!isDemoMode && spot.visibility === 'Private' && (
+                            <Lock className="w-3 h-3 text-tertiary shrink-0" />
+                          )}
+                        </div>
+                        <p className="font-body text-[10px] text-on-surface-variant font-bold flex items-center gap-0.5 mt-0.5 truncate">
+                          <MapPin className="w-3.5 h-3.5 text-primary shrink-0" /> {spot.location}
+                        </p>
+                        {!isDemoMode && (
+                          <p className="font-body text-[10px] text-on-surface-variant/70 truncate">
+                            GPS: {formatMemoryGpsLabel(spot.latitude, spot.longitude)}
+                          </p>
                         )}
                       </div>
-                      <p className="font-body text-[10px] text-on-surface-variant font-bold flex items-center gap-0.5 mt-0.5 truncate">
-                        <MapPin className="w-3.5 h-3.5 text-primary shrink-0" /> {spot.location}
-                      </p>
-                      {!isDemoMode && (
-                        <p className="font-body text-[10px] text-on-surface-variant/70 truncate">
-                          GPS: {formatMemoryGpsLabel(spot.latitude, spot.longitude)}
-                        </p>
-                      )}
-                    </div>
-                    <div className="flex justify-between items-center mt-1">
-                      <span className="text-[9px] uppercase tracking-wider font-bold text-primary/60">
-                        {spot.date}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={!canWrite || isMutating}
-                        onClick={(e) => void handleToggleFavorite(spot, e)}
-                        className="text-primary/70 hover:text-primary p-0.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                      >
-                        <Heart className={`w-3.5 h-3.5 ${spot.isFavorite ? 'fill-primary text-primary' : ''}`} />
-                      </button>
+                      <div className="flex justify-between items-center mt-1">
+                        <span className="text-[9px] uppercase tracking-wider font-bold text-primary/60">
+                          {spot.date}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={!canWrite || isMutating}
+                          onClick={(e) => void handleToggleFavorite(spot, e)}
+                          className="text-primary/70 hover:text-primary p-0.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          <Heart className={`w-3.5 h-3.5 ${spot.isFavorite ? 'fill-primary text-primary' : ''}`} />
+                        </button>
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))
+                ))}
+
+                {!isDemoMode && memHasNext && (
+                  <button
+                    type="button"
+                    disabled={isLoading || isLoadingMore}
+                    onClick={() => void loadMemories(memPage + 1, true)}
+                    className="w-full rounded-full border border-outline-variant bg-white py-2.5 text-xs font-bold text-primary hover:bg-primary-container/20 disabled:opacity-50 cursor-pointer"
+                  >
+                    {isLoadingMore
+                      ? 'Đang tải thêm...'
+                      : `Xem thêm kỷ niệm (${displayedMemories.length}/${memTotal})`}
+                  </button>
+                )}
+              </>
+            ) : !isDemoMode && isLoading ? (
+              <div className="rounded-2xl border border-outline-variant/25 bg-white/50 p-8 flex items-center justify-center gap-2 text-xs font-semibold text-on-surface-variant">
+                <RefreshCw className="w-4 h-4 animate-spin text-primary" />
+                <span>Đang tải danh sách kỷ niệm...</span>
+              </div>
             ) : isTabEmpty ? (
               <div className="border-2 border-dashed border-primary/20 rounded-2xl p-8 flex flex-col items-center justify-center text-center opacity-70 bg-white/30">
                 <MapPinPlus className="w-10 h-10 text-primary/30 mb-3" />

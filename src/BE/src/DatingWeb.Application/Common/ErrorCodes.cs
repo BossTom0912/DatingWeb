@@ -103,6 +103,7 @@ public static class ErrorCodes
     public const string DatePlanDiaryNoteAuthorOnly = "DATE_PLAN_DIARY_NOTE_AUTHOR_ONLY";
     public const string DatePlanDiaryNoteReadonly = "DATE_PLAN_DIARY_NOTE_READONLY";
     public const string DatePlanCoupleReadonly = "DATE_PLAN_COUPLE_READONLY";
+    public const string DatePlanBudgetBelowPiggyCurrentAmount = "DATE_PLAN_BUDGET_BELOW_PIGGY_CURRENT_AMOUNT";
 
     public const string InvitationNotFound = "INVITATION_NOT_FOUND";
     public const string InvitationAlreadyPending = "INVITATION_ALREADY_PENDING";
@@ -126,6 +127,7 @@ public static class ErrorCodes
     public const string PiggyCoupleReadonly = "PIGGY_COUPLE_READONLY";
     public const string PiggyGoalLinkedToActiveDatePlan = "PIGGY_GOAL_LINKED_TO_ACTIVE_DATE_PLAN";
     public const string PiggyGoalHasTransactions = "PIGGY_GOAL_HAS_TRANSACTIONS";
+    public const string PiggyTargetBelowCurrentAmount = "PIGGY_TARGET_BELOW_CURRENT_AMOUNT";
 
     public const string NotificationNotFound = "NOTIFICATION_NOT_FOUND";
     public const string NotificationNotOwner = "NOTIFICATION_NOT_OWNER";

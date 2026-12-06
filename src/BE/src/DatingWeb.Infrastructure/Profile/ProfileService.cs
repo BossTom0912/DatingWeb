@@ -17,17 +17,20 @@ public sealed class ProfileService : IProfileService
     private readonly IAuraIdGenerator _auraIdGenerator;
     private readonly AuthOptions _authOptions;
     private readonly TimeProvider _timeProvider;
+    private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
 
     public ProfileService(
         DatingWebDbContext dbContext,
         IAuraIdGenerator auraIdGenerator,
         IOptions<AuthOptions> authOptions,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IRealtimeCoupleNotifier? realtimeNotifier = null)
     {
         _dbContext = dbContext;
         _auraIdGenerator = auraIdGenerator;
         _authOptions = authOptions.Value;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _realtimeNotifier = realtimeNotifier;
     }
 
     public async Task<ApplicationResult<CurrentProfileResponse>> GetCurrentProfileAsync(
@@ -102,17 +105,44 @@ public sealed class ProfileService : IProfileService
         }
 
         var profile = profileResult.Value;
+        var previousDisplayName = profile.DisplayName;
+        var previousAvatarFileId = profile.AvatarFileId;
+
         profile.UpdateProfile(
             request.DisplayName.Trim(),
             NormalizeOptional(request.Bio),
             request.BirthDate,
             request.AvatarFileId,
             request.Gender,
-            DateTime.UtcNow);
+            _timeProvider.GetUtcNow().UtcDateTime);
 
         await _dbContext.SaveChangesAsync(cancellationToken);
 
         var response = await BuildCurrentProfileResponseAsync(profile, cancellationToken);
+
+        if (_realtimeNotifier is not null
+            && response.ActiveCoupleId.HasValue
+            && (!string.Equals(previousDisplayName, profile.DisplayName, StringComparison.Ordinal)
+                || previousAvatarFileId != profile.AvatarFileId))
+        {
+            var partnerUserIds = await _dbContext.CoupleMembers
+                .AsNoTracking()
+                .Where(m => m.CoupleId == response.ActiveCoupleId.Value
+                    && m.Status == CoupleMemberStatus.Active
+                    && m.UserId != userId)
+                .Select(m => m.UserId)
+                .ToArrayAsync(CancellationToken.None);
+
+            if (partnerUserIds.Length > 0)
+            {
+                await _realtimeNotifier.NotifyEventsAsync(
+                    partnerUserIds,
+                    [RealtimeCoupleEvents.CoupleStateChanged],
+                    new { coupleId = response.ActiveCoupleId.Value, userId },
+                    CancellationToken.None);
+            }
+        }
+
         return ApplicationResult<CurrentProfileResponse>.Success(response);
     }
 
@@ -164,7 +194,7 @@ public sealed class ProfileService : IProfileService
                 "Could not generate a unique Aura ID.");
         }
 
-        profile.RegenerateAuraId(auraId, DateTime.UtcNow);
+        profile.RegenerateAuraId(auraId, _timeProvider.GetUtcNow().UtcDateTime);
         await _dbContext.SaveChangesAsync(cancellationToken);
 
         return ApplicationResult<AuraIdResponse>.Success(new AuraIdResponse(profile.AuraId));
@@ -184,12 +214,37 @@ public sealed class ProfileService : IProfileService
                 "auraId");
         }
 
+        var caller = await _dbContext.Users
+            .AsNoTracking()
+            .Where(u => u.Id == currentUserId && !u.IsDeleted)
+            .Select(u => new { u.Status })
+            .SingleOrDefaultAsync(cancellationToken);
+
+        if (caller is null)
+        {
+            return ApplicationResult<AuraLookupResponse>.Failure(
+                ApplicationResultStatus.Unauthorized,
+                ErrorCodes.AuthUserDeleted,
+                "User was not found.");
+        }
+
+        if (caller.Status != UserStatus.Active)
+        {
+            return ApplicationResult<AuraLookupResponse>.Failure(
+                ApplicationResultStatus.Unauthorized,
+                ErrorCodes.AuthUserLocked,
+                "User is locked.");
+        }
+
         var normalizedAuraId = NormalizeAuraId(auraId);
         var result = await (
             from profile in _dbContext.UserProfiles.AsNoTracking()
+            join user in _dbContext.Users.AsNoTracking() on profile.UserId equals user.Id
             join file in _dbContext.Files.AsNoTracking() on profile.AvatarFileId equals file.Id into avatarJoin
             from avatar in avatarJoin.DefaultIfEmpty()
             where profile.AuraId == normalizedAuraId
+                && !user.IsDeleted
+                && user.Status == UserStatus.Active
             select new AuraLookupResponse(
                 profile.AuraId,
                 profile.DisplayName,
@@ -243,7 +298,7 @@ public sealed class ProfileService : IProfileService
                 "Could not generate a unique Aura ID.");
         }
 
-        profile = UserProfile.Create(user.Id, user.UserName, auraId, DateTime.UtcNow);
+        profile = UserProfile.Create(user.Id, user.UserName, auraId, _timeProvider.GetUtcNow().UtcDateTime);
         _dbContext.UserProfiles.Add(profile);
         await _dbContext.SaveChangesAsync(cancellationToken);
 
@@ -296,7 +351,7 @@ public sealed class ProfileService : IProfileService
             activeCoupleId);
     }
 
-    private static ApplicationError? ValidateUpdateRequest(UpdateProfileRequest request)
+    private ApplicationError? ValidateUpdateRequest(UpdateProfileRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.DisplayName))
         {
@@ -314,12 +369,32 @@ public sealed class ProfileService : IProfileService
                 nameof(UpdateProfileRequest.DisplayName));
         }
 
-        if (request.Bio is not null && request.Bio.Length > 500)
+        if (!string.IsNullOrWhiteSpace(request.Bio) && request.Bio.Trim().Length > 500)
         {
             return new ApplicationError(
                 ErrorCodes.ValidationMaxLength,
                 "Bio cannot exceed 500 characters.",
                 nameof(UpdateProfileRequest.Bio));
+        }
+
+        if (request.BirthDate.HasValue)
+        {
+            var todayUtc = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
+            if (request.BirthDate.Value > todayUtc)
+            {
+                return new ApplicationError(
+                    ErrorCodes.ValidationOutOfRange,
+                    "Birth date cannot be in the future.",
+                    nameof(UpdateProfileRequest.BirthDate));
+            }
+        }
+
+        if (request.Gender is not null and not (1 or 2 or 3))
+        {
+            return new ApplicationError(
+                ErrorCodes.ValidationOutOfRange,
+                "Gender must be 1, 2, or 3.",
+                nameof(UpdateProfileRequest.Gender));
         }
 
         return null;

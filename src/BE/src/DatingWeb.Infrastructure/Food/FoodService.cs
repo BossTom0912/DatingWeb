@@ -859,20 +859,7 @@ public sealed class FoodService : IFoodService
         var ascending = string.Equals(sortDirection, "asc", StringComparison.OrdinalIgnoreCase);
         spinsQuery = ApplySpinSorting(spinsQuery, sortBy, ascending);
 
-        var offsetLong = ((long)query.PageNumber - 1L) * query.PageSize;
-        IReadOnlyList<FoodRouletteSpin> pagedSpins;
-        if (offsetLong >= totalItems || offsetLong > int.MaxValue)
-        {
-            pagedSpins = Array.Empty<FoodRouletteSpin>();
-        }
-        else
-        {
-            var safeOffset = (int)offsetLong;
-            pagedSpins = await spinsQuery
-                .Skip(safeOffset)
-                .Take(query.PageSize)
-                .ToListAsync(cancellationToken);
-        }
+        var pagedSpins = await spinsQuery.ToPagedListAsync(query.PageNumber, query.PageSize, totalItems, cancellationToken);
 
         var actorIds = pagedSpins.Select(s => s.SpunByUserId).Distinct().ToArray();
         var displayNamesByUserId = actorIds.Length == 0
@@ -1145,21 +1132,9 @@ public sealed class FoodService : IFoodService
             NormalizeUtc(item.UpdatedAt));
     }
 
-    private static DateTime NormalizeUtc(DateTime value)
-    {
-        return value.Kind switch
-        {
-            DateTimeKind.Utc => value,
-            DateTimeKind.Unspecified => DateTime.SpecifyKind(value, DateTimeKind.Utc),
-            DateTimeKind.Local => value.ToUniversalTime(),
-            _ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
-        };
-    }
+    private static DateTime NormalizeUtc(DateTime value) => UtcDateTimeHelper.NormalizeUtc(value);
 
-    private static DateTime? NormalizeUtc(DateTime? value)
-    {
-        return value.HasValue ? NormalizeUtc(value.Value) : null;
-    }
+    private static DateTime? NormalizeUtc(DateTime? value) => UtcDateTimeHelper.NormalizeUtc(value);
 
     private static bool IsValidSortDirection(string sortDirection)
     {

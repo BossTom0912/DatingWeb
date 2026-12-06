@@ -38,6 +38,11 @@ public sealed class UserConfiguration : IEntityTypeConfiguration<User>
             .HasMaxLength(500)
             .IsRequired();
 
+        builder.Property(user => user.SecurityStamp)
+            .HasMaxLength(64)
+            .IsRequired()
+            .HasDefaultValueSql("REPLACE(CONVERT(NVARCHAR(36), NEWID()), N'-', N'')");
+
         builder.Property(user => user.PhoneNumber)
             .HasMaxLength(30);
 

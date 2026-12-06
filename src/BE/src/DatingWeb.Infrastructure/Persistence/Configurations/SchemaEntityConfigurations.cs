@@ -281,6 +281,7 @@ public sealed class CoupleInvitationConfiguration : IEntityTypeConfiguration<Cou
         builder.ConfigureSequentialGuidKey("PK_CoupleInvitations");
 
         builder.Property(invitation => invitation.ReceiverAuraId).HasMaxLength(30).IsRequired();
+        builder.Property(invitation => invitation.Message).HasMaxLength(CoupleInvitation.MaxMessageLength);
         builder.Property(invitation => invitation.Status)
             .HasConversion<byte>()
             .HasDefaultValue(CoupleInvitationStatus.Pending)
@@ -558,6 +559,7 @@ public sealed class DatePlanConfiguration : IEntityTypeConfiguration<DatePlan>
         builder.Property(plan => plan.ProgressPercent).HasDefaultValue((byte)0);
         builder.Property(plan => plan.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
         builder.Property(plan => plan.UpdatedAt).HasColumnType("datetime2");
+        builder.Property(plan => plan.CancelledAt).HasColumnType("datetime2");
         builder.Property(plan => plan.DeletedAt).HasColumnType("datetime2");
         builder.Property(plan => plan.IsDeleted).HasDefaultValue(false);
 

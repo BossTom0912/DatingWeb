@@ -4,10 +4,12 @@ using System.Text.Json;
 using DatingWeb.Application.Common;
 using DatingWeb.Application.DatePlans;
 using DatingWeb.Application.Files;
+using DatingWeb.Application.PiggyBank;
 using DatingWeb.Contracts.Common;
 using DatingWeb.Contracts.DatePlans;
 using DatingWeb.Domain.Entities;
 using DatingWeb.Domain.Enums;
+using DatingWeb.Infrastructure.Common;
 using DatingWeb.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -45,6 +47,7 @@ public sealed class DatePlanService : IDatePlanService
     private readonly IDbExceptionMapper _dbExceptionMapper;
     private readonly PagingOptions _pagingOptions;
     private readonly DatePlannerOptions _datePlannerOptions;
+    private readonly PiggyBankOptions _piggyBankOptions;
     private readonly TimeProvider _timeProvider;
     private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
 
@@ -58,7 +61,8 @@ public sealed class DatePlanService : IDatePlanService
         PagingOptions pagingOptions,
         IOptions<DatePlannerOptions> datePlannerOptions,
         TimeProvider timeProvider,
-        IRealtimeCoupleNotifier? realtimeNotifier = null)
+        IRealtimeCoupleNotifier? realtimeNotifier = null,
+        IOptions<PiggyBankOptions>? piggyBankOptions = null)
     {
         _dbContext = dbContext;
         _coupleAccessGuard = coupleAccessGuard;
@@ -68,6 +72,7 @@ public sealed class DatePlanService : IDatePlanService
         _dbExceptionMapper = dbExceptionMapper;
         _pagingOptions = pagingOptions;
         _datePlannerOptions = datePlannerOptions.Value;
+        _piggyBankOptions = piggyBankOptions?.Value ?? new PiggyBankOptions();
         _timeProvider = timeProvider;
         _realtimeNotifier = realtimeNotifier;
     }
@@ -194,19 +199,7 @@ public sealed class DatePlanService : IDatePlanService
         var ascending = string.Equals(sortDirection, "asc", StringComparison.OrdinalIgnoreCase);
         plansQuery = ApplySorting(plansQuery, sortBy, ascending);
 
-        var offsetLong = ((long)query.PageNumber - 1L) * query.PageSize;
-        IReadOnlyList<DatePlan> pagedPlans;
-        if (offsetLong >= totalItems || offsetLong > int.MaxValue)
-        {
-            pagedPlans = Array.Empty<DatePlan>();
-        }
-        else
-        {
-            pagedPlans = await plansQuery
-                .Skip((int)offsetLong)
-                .Take(query.PageSize)
-                .ToListAsync(cancellationToken);
-        }
+        var pagedPlans = await plansQuery.ToPagedListAsync(query.PageNumber, query.PageSize, totalItems, cancellationToken);
 
         var planIds = pagedPlans.Select(p => p.Id).ToArray();
         var counts = await LoadPlanSummaryCountsAsync(planIds, userId, cancellationToken);
@@ -489,6 +482,11 @@ public sealed class DatePlanService : IDatePlanService
                     ? 0
                     : await _dbContext.PiggyBankTransactions.AsNoTracking().CountAsync(t => t.GoalId == linkedGoal.Id, ct);
 
+                var allowExistingOverTarget = linkedGoal is not null
+                    && input.BudgetAmount.HasValue
+                    && _piggyBankOptions.AllowOverTargetContribution
+                    && input.BudgetAmount.Value == linkedGoal.TargetAmount;
+
                 if (linkedGoal is not null && input.BudgetAmount.HasValue && input.CurrencyCode is not null)
                 {
                     if (linkedTxCount > 0 && !string.Equals(input.CurrencyCode, linkedGoal.CurrencyCode, StringComparison.Ordinal))
@@ -498,6 +496,15 @@ public sealed class DatePlanService : IDatePlanService
                             ErrorCodes.PiggyGoalCurrencyLocked,
                             "Currency code cannot be changed because the linked Piggy Bank goal already has recorded transactions.",
                             "currencyCode");
+                    }
+
+                    if (input.BudgetAmount.Value < linkedGoal.CurrentAmount && !allowExistingOverTarget)
+                    {
+                        return ApplicationResult<DatePlanDetailResponse>.Failure(
+                            ApplicationResultStatus.Conflict,
+                            ErrorCodes.DatePlanBudgetBelowPiggyCurrentAmount,
+                            "Date plan budget cannot be lower than the linked Piggy Bank goal's current saved amount.",
+                            "budgetAmount");
                     }
                 }
                 else if (linkedGoal is not null && !input.BudgetAmount.HasValue)
@@ -565,7 +572,8 @@ public sealed class DatePlanService : IDatePlanService
                         localDate,
                         hasTransactions: linkedTxCount > 0,
                         now,
-                        allowReopenCompletedGoal: true);
+                        allowReopenCompletedGoal: true,
+                        allowTargetBelowCurrentAmount: allowExistingOverTarget);
 
                     if (!_dbContext.Database.IsSqlServer())
                     {
@@ -2543,21 +2551,9 @@ public sealed class DatePlanService : IDatePlanService
         return true;
     }
 
-    private static DateTime NormalizeUtc(DateTime value)
-    {
-        return value.Kind switch
-        {
-            DateTimeKind.Utc => value,
-            DateTimeKind.Unspecified => DateTime.SpecifyKind(value, DateTimeKind.Utc),
-            DateTimeKind.Local => value.ToUniversalTime(),
-            _ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
-        };
-    }
+    private static DateTime NormalizeUtc(DateTime value) => UtcDateTimeHelper.NormalizeUtc(value);
 
-    private static DateTime? NormalizeUtc(DateTime? value)
-    {
-        return value.HasValue ? NormalizeUtc(value.Value) : null;
-    }
+    private static DateTime? NormalizeUtc(DateTime? value) => UtcDateTimeHelper.NormalizeUtc(value);
 
     private static bool TryParseDatePlanStatus(string raw, out DatePlanStatus status)
     {

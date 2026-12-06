@@ -40,6 +40,7 @@ interface PiggyBankScreenProps {
   selectedCoupleId: string | null;
   contextGeneration: number;
   initialSelectedGoalId?: string | null;
+  onConsumeFocusedGoal?: () => void;
   onGoalsChanged?: () => void;
   onOpenDatePlan?: (datePlanId: string) => void;
   // Demo mode props
@@ -64,6 +65,7 @@ export default function PiggyBankScreen({
   selectedCoupleId,
   contextGeneration,
   initialSelectedGoalId,
+  onConsumeFocusedGoal,
   onGoalsChanged,
   onOpenDatePlan,
   savingsGoal,
@@ -117,10 +119,11 @@ export default function PiggyBankScreen({
   const [concurrencyConflict, setConcurrencyConflict] = useState<{
     message: string;
     pendingAction:
-      | { kind: 'transaction'; snapshot: PendingTxFormSnapshot }
-      | { kind: 'archive' }
+      | { kind: 'transaction'; targetGoalId: string; snapshot: PendingTxFormSnapshot }
+      | { kind: 'archive'; targetGoalId: string }
       | {
           kind: 'edit-goal';
+          targetGoalId: string;
           name: string;
           targetAmount: number;
           currencyCode: string;
@@ -131,11 +134,21 @@ export default function PiggyBankScreen({
   const canQueryServer = !isDemoMode && (couple.isConnected || isReadOnlyHistory);
   const canWriteCouple = isDemoMode || (couple.isConnected && !isReadOnlyHistory);
 
+  const prevSearchRef = useRef(searchQuery);
+  const lastLoadedFilterSigRef = useRef<string | null>(null);
+  const onConsumeFocusedGoalRef = useRef(onConsumeFocusedGoal);
+  onConsumeFocusedGoalRef.current = onConsumeFocusedGoal;
+  const selectedGoalIdRef = useRef(selectedGoalId);
+  selectedGoalIdRef.current = selectedGoalId;
+
   useEffect(() => {
     setGoals([]);
     setSelectedGoalId(null);
     setSelectedGoal(null);
     setTransactions([]);
+    setTxPage(1);
+    setTxHasNext(false);
+    setTxTotal(0);
     setError(null);
     setModalError(null);
     setSuccessNotice(null);
@@ -143,7 +156,22 @@ export default function PiggyBankScreen({
     setAmbiguousTxError(null);
     setConcurrencyConflict(null);
     setIsGoalModalOpen(false);
-  }, [contextGeneration, selectedCoupleId]);
+    setEditingGoalId(null);
+    setGoalName('');
+    setGoalTargetAmount('');
+    setGoalCurrency('VND');
+    setGoalTargetDate('');
+    setTxType('Contribution');
+    setTxAdjustmentDir('Increase');
+    setTxAmount('');
+    setTxNote('');
+    setTxTypeFilter('ALL');
+    setStatusFilter('ALL');
+    setIncludeArchived(false);
+    setSearchQuery('');
+    prevSearchRef.current = '';
+    lastLoadedFilterSigRef.current = null;
+  }, [contextGeneration, selectedCoupleId, isDemoMode]);
 
   const loadGoalDetailAndTransactions = async (goalId: string, page = 1, append = false) => {
     const gen = sessionManager.getGeneration();
@@ -159,7 +187,7 @@ export default function PiggyBankScreen({
           sortDirection: 'desc',
         }),
       ]);
-      if (gen !== sessionManager.getGeneration()) return;
+      if (gen !== sessionManager.getGeneration()) return null;
       setSelectedGoal(detail);
       setSelectedGoalId(detail.id);
       setTransactions((prev) => (append ? [...prev, ...txPageResult.items] : txPageResult.items));
@@ -169,6 +197,11 @@ export default function PiggyBankScreen({
       return detail;
     } catch (err) {
       if (isAbortError(err) || gen !== sessionManager.getGeneration()) return null;
+      if (err instanceof ApiRequestError && err.status === 404) {
+        setSelectedGoal(null);
+        setSelectedGoalId(null);
+        setTransactions([]);
+      }
       setError(formatApiErrorMessage(err, 'Không thể tải chi tiết mục tiêu Heo Đất.'));
       return null;
     } finally {
@@ -178,22 +211,60 @@ export default function PiggyBankScreen({
     }
   };
 
-  const loadGoals = async (preferGoalId?: string) => {
+  const fetchFilteredGoalsList = () =>
+    piggyBankApi.listGoals({
+      status: statusFilter === 'ALL' ? undefined : statusFilter,
+      includeArchived: statusFilter === 'Archived' ? true : includeArchived,
+      coupleId: selectedCoupleId ?? undefined,
+      search: searchQuery.trim() || undefined,
+      sortBy,
+      sortDirection: sortBy === 'name' ? 'asc' : 'desc',
+    });
+
+  const reloadAfterConflict = async (targetGoalId: string): Promise<PiggyBankGoalDetailResponse | null> => {
+    const gen = sessionManager.getGeneration();
+    setIsLoadingGoals(true);
+    try {
+      const [list, detail] = await Promise.all([
+        fetchFilteredGoalsList(),
+        loadGoalDetailAndTransactions(targetGoalId, 1, false),
+      ]);
+      if (gen !== sessionManager.getGeneration()) return null;
+      setGoals(list);
+      return detail;
+    } catch (err) {
+      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return null;
+      setError(formatApiErrorMessage(err, 'Không thể tải lại mục tiêu sau xung đột.'));
+      return null;
+    } finally {
+      if (gen === sessionManager.getGeneration()) {
+        setIsLoadingGoals(false);
+      }
+    }
+  };
+
+  const loadGoals = async (
+    preferGoalId?: string,
+    consumeFocusId?: string | null,
+    isCancelled: () => boolean = () => false,
+  ) => {
     if (!canQueryServer) return;
     const gen = sessionManager.getGeneration();
     setIsLoadingGoals(true);
     setError(null);
     try {
-      const list = await piggyBankApi.listGoals({
-        status: statusFilter === 'ALL' ? undefined : statusFilter,
-        includeArchived: statusFilter === 'Archived' ? true : includeArchived,
-        coupleId: selectedCoupleId ?? undefined,
-        search: searchQuery.trim() || undefined,
-        sortBy,
-        sortDirection: sortBy === 'name' ? 'asc' : 'desc',
-      });
-      if (gen !== sessionManager.getGeneration()) return;
+      const list = await fetchFilteredGoalsList();
+      if (isCancelled() || gen !== sessionManager.getGeneration()) return;
       setGoals(list);
+
+      const explicitTargetId = preferGoalId ?? consumeFocusId ?? undefined;
+      if (explicitTargetId) {
+        await loadGoalDetailAndTransactions(explicitTargetId, 1, false);
+        if (!isCancelled() && gen === sessionManager.getGeneration() && consumeFocusId) {
+          onConsumeFocusedGoalRef.current?.();
+        }
+        return;
+      }
 
       if (list.length === 0) {
         setSelectedGoalId(null);
@@ -202,15 +273,12 @@ export default function PiggyBankScreen({
         return;
       }
 
-      const preferredCandidate = preferGoalId ?? selectedGoalId ?? initialSelectedGoalId ?? undefined;
       const targetId =
-        preferredCandidate && list.some((g) => g.id === preferredCandidate)
-          ? preferredCandidate
-          : list[0].id;
+        selectedGoalId && list.some((g) => g.id === selectedGoalId) ? selectedGoalId : list[0].id;
 
       await loadGoalDetailAndTransactions(targetId, 1, false);
     } catch (err) {
-      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
+      if (isCancelled() || isAbortError(err) || gen !== sessionManager.getGeneration()) return;
       setError(formatApiErrorMessage(err, 'Không thể tải danh sách Heo Đất.'));
     } finally {
       if (gen === sessionManager.getGeneration()) {
@@ -224,22 +292,65 @@ export default function PiggyBankScreen({
 
   useEffect(() => {
     if (!canQueryServer) return;
-    const timeoutId = window.setTimeout(() => {
-      void loadGoals();
-    }, 150);
-    return () => window.clearTimeout(timeoutId);
-  }, [canQueryServer, statusFilter, includeArchived, searchQuery, sortBy, selectedCoupleId, contextGeneration]);
 
-  useEffect(() => {
-    if (!canQueryServer || !initialSelectedGoalId) return;
-    void latestLoadGoalsRef.current(initialSelectedGoalId);
-  }, [canQueryServer, initialSelectedGoalId]);
+    const filterSig = `${canQueryServer}|${statusFilter}|${includeArchived}|${searchQuery}|${sortBy}|${selectedCoupleId ?? ''}|${contextGeneration}`;
+    if (!initialSelectedGoalId && lastLoadedFilterSigRef.current === filterSig) {
+      return;
+    }
+
+    const isSearchTyping = prevSearchRef.current !== searchQuery;
+    prevSearchRef.current = searchQuery;
+    lastLoadedFilterSigRef.current = filterSig;
+
+    let cancelled = false;
+    let completed = false;
+    const focusTarget = initialSelectedGoalId ?? null;
+
+    const execute = async () => {
+      await latestLoadGoalsRef.current(focusTarget ?? undefined, focusTarget, () => cancelled);
+      if (!cancelled) {
+        completed = true;
+      }
+    };
+
+    if (isSearchTyping) {
+      const timeoutId = window.setTimeout(() => {
+        if (!cancelled) {
+          void execute();
+        }
+      }, 150);
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timeoutId);
+        if (!completed && lastLoadedFilterSigRef.current === filterSig) {
+          lastLoadedFilterSigRef.current = null;
+        }
+      };
+    }
+
+    void execute();
+    return () => {
+      cancelled = true;
+      if (!completed && lastLoadedFilterSigRef.current === filterSig) {
+        lastLoadedFilterSigRef.current = null;
+      }
+    };
+  }, [
+    canQueryServer,
+    statusFilter,
+    includeArchived,
+    searchQuery,
+    sortBy,
+    selectedCoupleId,
+    contextGeneration,
+    initialSelectedGoalId,
+  ]);
 
   useEffect(() => {
     if (!canQueryServer) return;
     return realtimeClient.subscribe((event) => {
       if (event.eventType === 'PiggyBankChanged' || event.eventType === 'DatePlanChanged') {
-        void latestLoadGoalsRef.current();
+        void latestLoadGoalsRef.current(selectedGoalIdRef.current ?? undefined);
       }
     });
   }, [canQueryServer]);
@@ -249,12 +360,26 @@ export default function PiggyBankScreen({
     void loadGoalDetailAndTransactions(selectedGoalId, 1, false);
   }, [txTypeFilter]);
 
+  const canWithdrawFromCompletedGoal = (
+    goal: PiggyBankGoalDetailResponse | null | undefined,
+  ): boolean =>
+    Boolean(
+      goal?.status === 'Completed' &&
+        (goal.datePlanStatus === 'Cancelled' ||
+          (goal.datePlanStatus === 'Archived' && Boolean(goal.datePlanCancelledAt))),
+    );
+
   useEffect(() => {
-    if (selectedGoal?.status === 'Completed' && selectedGoal?.datePlanStatus === 'Cancelled') {
+    if (canWithdrawFromCompletedGoal(selectedGoal)) {
       setTxType((prev) => (prev === 'Contribution' ? 'Withdrawal' : prev));
       setTxAdjustmentDir('Decrease');
     }
-  }, [selectedGoal?.id, selectedGoal?.status, selectedGoal?.datePlanStatus]);
+  }, [
+    selectedGoal?.id,
+    selectedGoal?.status,
+    selectedGoal?.datePlanStatus,
+    selectedGoal?.datePlanCancelledAt,
+  ]);
 
   const openCreateGoalModal = () => {
     setEditingGoalId(null);
@@ -323,19 +448,30 @@ export default function PiggyBankScreen({
     } catch (err) {
       if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
       if (err instanceof ApiRequestError && err.code === 'PIGGY_GOAL_CONCURRENCY_CONFLICT' && editingGoalId) {
-        await loadGoals(editingGoalId);
+        const targetGoalId = editingGoalId;
+        const latestGoal = await reloadAfterConflict(targetGoalId);
+        if (gen !== sessionManager.getGeneration()) return;
         setIsGoalModalOpen(false);
-        setConcurrencyConflict({
-          message:
-            '[PIGGY_GOAL_CONCURRENCY_CONFLICT] Mục tiêu vừa được cập nhật ở nơi khác. Số liệu mới nhất đã được tải lại — vui lòng kiểm tra và xác nhận lại nếu bạn muốn áp dụng thay đổi.',
-          pendingAction: {
-            kind: 'edit-goal',
-            name: cleanName,
-            targetAmount: parsedTarget,
-            currencyCode: cleanCurrency,
-            targetDate: goalTargetDate.trim() || null,
-          },
-        });
+        if (!latestGoal || latestGoal.id !== targetGoalId) {
+          setError('Mục tiêu không còn tồn tại hoặc đã bị xóa.');
+        } else if (latestGoal.status === 'Archived') {
+          setError(
+            '[PIGGY_GOAL_ARCHIVED] Mục tiêu này vừa được lưu trữ (Archived) ở nơi khác nên không thể tiếp tục chỉnh sửa.',
+          );
+        } else {
+          setConcurrencyConflict({
+            message:
+              '[PIGGY_GOAL_CONCURRENCY_CONFLICT] Mục tiêu vừa được cập nhật ở nơi khác. Số liệu mới nhất đã được tải lại — vui lòng kiểm tra và xác nhận lại nếu bạn muốn áp dụng thay đổi.',
+            pendingAction: {
+              kind: 'edit-goal',
+              targetGoalId,
+              name: cleanName,
+              targetAmount: parsedTarget,
+              currencyCode: latestGoal.isCurrencyLocked ? latestGoal.currencyCode : cleanCurrency,
+              targetDate: goalTargetDate.trim() || null,
+            },
+          });
+        }
       } else {
         setModalError(formatApiErrorMessage(err, 'Không thể lưu mục tiêu Heo Đất.'));
       }
@@ -353,13 +489,14 @@ export default function PiggyBankScreen({
     }
 
     const gen = sessionManager.getGeneration();
+    const targetGoalId = selectedGoal.id;
     setIsMutating(true);
     setError(null);
     setSuccessNotice(null);
     setConcurrencyConflict(null);
 
     try {
-      const archived = await piggyBankApi.archiveGoal(selectedGoal.id, selectedGoal.rowVersion);
+      const archived = await piggyBankApi.archiveGoal(targetGoalId, selectedGoal.rowVersion);
       if (gen !== sessionManager.getGeneration()) return;
       setSuccessNotice(`Đã lưu trữ mục tiêu "${archived.name}".`);
       await loadGoals(archived.id);
@@ -367,12 +504,19 @@ export default function PiggyBankScreen({
     } catch (err) {
       if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
       if (err instanceof ApiRequestError && err.code === 'PIGGY_GOAL_CONCURRENCY_CONFLICT') {
-        await loadGoals(selectedGoal.id);
-        setConcurrencyConflict({
-          message:
-            '[PIGGY_GOAL_CONCURRENCY_CONFLICT] Mục tiêu vừa có thay đổi trước khi lưu trữ. Dữ liệu mới nhất đã được tải lại — bạn có chắc muốn xác nhận lưu trữ lại không?',
-          pendingAction: { kind: 'archive' },
-        });
+        const latestGoal = await reloadAfterConflict(targetGoalId);
+        if (gen !== sessionManager.getGeneration()) return;
+        if (!latestGoal || latestGoal.id !== targetGoalId) {
+          setError('Mục tiêu không còn tồn tại hoặc đã bị xóa.');
+        } else if (latestGoal.status === 'Archived') {
+          setError('[PIGGY_GOAL_ARCHIVED] Mục tiêu này đã được lưu trữ (Archived) ở nơi khác trước đó.');
+        } else {
+          setConcurrencyConflict({
+            message:
+              '[PIGGY_GOAL_CONCURRENCY_CONFLICT] Mục tiêu vừa có thay đổi trước khi lưu trữ. Dữ liệu mới nhất đã được tải lại — bạn có chắc muốn xác nhận lưu trữ lại không?',
+            pendingAction: { kind: 'archive', targetGoalId },
+          });
+        }
       } else {
         setError(formatApiErrorMessage(err, 'Không thể lưu trữ mục tiêu.'));
       }
@@ -419,22 +563,32 @@ export default function PiggyBankScreen({
         );
       } else if (err instanceof ApiRequestError && err.code === 'PIGGY_GOAL_CONCURRENCY_CONFLICT') {
         setPendingTxAttempt(null);
-        await loadGoals(goalId);
-        // DO NOT auto-retry with new rowVersion! Require explicit user confirmation.
-        setConcurrencyConflict({
-          message:
-            '[PIGGY_GOAL_CONCURRENCY_CONFLICT] Số dư hoặc phiên bản mục tiêu vừa thay đổi bởi thao tác khác. Dữ liệu mới nhất đã được tải lại — hãy kiểm tra số dư hiện tại và bấm xác nhận lại nếu bạn vẫn muốn thực hiện giao dịch.',
-          pendingAction: {
-            kind: 'transaction',
-            snapshot: {
-              goalId,
-              amount: attempt.payload.amount,
-              type: attempt.payload.type,
-              adjustmentDirection: attempt.payload.adjustmentDirection ?? null,
-              note: attempt.payload.note ?? null,
+        const latestGoal = await reloadAfterConflict(goalId);
+        if (gen !== sessionManager.getGeneration()) return;
+        if (!latestGoal || latestGoal.id !== goalId) {
+          setError('Mục tiêu không còn tồn tại hoặc đã bị xóa.');
+        } else if (latestGoal.status === 'Archived') {
+          setError(
+            '[PIGGY_GOAL_ARCHIVED] Mục tiêu này vừa được lưu trữ (Archived) ở nơi khác nên không thể ghi nhận thêm giao dịch.',
+          );
+        } else {
+          // DO NOT auto-retry with new rowVersion! Require explicit user confirmation.
+          setConcurrencyConflict({
+            message:
+              '[PIGGY_GOAL_CONCURRENCY_CONFLICT] Số dư hoặc phiên bản mục tiêu vừa thay đổi bởi thao tác khác. Dữ liệu mới nhất đã được tải lại — hãy kiểm tra số dư hiện tại và bấm xác nhận lại nếu bạn vẫn muốn thực hiện giao dịch.',
+            pendingAction: {
+              kind: 'transaction',
+              targetGoalId: goalId,
+              snapshot: {
+                goalId,
+                amount: attempt.payload.amount,
+                type: attempt.payload.type,
+                adjustmentDirection: attempt.payload.adjustmentDirection ?? null,
+                note: attempt.payload.note ?? null,
+              },
             },
-          },
-        });
+          });
+        }
       } else {
         setPendingTxAttempt(null);
         setError(formatApiErrorMessage(err, 'Không thể tạo giao dịch sổ quỹ.'));
@@ -480,7 +634,28 @@ export default function PiggyBankScreen({
     const action = concurrencyConflict.pendingAction;
     setConcurrencyConflict(null);
 
+    if (selectedGoal.id !== action.targetGoalId) {
+      setError(
+        'Mục tiêu đang chọn không khớp với mục tiêu gặp xung đột. Đã hủy thao tác xác nhận để tránh ghi đè nhầm.',
+      );
+      return;
+    }
+
+    if (selectedGoal.status === 'Archived') {
+      setError('[PIGGY_GOAL_ARCHIVED] Mục tiêu đã được lưu trữ (Archived) nên không thể tiếp tục thao tác.');
+      return;
+    }
+
     if (action.kind === 'transaction') {
+      const isCancelledCompletedWithdraw = canWithdrawFromCompletedGoal(selectedGoal);
+      if (
+        selectedGoal.status === 'Completed' &&
+        (!isCancelledCompletedWithdraw || action.snapshot.type === 'Contribution')
+      ) {
+        setError('[PIGGY_GOAL_COMPLETED_TRANSACTION_BLOCKED] Mục tiêu đã hoàn thành nên không thể ghi nhận giao dịch này.');
+        return;
+      }
+
       const freshPayload: CreatePiggyBankTransactionRequest = {
         amount: action.snapshot.amount,
         type: action.snapshot.type,
@@ -505,6 +680,9 @@ export default function PiggyBankScreen({
         onGoalsChanged?.();
       } catch (err) {
         if (!isAbortError(err) && gen === sessionManager.getGeneration()) {
+          if (err instanceof ApiRequestError && err.code === 'PIGGY_GOAL_CONCURRENCY_CONFLICT') {
+            await reloadAfterConflict(action.targetGoalId);
+          }
           setError(formatApiErrorMessage(err, 'Không thể lưu trữ mục tiêu sau xung đột.'));
         }
       } finally {
@@ -530,6 +708,9 @@ export default function PiggyBankScreen({
         onGoalsChanged?.();
       } catch (err) {
         if (!isAbortError(err) && gen === sessionManager.getGeneration()) {
+          if (err instanceof ApiRequestError && err.code === 'PIGGY_GOAL_CONCURRENCY_CONFLICT') {
+            await reloadAfterConflict(action.targetGoalId);
+          }
           setError(formatApiErrorMessage(err, 'Không thể cập nhật mục tiêu sau xung đột.'));
         }
       } finally {
@@ -606,12 +787,19 @@ export default function PiggyBankScreen({
 
           <div className="bg-white rounded-3xl p-8 shadow-md border border-outline-variant/25 space-y-3">
             <h4 className="font-headline text-lg font-bold text-primary">Lịch sử Demo</h4>
-            {savingsTransactions.map((tx) => (
-              <div key={tx.id} className="flex justify-between items-center text-xs border-b border-outline-variant/20 pb-2">
-                <span>{tx.sender}: {tx.note}</span>
-                <span className="font-bold text-primary">+{tx.amount.toLocaleString('vi-VN')}đ</span>
-              </div>
-            ))}
+            {savingsTransactions.map((tx) => {
+              const delta = tx.signedDelta ?? (tx.type === 'Withdrawal' ? -tx.amount : tx.amount);
+              const isNegative = delta < 0;
+              return (
+                <div key={tx.id} className="flex justify-between items-center text-xs border-b border-outline-variant/20 pb-2">
+                  <span>{tx.sender}: {tx.note}</span>
+                  <span className={`font-bold ${isNegative ? 'text-error' : 'text-primary'}`}>
+                    {isNegative ? '-' : '+'}
+                    {Math.abs(delta).toLocaleString('vi-VN')}đ
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -634,9 +822,7 @@ export default function PiggyBankScreen({
     selectedGoal?.datePlanId &&
       (selectedGoal.datePlanStatus === 'Draft' || selectedGoal.datePlanStatus === 'Planned'),
   );
-  const isCancelledPlanCompletedWithdrawOnly = Boolean(
-    selectedGoal?.status === 'Completed' && selectedGoal?.datePlanStatus === 'Cancelled',
-  );
+  const isCancelledPlanCompletedWithdrawOnly = canWithdrawFromCompletedGoal(selectedGoal);
   const isGoalLockedForTx =
     !canWriteCouple ||
     !selectedGoal ||
@@ -657,7 +843,7 @@ export default function PiggyBankScreen({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => void loadGoals()}
+            onClick={() => void loadGoals(selectedGoalId ?? undefined)}
             disabled={isLoadingGoals}
             className="inline-flex items-center gap-1.5 rounded-full border border-outline-variant bg-white px-4 py-2 text-xs font-bold text-primary hover:bg-primary-container/25 cursor-pointer"
           >
@@ -749,12 +935,12 @@ export default function PiggyBankScreen({
       </div>
 
       {/* Main Content Grid */}
-      {isLoadingGoals && goals.length === 0 ? (
+      {isLoadingGoals && goals.length === 0 && !selectedGoal ? (
         <div className="flex items-center justify-center py-20 gap-2 text-sm font-semibold text-on-surface-variant">
           <Loader2 className="w-6 h-6 animate-spin text-primary" />
           Đang tải danh sách Heo Đất...
         </div>
-      ) : goals.length === 0 ? (
+      ) : goals.length === 0 && !selectedGoal ? (
         <div className="rounded-3xl bg-white p-12 text-center shadow-md border border-primary-container/25 space-y-4">
           <div className="mx-auto w-16 h-16 rounded-full bg-secondary-container flex items-center justify-center text-secondary">
             <PiggyIcon className="w-8 h-8" />
@@ -778,7 +964,12 @@ export default function PiggyBankScreen({
           {/* Left: Goals List (4 cols) */}
           <aside className="lg:col-span-4 space-y-3">
             <h3 className="font-headline text-lg font-bold text-primary">Danh sách mục tiêu ({goals.length})</h3>
-            <div className="space-y-3 max-h-[600px] overflow-y-auto custom-scrollbar pr-1">
+            {goals.length === 0 ? (
+              <p className="rounded-2xl border border-dashed border-outline-variant/40 bg-white p-4 text-xs font-semibold text-on-surface-variant">
+                Không có mục tiêu nào khớp bộ lọc hiện tại.
+              </p>
+            ) : (
+              <div className="space-y-3 max-h-[600px] overflow-y-auto custom-scrollbar pr-1">
               {goals.map((g) => {
                 const isSelected = g.id === selectedGoalId;
                 const pct = Math.min(100, Math.round((g.currentAmount / Math.max(1, g.targetAmount)) * 100));
@@ -826,13 +1017,30 @@ export default function PiggyBankScreen({
                   </button>
                 );
               })}
-            </div>
+              </div>
+            )}
           </aside>
 
           {/* Right: Selected Goal Detail, Ledger Form & Ledger History (8 cols) */}
           <section className="lg:col-span-8 space-y-6">
             {selectedGoal && (
               <>
+                {!goals.some((g) => g.id === selectedGoal.id) && (
+                  <div className="rounded-2xl border border-secondary/30 bg-secondary-container/25 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-primary">
+                    <span>
+                      Đang hiển thị mục tiêu ngoài bộ lọc hiện tại (Trạng thái: <strong>{selectedGoal.status}</strong>).
+                    </span>
+                    {selectedGoal.status === 'Archived' && !includeArchived && (
+                      <button
+                        type="button"
+                        onClick={() => setIncludeArchived(true)}
+                        className="rounded-full bg-white px-3 py-1 text-[11px] font-bold text-secondary border border-secondary/30 hover:bg-secondary hover:text-on-secondary cursor-pointer"
+                      >
+                        Hiện các mục Archived
+                      </button>
+                    )}
+                  </div>
+                )}
                 {/* Selected Goal Summary Card */}
                 <div className="bg-white rounded-3xl p-7 shadow-md border border-primary-container/25 space-y-5">
                   <div className="flex flex-wrap items-start justify-between gap-4">
@@ -982,7 +1190,9 @@ export default function PiggyBankScreen({
                     <form onSubmit={handleSubmitTransaction} className="space-y-4">
                       {isCancelledPlanCompletedWithdrawOnly && (
                         <p className="rounded-xl bg-secondary-container/30 border border-secondary/25 px-4 py-2.5 text-xs font-semibold text-primary">
-                          Kế hoạch gắn với mục tiêu này đã bị hủy sau khi hoàn thành quỹ. Bạn vẫn có thể Rút quỹ (-) hoặc Điều chỉnh giảm (- Decrease) để hoàn số dư đã tích.
+                          {selectedGoal.datePlanStatus === 'Archived'
+                            ? 'Kế hoạch gắn với mục tiêu này đã bị hủy trước khi lưu trữ (Archived). Bạn vẫn có thể Rút quỹ (-) hoặc Điều chỉnh giảm (- Decrease) để hoàn số dư đã tích.'
+                            : 'Kế hoạch gắn với mục tiêu này đã bị hủy sau khi hoàn thành quỹ. Bạn vẫn có thể Rút quỹ (-) hoặc Điều chỉnh giảm (- Decrease) để hoàn số dư đã tích.'}
                         </p>
                       )}
 
@@ -1268,6 +1478,17 @@ export default function PiggyBankScreen({
                   Đơn vị tiền tệ đã bị khóa vì mục tiêu đã phát sinh giao dịch trong sổ quỹ.
                 </p>
               )}
+
+              {editingGoalId &&
+                selectedGoal &&
+                goalTargetAmount.trim() !== '' &&
+                !Number.isNaN(Number(goalTargetAmount.trim())) &&
+                Number(goalTargetAmount.trim()) < selectedGoal.currentAmount &&
+                Number(goalTargetAmount.trim()) !== selectedGoal.targetAmount && (
+                  <p className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-[11px] font-semibold text-amber-900">
+                    Lưu ý: Số tiền đích mới ({formatMoney(Number(goalTargetAmount.trim()), selectedGoal.currencyCode)}) nhỏ hơn số tiền đã tiết kiệm ({formatMoney(selectedGoal.currentAmount, selectedGoal.currencyCode)}).
+                  </p>
+                )}
 
               <div>
                 <label className="block text-xs font-bold text-on-surface-variant mb-1">

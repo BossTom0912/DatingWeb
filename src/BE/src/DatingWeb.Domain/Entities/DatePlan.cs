@@ -17,6 +17,7 @@ public sealed class DatePlan : AuditableEntity
     public byte ProgressPercent { get; private set; }
     public Guid CreatedByUserId { get; private set; }
     public Guid? UpdatedByUserId { get; private set; }
+    public DateTime? CancelledAt { get; private set; }
 
     public static DatePlan Create(
         Guid coupleId,
@@ -104,6 +105,10 @@ public sealed class DatePlan : AuditableEntity
         }
 
         Status = targetStatus;
+        if (targetStatus == DatePlanStatus.Cancelled)
+        {
+            CancelledAt = EnsureUtc(updatedAt);
+        }
         UpdatedByUserId = updatedByUserId;
         UpdatedAt = updatedAt;
     }

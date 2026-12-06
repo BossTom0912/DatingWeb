@@ -251,7 +251,7 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
             entity.OriginalFileName,
             entity.ContentType,
             entity.FileSizeBytes,
-            entity.CreatedAt);
+            UtcDateTimeHelper.NormalizeUtc(entity.CreatedAt));
     }
 
     Task<FileDownloadResult?> IFileStorageService.GetContentAsync(
