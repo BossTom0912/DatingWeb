@@ -1,0 +1,94 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  HeartHandshake,
+  LayoutDashboard,
+  ScrollText,
+  ShieldCheck,
+  Sliders,
+  Users,
+} from 'lucide-react';
+import { CurrentUserResponse } from '../../api/types';
+import { hasPermission, PERMISSIONS, syncWorkspaceHash, WorkspaceMode } from '../../utils/permissions';
+import OpsShell, { OpsNavItem } from '../ops/OpsShell';
+import AdminOverviewView from './AdminOverviewView';
+import AdminUsersView from './AdminUsersView';
+import AdminDisconnectionQueueView from './AdminDisconnectionQueueView';
+import AdminRolesMatrixView from './AdminRolesMatrixView';
+import AdminSettingsView from './AdminSettingsView';
+import AdminAuditLogsView from './AdminAuditLogsView';
+
+interface AdminConsoleProps {
+  currentAuthUser: CurrentUserResponse;
+  displayName: string;
+  unreadNotificationsCount: number;
+  initialSubTab?: string;
+  onSwitchWorkspace: (mode: WorkspaceMode) => void;
+  onOpenNotifications: () => void;
+  onLogout: () => void;
+}
+
+export default function AdminConsole({
+  currentAuthUser,
+  displayName,
+  unreadNotificationsCount,
+  initialSubTab,
+  onSwitchWorkspace,
+  onOpenNotifications,
+  onLogout,
+}: AdminConsoleProps) {
+  const navItems = useMemo<OpsNavItem[]>(() => {
+    const items: OpsNavItem[] = [];
+    if (hasPermission(currentAuthUser, PERMISSIONS.CanManageUsers)) {
+      items.push({ id: 'overview', label: 'Tổng quan Hệ thống', icon: LayoutDashboard });
+      items.push({ id: 'users', label: 'Quản lý Người dùng', icon: Users });
+      items.push({ id: 'disconnections', label: 'Phân xử Ly thân', icon: HeartHandshake });
+    }
+    if (hasPermission(currentAuthUser, PERMISSIONS.CanManageRoles)) {
+      items.push({ id: 'roles', label: 'Ma trận RBAC', icon: ShieldCheck });
+    }
+    if (hasPermission(currentAuthUser, PERMISSIONS.CanManageSystemSettings)) {
+      items.push({ id: 'settings', label: 'Cấu hình Hệ thống', icon: Sliders });
+    }
+    if (hasPermission(currentAuthUser, PERMISSIONS.CanViewAuditLogs)) {
+      items.push({ id: 'audit', label: 'Nhật ký Audit', icon: ScrollText });
+    }
+    return items;
+  }, [currentAuthUser]);
+
+  const [activeTab, setActiveTab] = useState<string>(() => {
+    if (initialSubTab && navItems.some((n) => n.id === initialSubTab)) return initialSubTab;
+    return navItems[0]?.id ?? 'overview';
+  });
+
+  useEffect(() => {
+    if (!navItems.some((n) => n.id === activeTab) && navItems[0]) {
+      setActiveTab(navItems[0].id);
+    }
+  }, [navItems, activeTab]);
+
+  useEffect(() => {
+    syncWorkspaceHash('admin', activeTab);
+  }, [activeTab]);
+
+  return (
+    <OpsShell
+      workspace="admin"
+      navItems={navItems}
+      activeTab={activeTab}
+      onSelectTab={(t) => setActiveTab(t)}
+      currentAuthUser={currentAuthUser}
+      displayName={displayName}
+      unreadNotificationsCount={unreadNotificationsCount}
+      onSwitchWorkspace={onSwitchWorkspace}
+      onOpenNotifications={onOpenNotifications}
+      onLogout={onLogout}
+    >
+      {activeTab === 'overview' && <AdminOverviewView onNavigateTab={(tab) => setActiveTab(tab)} />}
+      {activeTab === 'users' && <AdminUsersView currentAuthUser={currentAuthUser} />}
+      {activeTab === 'disconnections' && <AdminDisconnectionQueueView />}
+      {activeTab === 'roles' && <AdminRolesMatrixView />}
+      {activeTab === 'settings' && <AdminSettingsView />}
+      {activeTab === 'audit' && <AdminAuditLogsView />}
+    </OpsShell>
+  );
+}

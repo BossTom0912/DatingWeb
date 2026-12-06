@@ -13,6 +13,7 @@ import {
   Trash2,
   Loader2,
   RefreshCw,
+  Flag,
 } from 'lucide-react';
 import { MemoryLocation, Couple } from '../types';
 import { memoriesApi } from '../api/endpoints';
@@ -89,6 +90,7 @@ interface MemoryMapScreenProps {
   onMemoriesChanged?: () => void;
   onAddMemoryClick: () => void;
   onEditMemoryClick: (memory: MemoryLocation) => void;
+  onReportMemory?: (memoryId: string, title: string) => void;
 }
 
 export default function MemoryMapScreen({
@@ -104,6 +106,7 @@ export default function MemoryMapScreen({
   onMemoriesChanged,
   onAddMemoryClick,
   onEditMemoryClick,
+  onReportMemory,
 }: MemoryMapScreenProps) {
   const [activeSubTab, setActiveSubTab] = useState<'visited' | 'wishlist'>('visited');
   const [visibilityFilter, setVisibilityFilter] = useState<'All' | MemoryVisibility>('All');
@@ -750,6 +753,16 @@ export default function MemoryMapScreen({
                             </button>
                           </>
                         )}
+                      {!isDemoMode && onReportMemory && (
+                        <button
+                          type="button"
+                          onClick={() => onReportMemory(selectedMemory.id, selectedMemory.name)}
+                          className="inline-flex items-center gap-1 rounded-full border border-outline-variant/60 px-2.5 py-1 text-[11px] font-bold text-on-surface-variant hover:text-rose-600 hover:border-rose-300 cursor-pointer"
+                          title="Báo cáo nội dung vi phạm"
+                        >
+                          <Flag className="w-3 h-3" /> Báo cáo
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setSelectedMemory(null)}

@@ -20,6 +20,8 @@ interface NotificationDataPayload {
   requestId?: string;
   coupleId?: string;
   heroSyncRequestId?: string;
+  ticketId?: string;
+  reportId?: string;
   message?: string | null;
 }
 
@@ -209,6 +211,11 @@ export default function NotificationsPanel({
     }
     const parsed = parseNotificationPayload(notification.dataJson);
     if (parsed) {
+      if (parsed.ticketId || parsed.reportId) {
+        onClose();
+        onNavigateFromNotification('support');
+        return;
+      }
       if (parsed.heroSyncRequestId) {
         onClose();
         onNavigateFromNotification('dashboard');

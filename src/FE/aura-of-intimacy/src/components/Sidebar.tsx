@@ -9,10 +9,14 @@ import {
   Heart,
   LogOut,
   Bell,
+  LifeBuoy,
+  Shield,
+  ShieldCheck,
 } from 'lucide-react';
 import { Couple } from '../types';
 import AuthImage from './AuthImage';
 import { DEFAULT_PARTNER_AVATAR_FALLBACK, DEFAULT_USER_AVATAR_FALLBACK } from '../api/adapters';
+import { WorkspaceMode } from '../utils/permissions';
 
 interface SidebarProps {
   activeTab: string;
@@ -23,6 +27,9 @@ interface SidebarProps {
   isReadOnlyHistory: boolean;
   unreadNotificationsCount: number;
   contextKey: string;
+  canAccessManager?: boolean;
+  canAccessAdmin?: boolean;
+  onSwitchWorkspace?: (mode: WorkspaceMode) => void;
   onAddMemoryClick: () => void;
   onReturnToPairing: () => void;
   onProfileClick: () => void;
@@ -38,6 +45,9 @@ export default function Sidebar({
   isReadOnlyHistory,
   unreadNotificationsCount,
   contextKey,
+  canAccessManager = false,
+  canAccessAdmin = false,
+  onSwitchWorkspace,
   onAddMemoryClick,
   onReturnToPairing,
   onProfileClick,
@@ -49,6 +59,7 @@ export default function Sidebar({
     { id: 'food', name: 'Food Roulette', icon: Utensils },
     { id: 'planner', name: 'Date Planner', icon: CalendarDays },
     { id: 'piggy', name: 'Piggy Bank', icon: PiggyIcon },
+    ...(!isDemoMode ? [{ id: 'support', name: 'Hỗ trợ & Báo cáo', icon: LifeBuoy }] : []),
   ];
 
   const canWriteCoupleData = isDemoMode || (couple.isConnected && !isReadOnlyHistory);
@@ -150,6 +161,32 @@ export default function Sidebar({
           <LogOut className="w-4 h-4" />
           <span className="font-body text-xs">Quay lại Trang ghép</span>
         </button>
+
+        {/* Workspace Switcher for Staff (Manager / Admin) */}
+        {!isDemoMode && onSwitchWorkspace && (canAccessManager || canAccessAdmin) && (
+          <div className="grid grid-cols-2 gap-1.5">
+            {canAccessManager && (
+              <button
+                type="button"
+                onClick={() => onSwitchWorkspace('manager')}
+                className="flex items-center justify-center gap-1.5 rounded-full bg-[#78555e]/12 hover:bg-[#78555e] text-[#78555e] hover:text-white font-bold py-2 px-3 text-[11px] transition cursor-pointer"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                <span>Manager</span>
+              </button>
+            )}
+            {canAccessAdmin && (
+              <button
+                type="button"
+                onClick={() => onSwitchWorkspace('admin')}
+                className="flex items-center justify-center gap-1.5 rounded-full bg-stone-900/10 hover:bg-stone-900 text-stone-800 hover:text-white font-bold py-2 px-3 text-[11px] transition cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Admin</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Profile Widget */}
         <div className="p-3 bg-surface-container rounded-2xl border border-outline-variant/20 flex items-center gap-3">
