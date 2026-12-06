@@ -72,7 +72,8 @@ public sealed class FoodService : IFoodService
         var categories = await _dbContext.FoodCategories
             .AsNoTracking()
             .Where(c => c.IsActive)
-            .OrderBy(c => c.Name)
+            .OrderBy(c => c.SortOrder)
+            .ThenBy(c => c.Name)
             .ThenBy(c => c.Code)
             .ThenBy(c => c.Id)
             .Select(c => new FoodCategoryResponse(c.Id, c.Code, c.Name, c.IsActive))
@@ -352,16 +353,34 @@ public sealed class FoodService : IFoodService
                     FoodCategory? category = null;
                     if (input.CategoryId.HasValue)
                     {
-                        var categoryResult = await ValidateActiveCategoryAsync(input.CategoryId.Value, ct);
-                        if (!categoryResult.IsSuccess)
+                        if (item.CategoryId.HasValue && item.CategoryId.Value == input.CategoryId.Value)
                         {
-                            return ApplicationResult<FoodItemResponse>.Failure(
-                                categoryResult.Status,
-                                categoryResult.Error!.Code,
-                                categoryResult.Error.Message,
-                                categoryResult.Error.Field);
+                            // Allow retaining the existing category even if a Manager later deactivated it.
+                            category = await _dbContext.FoodCategories
+                                .AsNoTracking()
+                                .FirstOrDefaultAsync(c => c.Id == input.CategoryId.Value, ct);
+                            if (category is null)
+                            {
+                                return ApplicationResult<FoodItemResponse>.Failure(
+                                    ApplicationResultStatus.UnprocessableEntity,
+                                    ErrorCodes.FoodCategoryNotFound,
+                                    "Food category was not found.",
+                                    "categoryId");
+                            }
                         }
-                        category = categoryResult.Value;
+                        else
+                        {
+                            var categoryResult = await ValidateActiveCategoryAsync(input.CategoryId.Value, ct);
+                            if (!categoryResult.IsSuccess)
+                            {
+                                return ApplicationResult<FoodItemResponse>.Failure(
+                                    categoryResult.Status,
+                                    categoryResult.Error!.Code,
+                                    categoryResult.Error.Message,
+                                    categoryResult.Error.Field);
+                            }
+                            category = categoryResult.Value;
+                        }
                     }
 
                     var duplicateExists = await HasDuplicateFoodNameAsync(item.CoupleId, input.Name, excludeFoodItemId: item.Id, ct);

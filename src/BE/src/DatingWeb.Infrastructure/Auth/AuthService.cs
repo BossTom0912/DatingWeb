@@ -33,6 +33,7 @@ public sealed class AuthService : IAuthService
     private readonly IPasswordHasher<PendingRegistration> _pendingRegistrationHasher;
     private readonly TimeProvider _timeProvider;
     private readonly IUserSessionSecurityValidator? _sessionSecurityValidator;
+    private readonly IAppSettingReader? _appSettingReader;
 
     public AuthService(
         DatingWebDbContext dbContext,
@@ -45,7 +46,8 @@ public sealed class AuthService : IAuthService
         IEmailSender emailSender,
         IPasswordHasher<PendingRegistration> pendingRegistrationHasher,
         TimeProvider? timeProvider = null,
-        IUserSessionSecurityValidator? sessionSecurityValidator = null)
+        IUserSessionSecurityValidator? sessionSecurityValidator = null,
+        IAppSettingReader? appSettingReader = null)
     {
         _dbContext = dbContext;
         _passwordHashService = passwordHashService;
@@ -58,6 +60,7 @@ public sealed class AuthService : IAuthService
         _pendingRegistrationHasher = pendingRegistrationHasher;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _sessionSecurityValidator = sessionSecurityValidator;
+        _appSettingReader = appSettingReader;
     }
 
     public async Task<ApplicationResult<EmailVerificationDispatchResponse>> RegisterAsync(
@@ -451,6 +454,7 @@ public sealed class AuthService : IAuthService
             var notificationSetting = NotificationSetting.Create(user.Id);
 
             var permissions = await GetPermissionCodesForRoleIdsAsync([userRole.Id], cancellationToken);
+            var refreshTokenDays = await GetRefreshTokenDaysAsync(cancellationToken);
             var response = StageNewTokenSession(
                 user,
                 profile.DisplayName,
@@ -458,7 +462,8 @@ public sealed class AuthService : IAuthService
                 permissions,
                 deviceInfo,
                 ipAddress,
-                now);
+                now,
+                refreshTokenDays);
 
             _dbContext.Users.Add(user);
             _dbContext.UserProfiles.Add(profile);
@@ -852,7 +857,20 @@ public sealed class AuthService : IAuthService
 
         var roles = await GetRoleCodesAsync(user.Id, cancellationToken);
         var permissions = await GetPermissionCodesAsync(user.Id, cancellationToken);
-        return StageNewTokenSession(user, profile?.DisplayName, roles, permissions, deviceInfo, ipAddress, now);
+        var refreshTokenDays = await GetRefreshTokenDaysAsync(cancellationToken);
+        return StageNewTokenSession(user, profile?.DisplayName, roles, permissions, deviceInfo, ipAddress, now, refreshTokenDays);
+    }
+
+    private Task<int> GetRefreshTokenDaysAsync(CancellationToken cancellationToken)
+    {
+        return _appSettingReader is not null
+            ? _appSettingReader.GetIntAsync(
+                AppSettingKeys.AuthRefreshTokenDays,
+                _jwtOptions.RefreshTokenDays,
+                min: 1,
+                max: 365,
+                cancellationToken: cancellationToken)
+            : Task.FromResult(_jwtOptions.RefreshTokenDays);
     }
 
     private AuthTokenResponse StageNewTokenSession(
@@ -862,7 +880,8 @@ public sealed class AuthService : IAuthService
         IReadOnlyCollection<string> permissions,
         string? deviceInfo,
         string? ipAddress,
-        DateTime now)
+        DateTime now,
+        int refreshTokenDays)
     {
         var accessToken = _tokenService.GenerateAccessToken(user, displayName, roles, permissions);
         var rawRefreshToken = _tokenService.GenerateRefreshToken();
@@ -870,7 +889,7 @@ public sealed class AuthService : IAuthService
         var refreshToken = RefreshToken.Create(
             user.Id,
             refreshTokenHash,
-            now.AddDays(_jwtOptions.RefreshTokenDays),
+            now.AddDays(refreshTokenDays),
             TrimToMaxLength(deviceInfo, 300),
             TrimToMaxLength(ipAddress, 64),
             now);

@@ -11,6 +11,7 @@ public sealed class AppSetting : Entity
     public string? Description { get; private set; }
     public bool IsSensitive { get; private set; }
     public DateTime? UpdatedAt { get; private set; }
+    public Guid? UpdatedByUserId { get; private set; }
 
     public static AppSetting Create(
         string key,
@@ -31,5 +32,23 @@ public sealed class AppSetting : Entity
             IsSensitive = isSensitive,
             UpdatedAt = DateTime.UtcNow
         };
+    }
+
+    public void UpdateValue(string newValue, string? description, Guid updatedByUserId, DateTime updatedAtUtc)
+    {
+        if (newValue is null || newValue.Length > 2000)
+        {
+            throw new InvalidOperationException("Setting value cannot exceed 2000 characters.");
+        }
+
+        Value = newValue;
+        if (description is not null)
+        {
+            var trimmedDesc = description.Trim();
+            Description = trimmedDesc.Length == 0 ? null : (trimmedDesc.Length > 500 ? trimmedDesc[..500] : trimmedDesc);
+        }
+
+        UpdatedByUserId = updatedByUserId;
+        UpdatedAt = updatedAtUtc;
     }
 }

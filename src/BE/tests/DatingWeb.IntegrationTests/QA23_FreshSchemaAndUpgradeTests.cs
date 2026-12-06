@@ -171,11 +171,32 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             await using var cancelledCmd = new SqlCommand(checkPlanCancelledAt, conn);
             Assert.Equal(1, (int)(await cancelledCmd.ExecuteScalarAsync())!);
 
+            // 10b. Verify Migration 10 Phase 3 columns, constraints, indexes, and seeds
+            var checkDiaryStatus = "SELECT COUNT(1) FROM sys.columns WHERE object_id = OBJECT_ID(N'app.DatePlanDiaryNotes') AND name IN ('Status', 'ModeratedByUserId', 'ModeratedAt', 'ModerationReason')";
+            await using var diaryModCmd = new SqlCommand(checkDiaryStatus, conn);
+            Assert.Equal(4, (int)(await diaryModCmd.ExecuteScalarAsync())!);
+
+            var checkReportPhase3 = "SELECT COUNT(1) FROM sys.columns WHERE object_id = OBJECT_ID(N'app.Reports') AND name IN ('ResolutionNote', 'ResolvedByUserId', 'ResolvedAt', 'RowVersion')";
+            await using var reportP3Cmd = new SqlCommand(checkReportPhase3, conn);
+            Assert.Equal(4, (int)(await reportP3Cmd.ExecuteScalarAsync())!);
+
+            var checkTicketPhase3 = "SELECT COUNT(1) FROM sys.columns WHERE object_id = OBJECT_ID(N'app.SupportTickets') AND name IN ('ResolvedAt', 'ClosedAt', 'ClosedByUserId', 'LastRepliedAt', 'RowVersion')";
+            await using var ticketP3Cmd = new SqlCommand(checkTicketPhase3, conn);
+            Assert.Equal(5, (int)(await ticketP3Cmd.ExecuteScalarAsync())!);
+
+            var checkFoodSeeds = "SELECT COUNT(1) FROM app.FoodCategories";
+            await using var foodSeedCmd = new SqlCommand(checkFoodSeeds, conn);
+            Assert.True((int)(await foodSeedCmd.ExecuteScalarAsync())! >= 8);
+
+            var checkMilestoneSeeds = "SELECT COUNT(1) FROM app.MilestoneTemplates";
+            await using var msSeedCmd = new SqlCommand(checkMilestoneSeeds, conn);
+            Assert.True((int)(await msSeedCmd.ExecuteScalarAsync())! >= 6);
+
             // 11. Verify schema versions tracked
             var checkVersions = "SELECT COUNT(1) FROM app.SchemaVersions";
             await using var verCmd = new SqlCommand(checkVersions, conn);
             var versionCount = (int)(await verCmd.ExecuteScalarAsync())!;
-            Assert.Equal(12, versionCount);
+            Assert.Equal(13, versionCount);
         }
         finally
         {
@@ -395,7 +416,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 }
                 await vReader.CloseAsync();
 
-                Assert.Equal(12, versions.Count);
+                Assert.Equal(13, versions.Count);
                 Assert.Equal("DB_DATINGWEB_V1.sql", versions[0]);
                 Assert.Equal("2026-07-13-add-pending-registrations.sql", versions[1]);
                 Assert.Equal("2026-07-15-add-couple-disconnection-requests.sql", versions[2]);
@@ -496,7 +517,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 var checkVersions = "SELECT COUNT(1) FROM app.SchemaVersions";
                 await using var verCmd = new SqlCommand(checkVersions, conn);
                 var versionCount = (int)(await verCmd.ExecuteScalarAsync())!;
-                Assert.Equal(12, versionCount);
+                Assert.Equal(13, versionCount);
 
                 // 3. Direct SQL script rerun: execute raw batches of G01..G06 migration scripts a second time directly
                 // Proves the SQL script itself is idempotent (IF NOT EXISTS checks for tables, columns, indexes, FKs)
@@ -593,7 +614,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 // Verify version count remains exactly 12 after direct script execution
                 var checkVersionsAfter = "SELECT COUNT(1) FROM app.SchemaVersions";
                 await using var verCmdAfter = new SqlCommand(checkVersionsAfter, conn);
-                Assert.Equal(12, (int)(await verCmdAfter.ExecuteScalarAsync())!);
+                Assert.Equal(13, (int)(await verCmdAfter.ExecuteScalarAsync())!);
             }
         }
         finally
@@ -1253,7 +1274,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             {
                 await finalConn.OpenAsync();
                 await using var verCmd = new SqlCommand("SELECT COUNT(1) FROM app.SchemaVersions", finalConn);
-                Assert.Equal(12, (int)(await verCmd.ExecuteScalarAsync())!);
+                Assert.Equal(13, (int)(await verCmd.ExecuteScalarAsync())!);
             }
         }
         finally
@@ -1438,7 +1459,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             {
                 await finalConn.OpenAsync();
                 await using var verCmd = new SqlCommand("SELECT COUNT(1) FROM app.SchemaVersions", finalConn);
-                Assert.Equal(12, (int)(await verCmd.ExecuteScalarAsync())!);
+                Assert.Equal(13, (int)(await verCmd.ExecuteScalarAsync())!);
             }
         }
         finally

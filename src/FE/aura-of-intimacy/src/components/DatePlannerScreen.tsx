@@ -23,6 +23,7 @@ import {
   Wallet,
   PiggyBank as PiggyIcon,
   ExternalLink,
+  Flag,
 } from 'lucide-react';
 import { DatePlanner, Couple } from '../types';
 import { datePlansApi, filesApi, piggyBankApi } from '../api/endpoints';
@@ -84,6 +85,7 @@ interface DatePlannerScreenProps {
   onConsumeFocusedPlan?: () => void;
   onPlansChanged?: () => void;
   onOpenPiggyGoal?: (goalId: string) => void;
+  onReportDiaryNote?: (noteId: string, planTitle: string) => void;
   // Demo mode props
   plannerData: DatePlanner | null;
   setPlannerData: React.Dispatch<React.SetStateAction<DatePlanner | null>>;
@@ -100,6 +102,7 @@ export default function DatePlannerScreen({
   onConsumeFocusedPlan,
   onPlansChanged,
   onOpenPiggyGoal,
+  onReportDiaryNote,
   plannerData,
   setPlannerData,
 }: DatePlannerScreenProps) {
@@ -1885,6 +1888,16 @@ export default function DatePlannerScreen({
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               </>
+                            )}
+                            {!isDemoMode && onReportDiaryNote && (
+                              <button
+                                type="button"
+                                onClick={() => onReportDiaryNote(note.id, selectedPlan.title)}
+                                className="p-1 text-on-surface-variant hover:text-rose-600 hover:bg-white rounded-full cursor-pointer"
+                                title="Báo cáo ghi chú nhật ký"
+                              >
+                                <Flag className="w-3.5 h-3.5" />
+                              </button>
                             )}
                           </div>
                         </div>

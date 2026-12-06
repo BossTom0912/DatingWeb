@@ -214,6 +214,7 @@ export interface DashboardPartnerResponse {
   userId: string;
   displayName: string;
   avatarUrl?: string | null;
+  accountStatus?: string | null;
 }
 
 export interface DashboardSummariesResponse {
@@ -259,7 +260,12 @@ export interface DashboardResponse {
 }
 
 // Files
-export type FilePurpose = 'Avatar' | 'MemoryImage' | 'DatePlanCover' | 'CoupleHeroBackground';
+export type FilePurpose =
+  | 'Avatar'
+  | 'MemoryImage'
+  | 'DatePlanCover'
+  | 'CoupleHeroBackground'
+  | 'SupportAttachment';
 
 export interface UploadedFileDto {
   id: string;
@@ -688,4 +694,345 @@ export interface UpdateNotificationSettingsRequest {
   enableDatePlanReminder: boolean;
   enablePiggyBankReminder: boolean;
   reminderTime?: string | null; // HH:mm:ss
+}
+
+// ============================================================
+// Phase 3: Reports, Support Tickets, Manager & Admin Consoles
+// ============================================================
+
+export type ReportTargetType = 'Memory' | 'Diary' | 'User' | 'Other';
+export type ReportStatus = 'Pending' | 'Reviewing' | 'Resolved' | 'Rejected';
+export type SupportTicketStatus = 'Open' | 'InProgress' | 'Resolved' | 'Closed';
+export type SupportTicketPriority = 'Low' | 'Normal' | 'High';
+
+export interface CreateReportRequest {
+  targetType: ReportTargetType;
+  targetId: string;
+  reasonCode: string;
+  description?: string | null;
+}
+
+export interface UserReportSummaryResponse {
+  id: string;
+  targetType: ReportTargetType | string;
+  targetId: string;
+  reasonCode: string;
+  description?: string | null;
+  status: ReportStatus | string;
+  resolutionNote?: string | null;
+  createdAt: string;
+  updatedAt?: string | null;
+  resolvedAt?: string | null;
+}
+
+export interface UserReportDetailResponse extends UserReportSummaryResponse {
+  targetSummary?: string | null;
+}
+
+export interface ManagerReportSummaryResponse {
+  id: string;
+  reporterUserId: string;
+  reporterDisplayName: string;
+  reporterEmail: string;
+  targetType: ReportTargetType | string;
+  targetId: string;
+  targetSummary?: string | null;
+  reasonCode: string;
+  description?: string | null;
+  status: ReportStatus | string;
+  assignedManagerId?: string | null;
+  assignedManagerName?: string | null;
+  createdAt: string;
+  updatedAt?: string | null;
+  resolvedAt?: string | null;
+  rowVersion: string;
+}
+
+export interface ReportEvidenceAttachmentResponse {
+  fileId: string;
+  contentUrl: string;
+  caption?: string | null;
+}
+
+export interface ReportEvidenceResponse {
+  targetType: ReportTargetType | string;
+  targetId: string;
+  title?: string | null;
+  body?: string | null;
+  moderationStatus?: string | null;
+  targetIsDeleted: boolean;
+  authorUserId?: string | null;
+  authorDisplayName?: string | null;
+  coupleId?: string | null;
+  contentCreatedAt?: string | null;
+  images: ReportEvidenceAttachmentResponse[];
+}
+
+export interface ReportNoteResponse {
+  id: string;
+  managerUserId: string;
+  managerDisplayName: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface ManagerReportDetailResponse {
+  id: string;
+  reporterUserId: string;
+  reporterDisplayName: string;
+  reporterEmail: string;
+  targetType: ReportTargetType | string;
+  targetId: string;
+  reasonCode: string;
+  description?: string | null;
+  status: ReportStatus | string;
+  assignedManagerId?: string | null;
+  assignedManagerName?: string | null;
+  resolutionNote?: string | null;
+  resolvedByUserId?: string | null;
+  resolvedByName?: string | null;
+  createdAt: string;
+  updatedAt?: string | null;
+  resolvedAt?: string | null;
+  rowVersion: string;
+  evidence: ReportEvidenceResponse;
+  notes: ReportNoteResponse[];
+}
+
+export interface CreateSupportTicketRequest {
+  subject: string;
+  message: string;
+  priority?: SupportTicketPriority;
+  attachmentFileId?: string | null;
+}
+
+export interface ReplySupportTicketRequest {
+  message: string;
+  attachmentFileId?: string | null;
+}
+
+export interface SupportTicketMessageResponse {
+  id: string;
+  ticketId: string;
+  senderUserId: string;
+  senderDisplayName: string;
+  isStaff: boolean;
+  message: string;
+  attachmentFileId?: string | null;
+  attachmentUrl?: string | null;
+  createdAt: string;
+}
+
+export interface SupportTicketSummaryResponse {
+  id: string;
+  userId: string;
+  userDisplayName: string;
+  userEmail: string;
+  subject: string;
+  status: SupportTicketStatus | string;
+  priority: SupportTicketPriority | string;
+  assignedManagerId?: string | null;
+  assignedManagerName?: string | null;
+  messageCount: number;
+  lastRepliedAt?: string | null;
+  createdAt: string;
+  updatedAt?: string | null;
+  resolvedAt?: string | null;
+  closedAt?: string | null;
+  rowVersion: string;
+}
+
+export interface SupportTicketDetailResponse {
+  id: string;
+  userId: string;
+  userDisplayName: string;
+  userEmail: string;
+  subject: string;
+  status: SupportTicketStatus | string;
+  priority: SupportTicketPriority | string;
+  assignedManagerId?: string | null;
+  assignedManagerName?: string | null;
+  lastRepliedAt?: string | null;
+  createdAt: string;
+  updatedAt?: string | null;
+  resolvedAt?: string | null;
+  closedAt?: string | null;
+  rowVersion: string;
+  messages: SupportTicketMessageResponse[];
+}
+
+export interface ManagerDashboardResponse {
+  pendingReportsCount: number;
+  reviewingReportsCount: number;
+  unassignedReportsCount: number;
+  openTicketsCount: number;
+  inProgressTicketsCount: number;
+  unassignedTicketsCount: number;
+  highPriorityOpenTicketsCount: number;
+  activeFoodCategoriesCount: number;
+  activeMilestoneTemplatesCount: number;
+  urgentReports: ManagerReportSummaryResponse[];
+  urgentTickets: SupportTicketSummaryResponse[];
+}
+
+export interface ManagerFoodCategoryResponse {
+  id: string;
+  code: string;
+  name: string;
+  isActive: boolean;
+  sortOrder: number;
+  referencedFoodItemCount: number;
+  createdAt: string;
+  updatedAt?: string | null;
+}
+
+export interface ManagerMilestoneTemplateResponse {
+  id: string;
+  code: string;
+  name: string;
+  dayNumber?: number | null;
+  monthNumber?: number | null;
+  isActive: boolean;
+  referencedCoupleMilestoneCount: number;
+  createdAt: string;
+}
+
+export interface AdminOverviewResponse {
+  totalUsersCount: number;
+  activeUsersCount: number;
+  lockedUsersCount: number;
+  deletedUsersCount: number;
+  activeCouplesCount: number;
+  pendingAdminDisconnectionsCount: number;
+  openReportsCount: number;
+  openSupportTicketsCount: number;
+  rolesCount: number;
+  auditLogsLast24HoursCount: number;
+}
+
+export interface AdminUserSummaryResponse {
+  id: string;
+  email: string;
+  userName: string;
+  displayName: string;
+  auraId: string;
+  status: 'Active' | 'Locked' | 'Deleted' | string;
+  emailConfirmed: boolean;
+  roles: string[];
+  hasActiveCouple: boolean;
+  activeCoupleId?: string | null;
+  lastLoginAt?: string | null;
+  createdAt: string;
+}
+
+export interface AdminUserDetailResponse {
+  id: string;
+  email: string;
+  userName: string;
+  displayName: string;
+  bio?: string | null;
+  phoneNumber?: string | null;
+  auraId: string;
+  status: 'Active' | 'Locked' | 'Deleted' | string;
+  emailConfirmed: boolean;
+  lockReason?: string | null;
+  lockedAt?: string | null;
+  lockedByUserId?: string | null;
+  lockedByName?: string | null;
+  roles: string[];
+  permissions: string[];
+  activeRefreshTokenCount: number;
+  hasActiveCouple: boolean;
+  activeCoupleId?: string | null;
+  activeCoupleDisplayName?: string | null;
+  partnerUserId?: string | null;
+  partnerDisplayName?: string | null;
+  partnerEmail?: string | null;
+  reportsFiledCount: number;
+  supportTicketsCount: number;
+  lastLoginAt?: string | null;
+  createdAt: string;
+  updatedAt?: string | null;
+  deletedAt?: string | null;
+}
+
+export interface AdminDisconnectionRequestItemResponse {
+  id: string;
+  coupleId: string;
+  coupleDisplayName?: string | null;
+  requestedByUserId: string;
+  requestedByDisplayName: string;
+  requestedByEmail: string;
+  requestReason: string;
+  partnerUserId?: string | null;
+  partnerDisplayName?: string | null;
+  partnerEmail?: string | null;
+  respondedByUserId?: string | null;
+  partnerReason?: string | null;
+  adminReviewedByUserId?: string | null;
+  adminReviewedByName?: string | null;
+  adminDecisionReason?: string | null;
+  status: string;
+  createdAt: string;
+  respondedAt?: string | null;
+  adminReviewedAt?: string | null;
+  partnerDeadlineAt?: string | null;
+  expiresAt?: string | null;
+}
+
+export interface PermissionCatalogItemResponse {
+  id: string;
+  code: string;
+  name: string;
+  groupName: string;
+  description?: string | null;
+}
+
+export interface AdminRoleItemResponse {
+  id: string;
+  code: string;
+  name: string;
+  description?: string | null;
+  isSystemRole: boolean;
+  assignedUserCount: number;
+  permissionCodes: string[];
+  createdAt: string;
+  updatedAt?: string | null;
+}
+
+export interface AdminRolesMatrixResponse {
+  roles: AdminRoleItemResponse[];
+  permissions: PermissionCatalogItemResponse[];
+}
+
+export interface AdminAppSettingResponse {
+  id: string;
+  key: string;
+  value: string;
+  valueType: string;
+  groupName: string;
+  description?: string | null;
+  isSensitive: boolean;
+  updatedAt?: string | null;
+  updatedByUserId?: string | null;
+  updatedByName?: string | null;
+}
+
+export interface AdminAuditLogItemResponse {
+  id: string;
+  actorUserId?: string | null;
+  actorDisplayName?: string | null;
+  actorEmail?: string | null;
+  action: string;
+  entityName: string;
+  entityId?: string | null;
+  oldValueJson?: string | null;
+  newValueJson?: string | null;
+  eventId?: string | null;
+  correlationId?: string | null;
+  requestPath?: string | null;
+  httpMethod?: string | null;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+  createdAt: string;
 }
