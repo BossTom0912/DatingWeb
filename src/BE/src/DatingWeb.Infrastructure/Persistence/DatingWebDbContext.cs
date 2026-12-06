@@ -1,10 +1,20 @@
+using DatingWeb.Application.Common;
 using DatingWeb.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace DatingWeb.Infrastructure.Persistence;
 
 public sealed class DatingWebDbContext : DbContext
 {
+    private static readonly ValueConverter<DateTime, DateTime> UtcDateTimeConverter = new(
+        v => UtcDateTimeHelper.NormalizeUtc(v),
+        v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
+
+    private static readonly ValueConverter<DateTime?, DateTime?> NullableUtcDateTimeConverter = new(
+        v => v.HasValue ? UtcDateTimeHelper.NormalizeUtc(v.Value) : null,
+        v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : null);
+
     public DatingWebDbContext(DbContextOptions<DatingWebDbContext> options)
         : base(options)
     {
@@ -58,6 +68,26 @@ public sealed class DatingWebDbContext : DbContext
     {
         modelBuilder.HasDefaultSchema("app");
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(DatingWebDbContext).Assembly);
+
+        foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+        {
+            foreach (var property in entityType.GetProperties())
+            {
+                if (property.GetValueConverter() is not null)
+                {
+                    continue;
+                }
+
+                if (property.ClrType == typeof(DateTime))
+                {
+                    property.SetValueConverter(UtcDateTimeConverter);
+                }
+                else if (property.ClrType == typeof(DateTime?))
+                {
+                    property.SetValueConverter(NullableUtcDateTimeConverter);
+                }
+            }
+        }
 
         base.OnModelCreating(modelBuilder);
     }

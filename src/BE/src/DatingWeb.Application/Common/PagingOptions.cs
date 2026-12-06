@@ -29,4 +29,27 @@ public sealed class PagingOptions
 
         return null;
     }
+
+    /// <summary>
+    /// Computes a safe 32-bit EF Core Skip offset without overflowing signed 32-bit integer arithmetic.
+    /// Returns false when the requested page starts past totalItems or exceeds int.MaxValue.
+    /// </summary>
+    public static bool TryComputeSkipOffset(int pageNumber, int pageSize, int totalItems, out int skipOffset)
+    {
+        if (pageNumber < 1 || pageSize < 1)
+        {
+            skipOffset = 0;
+            return false;
+        }
+
+        var offsetLong = ((long)pageNumber - 1L) * pageSize;
+        if (offsetLong >= totalItems || offsetLong > int.MaxValue)
+        {
+            skipOffset = 0;
+            return false;
+        }
+
+        skipOffset = (int)offsetLong;
+        return true;
+    }
 }

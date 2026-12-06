@@ -100,39 +100,44 @@ public sealed class CoupleService : ICoupleService
                     select couple;
 
         var totalItems = await query.CountAsync(cancellationToken);
-        var couples = await query.Skip((page - 1) * size).Take(size).ToListAsync(cancellationToken);
+        var couples = await query.ToPagedListAsync(page, size, totalItems, cancellationToken);
 
         var coupleIds = couples.Select(c => c.Id).ToList();
-        var allMembers = await (
-            from member in _dbContext.CoupleMembers.AsNoTracking()
-            join profile in _dbContext.UserProfiles.AsNoTracking() on member.UserId equals profile.UserId
-            join avatarFile in _dbContext.Files.AsNoTracking() on profile.AvatarFileId equals avatarFile.Id into avatarJoin
-            from avatar in avatarJoin.DefaultIfEmpty()
-            where coupleIds.Contains(member.CoupleId)
-            orderby member.MemberRole descending
-            select new
-            {
-                member.CoupleId,
-                MemberResponse = new CurrentCoupleMemberResponse(
-                    member.UserId,
-                    member.Nickname ?? profile.DisplayName,
-                    avatar != null && !avatar.IsDeleted && avatar.Purpose == (byte)FilePurpose.Avatar && avatar.OwnerUserId == member.UserId
-                        ? $"/api/files/{avatar.Id}/content"
-                        : null,
-                    member.MemberRole.ToString())
-            })
-            .ToListAsync(cancellationToken);
+        var membersByCouple = new Dictionary<Guid, CurrentCoupleMemberResponse[]>();
+        if (coupleIds.Count > 0)
+        {
+            var allMembers = await (
+                from member in _dbContext.CoupleMembers.AsNoTracking()
+                join profile in _dbContext.UserProfiles.AsNoTracking() on member.UserId equals profile.UserId
+                join avatarFile in _dbContext.Files.AsNoTracking() on profile.AvatarFileId equals avatarFile.Id into avatarJoin
+                from avatar in avatarJoin.DefaultIfEmpty()
+                where coupleIds.Contains(member.CoupleId)
+                orderby member.MemberRole descending
+                select new
+                {
+                    member.CoupleId,
+                    MemberResponse = new CurrentCoupleMemberResponse(
+                        member.UserId,
+                        member.Nickname ?? profile.DisplayName,
+                        avatar != null && !avatar.IsDeleted && avatar.Purpose == (byte)FilePurpose.Avatar && avatar.OwnerUserId == member.UserId
+                            ? $"/api/files/{avatar.Id}/content"
+                            : null,
+                        member.MemberRole.ToString())
+                })
+                .ToListAsync(cancellationToken);
 
-        var membersByCouple = allMembers
-            .GroupBy(m => m.CoupleId)
-            .ToDictionary(g => g.Key, g => g.Select(m => m.MemberResponse).ToArray());
+            membersByCouple = allMembers
+                .GroupBy(m => m.CoupleId)
+                .ToDictionary(g => g.Key, g => g.Select(m => m.MemberResponse).ToArray());
+        }
 
         var items = new List<CoupleHistorySummaryResponse>(couples.Count);
         foreach (var couple in couples)
         {
-            var endDate = couple.DisconnectedAt.HasValue
-                ? DateOnly.FromDateTime(couple.DisconnectedAt.Value)
-                : DateOnly.FromDateTime(couple.UpdatedAt ?? couple.CreatedAt);
+            var disconnectedAt = UtcDateTimeHelper.NormalizeUtc(couple.DisconnectedAt);
+            var endDate = disconnectedAt.HasValue
+                ? DateOnly.FromDateTime(disconnectedAt.Value)
+                : DateOnly.FromDateTime(UtcDateTimeHelper.NormalizeUtc(couple.UpdatedAt ?? couple.CreatedAt));
             var daysTogether = DaysTogetherCalculator.Calculate(couple.RelationshipStartDate, endDate);
 
             membersByCouple.TryGetValue(couple.Id, out var coupleMembers);
@@ -140,7 +145,7 @@ public sealed class CoupleService : ICoupleService
                 couple.Id,
                 couple.DisplayName,
                 couple.RelationshipStartDate,
-                couple.DisconnectedAt,
+                disconnectedAt,
                 daysTogether,
                 couple.Status.ToString(),
                 coupleMembers ?? []));
@@ -193,15 +198,13 @@ public sealed class CoupleService : ICoupleService
                 member.MemberRole.ToString()))
             .ToArrayAsync(cancellationToken);
 
-        DateOnly endDate;
-        if (couple.Status == CoupleStatus.Disconnected && couple.DisconnectedAt.HasValue)
-        {
-            endDate = DateOnly.FromDateTime(couple.DisconnectedAt.Value);
-        }
-        else
-        {
-            endDate = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
-        }
+        var disconnectedAt = UtcDateTimeHelper.NormalizeUtc(couple.DisconnectedAt);
+        var createdAt = UtcDateTimeHelper.NormalizeUtc(couple.CreatedAt);
+        var endDate = disconnectedAt.HasValue
+            ? DateOnly.FromDateTime(disconnectedAt.Value)
+            : couple.Status == CoupleStatus.Archived
+                ? DateOnly.FromDateTime(UtcDateTimeHelper.NormalizeUtc(couple.UpdatedAt ?? couple.CreatedAt))
+                : DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
 
         var daysTogether = DaysTogetherCalculator.Calculate(couple.RelationshipStartDate, endDate);
 
@@ -209,10 +212,10 @@ public sealed class CoupleService : ICoupleService
             couple.Id,
             couple.DisplayName,
             couple.RelationshipStartDate,
-            couple.DisconnectedAt,
+            disconnectedAt,
             daysTogether,
             couple.Status.ToString(),
-            couple.CreatedAt,
+            createdAt,
             members));
     }
 
@@ -242,14 +245,10 @@ public sealed class CoupleService : ICoupleService
             .OrderByDescending(r => r.CreatedAt);
 
         var totalItems = await query.CountAsync(cancellationToken);
-        var requests = await query.Skip((page - 1) * size).Take(size).ToListAsync(cancellationToken);
+        var requests = await query.ToPagedListAsync(page, size, totalItems, cancellationToken);
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var responses = new List<CoupleDisconnectionRequestResponse>(requests.Count);
-        foreach (var req in requests)
-        {
-            responses.Add(await ToResponseAsync(req, userId, now, cancellationToken));
-        }
+        var responses = await ToResponsesAsync(requests, userId, now, cancellationToken);
 
         return ApplicationResult<PagedResult<CoupleDisconnectionRequestResponse>>.Success(
             PagedResult<CoupleDisconnectionRequestResponse>.Create(responses, page, size, totalItems));
@@ -384,7 +383,8 @@ public sealed class CoupleService : ICoupleService
 
         if (recentAdminReject != null && recentAdminReject.AdminReviewedAt.HasValue)
         {
-            var nextAllowedAt = recentAdminReject.AdminReviewedAt.Value.AddDays(_disconnectionOptions.AdminRejectCooldownDays);
+            var nextAllowedAt = UtcDateTimeHelper.NormalizeUtc(recentAdminReject.AdminReviewedAt.Value)
+                .AddDays(_disconnectionOptions.AdminRejectCooldownDays);
             return ApplicationResult<CoupleDisconnectionRequestResponse>.Failure(
                 ApplicationResultStatus.Conflict,
                 ErrorCodes.CoupleDisconnectionCooldownActive,
@@ -886,11 +886,7 @@ public sealed class CoupleService : ICoupleService
             .ToArrayAsync(cancellationToken);
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var responses = new List<CoupleDisconnectionRequestResponse>(requests.Length);
-        foreach (var request in requests)
-        {
-            responses.Add(await ToResponseAsync(request, Guid.Empty, now, cancellationToken));
-        }
+        var responses = await ToResponsesAsync(requests, Guid.Empty, now, cancellationToken);
         return ApplicationResult<IReadOnlyList<CoupleDisconnectionRequestResponse>>.Success(responses);
     }
 
@@ -1078,20 +1074,35 @@ public sealed class CoupleService : ICoupleService
             invitation.Cancel(now);
 
             var eventId = Guid.NewGuid();
-            if (invitation.ReceiverUserId.HasValue)
+            var dispatchItems = new List<NotificationDispatchItem>();
+            var dataJson = $"{{\"invitationId\":\"{invitation.Id}\"}}";
+
+            if (invitation.ReceiverUserId.HasValue && !memberUserIds.Contains(invitation.ReceiverUserId.Value))
+            {
+                dispatchItems.Add(new NotificationDispatchItem(
+                    invitation.ReceiverUserId.Value,
+                    1,
+                    "Couple invitation cancelled",
+                    "The couple invitation sent to you was cancelled.",
+                    dataJson));
+            }
+
+            if (!memberUserIds.Contains(invitation.SenderUserId))
+            {
+                dispatchItems.Add(new NotificationDispatchItem(
+                    invitation.SenderUserId,
+                    1,
+                    "Couple invitation cancelled",
+                    "Your couple invitation was cancelled because one of the users is no longer available.",
+                    dataJson));
+            }
+
+            if (dispatchItems.Count > 0)
             {
                 await _notificationWriter.StageEventNotificationsAsync(
                     eventId,
                     "Invitation.Cancelled",
-                    new[]
-                    {
-                        new NotificationDispatchItem(
-                            invitation.ReceiverUserId.Value,
-                            1,
-                            "Couple invitation cancelled",
-                            "The couple invitation sent to you was cancelled.",
-                            $"{{\"invitationId\":\"{invitation.Id}\"}}")
-                    },
+                    dispatchItems,
                     cancellationToken);
             }
 
@@ -1141,6 +1152,32 @@ public sealed class CoupleService : ICoupleService
             eventId);
     }
 
+    private async Task<List<CoupleDisconnectionRequestResponse>> ToResponsesAsync(
+        IReadOnlyList<CoupleDisconnectionRequest> requests,
+        Guid currentUserId,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        if (requests.Count == 0)
+        {
+            return new List<CoupleDisconnectionRequestResponse>(0);
+        }
+
+        var requesterIds = requests.Select(r => r.RequestedByUserId).Distinct().ToArray();
+        var displayNamesByUserId = await _dbContext.UserProfiles
+            .AsNoTracking()
+            .Where(profile => requesterIds.Contains(profile.UserId))
+            .ToDictionaryAsync(profile => profile.UserId, profile => profile.DisplayName, cancellationToken);
+
+        return requests
+            .Select(req => MapDisconnectionRequestResponse(
+                req,
+                displayNamesByUserId.TryGetValue(req.RequestedByUserId, out var name) ? name : string.Empty,
+                currentUserId,
+                now))
+            .ToList();
+    }
+
     private async Task<CoupleDisconnectionRequestResponse> ToResponseAsync(
         CoupleDisconnectionRequest request,
         Guid currentUserId,
@@ -1152,15 +1189,30 @@ public sealed class CoupleService : ICoupleService
             .Select(profile => profile.DisplayName)
             .FirstOrDefaultAsync(cancellationToken) ?? string.Empty;
 
-        var canWithdraw = request.RequestedByUserId == currentUserId && request.IsUnresolved;
+        return MapDisconnectionRequestResponse(request, requesterDisplayName, currentUserId, now);
+    }
+
+    private CoupleDisconnectionRequestResponse MapDisconnectionRequestResponse(
+        CoupleDisconnectionRequest request,
+        string requesterDisplayName,
+        Guid currentUserId,
+        DateTime now)
+    {
+        var isNotExpired = !request.ExpiresAt.HasValue || now < request.ExpiresAt.Value;
+        var canWithdraw = request.RequestedByUserId == currentUserId
+            && request.IsUnresolved
+            && isNotExpired;
         var canEscalate = request.RequestedByUserId == currentUserId
+            && isNotExpired
             && (request.Status == CoupleDisconnectionRequestStatus.PartnerRejected
                 || (request.Status == CoupleDisconnectionRequestStatus.PendingPartnerApproval
                     && (request.PartnerDeadlineAt.HasValue
                         ? now >= request.PartnerDeadlineAt.Value
                         : request.CreatedAt <= now.AddHours(-_disconnectionOptions.PartnerResponseHours))));
 
-        var expiresAt = request.Status == CoupleDisconnectionRequestStatus.PendingAdminReview ? null : request.ExpiresAt;
+        var expiresAt = request.Status == CoupleDisconnectionRequestStatus.PendingAdminReview
+            ? null
+            : UtcDateTimeHelper.NormalizeUtc(request.ExpiresAt);
         var rowVersion = request.RowVersion != null && request.RowVersion.Length > 0 ? Convert.ToBase64String(request.RowVersion) : null;
 
         return new CoupleDisconnectionRequestResponse(
@@ -1174,10 +1226,10 @@ public sealed class CoupleService : ICoupleService
             request.AdminReviewedByUserId,
             request.AdminDecisionReason,
             request.Status.ToString(),
-            request.CreatedAt,
-            request.RespondedAt,
-            request.AdminReviewedAt,
-            request.PartnerDeadlineAt,
+            UtcDateTimeHelper.NormalizeUtc(request.CreatedAt),
+            UtcDateTimeHelper.NormalizeUtc(request.RespondedAt),
+            UtcDateTimeHelper.NormalizeUtc(request.AdminReviewedAt),
+            UtcDateTimeHelper.NormalizeUtc(request.PartnerDeadlineAt),
             expiresAt,
             canWithdraw,
             canEscalate,
@@ -1596,7 +1648,7 @@ public sealed class CoupleService : ICoupleService
             }
         }
 
-        var pendingSync = await (
+        var pendingSyncRow = await (
             from req in _dbContext.CoupleHeroSyncRequests.AsNoTracking()
             join file in _dbContext.Files.AsNoTracking() on req.FileId equals file.Id
             join proposerUser in _dbContext.Users.AsNoTracking() on req.ProposedByUserId equals proposerUser.Id
@@ -1607,16 +1659,29 @@ public sealed class CoupleService : ICoupleService
                 && !file.IsDeleted
                 && file.Purpose == (byte)FilePurpose.CoupleHeroBackground
             orderby req.CreatedAt descending
-            select new DashboardHeroSyncRequestResponse(
+            select new
+            {
                 req.Id,
                 req.ProposedByUserId,
-                proposer != null ? proposer.DisplayName : proposerUser.UserName,
+                ProposedByDisplayName = proposer != null ? proposer.DisplayName : proposerUser.UserName,
                 req.TargetUserId,
                 req.FileId,
-                $"/api/files/{req.FileId}/content",
-                req.Status.ToString(),
-                req.CreatedAt))
+                req.Status,
+                req.CreatedAt
+            })
             .FirstOrDefaultAsync(cancellationToken);
+
+        var pendingSync = pendingSyncRow is null
+            ? null
+            : new DashboardHeroSyncRequestResponse(
+                pendingSyncRow.Id,
+                pendingSyncRow.ProposedByUserId,
+                pendingSyncRow.ProposedByDisplayName,
+                pendingSyncRow.TargetUserId,
+                pendingSyncRow.FileId,
+                $"/api/files/{pendingSyncRow.FileId}/content",
+                pendingSyncRow.Status.ToString(),
+                UtcDateTimeHelper.NormalizeUtc(pendingSyncRow.CreatedAt));
 
         return new CoupleHeroBackgroundStateResponse(heroUrl, pendingSync);
     }

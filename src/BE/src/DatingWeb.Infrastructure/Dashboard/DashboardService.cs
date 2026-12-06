@@ -205,7 +205,7 @@ public sealed class DashboardService : IDashboardService
             }
         }
 
-        var pendingHeroSync = await (
+        var pendingHeroSyncRow = await (
             from req in _dbContext.CoupleHeroSyncRequests.AsNoTracking()
             join file in _dbContext.Files.AsNoTracking() on req.FileId equals file.Id
             join proposerUser in _dbContext.Users.AsNoTracking() on req.ProposedByUserId equals proposerUser.Id
@@ -216,16 +216,29 @@ public sealed class DashboardService : IDashboardService
                 && !file.IsDeleted
                 && file.Purpose == (byte)FilePurpose.CoupleHeroBackground
             orderby req.CreatedAt descending
-            select new DashboardHeroSyncRequestResponse(
+            select new
+            {
                 req.Id,
                 req.ProposedByUserId,
-                proposer != null ? proposer.DisplayName : proposerUser.UserName,
+                ProposedByDisplayName = proposer != null ? proposer.DisplayName : proposerUser.UserName,
                 req.TargetUserId,
                 req.FileId,
-                $"/api/files/{req.FileId}/content",
-                req.Status.ToString(),
-                req.CreatedAt))
+                req.Status,
+                req.CreatedAt
+            })
             .FirstOrDefaultAsync(cancellationToken);
+
+        var pendingHeroSync = pendingHeroSyncRow is null
+            ? null
+            : new DashboardHeroSyncRequestResponse(
+                pendingHeroSyncRow.Id,
+                pendingHeroSyncRow.ProposedByUserId,
+                pendingHeroSyncRow.ProposedByDisplayName,
+                pendingHeroSyncRow.TargetUserId,
+                pendingHeroSyncRow.FileId,
+                $"/api/files/{pendingHeroSyncRow.FileId}/content",
+                pendingHeroSyncRow.Status.ToString(),
+                UtcDateTimeHelper.NormalizeUtc(pendingHeroSyncRow.CreatedAt));
 
         return ApplicationResult<DashboardResponse>.Success(
             new DashboardResponse(

@@ -1,10 +1,12 @@
 using System.Data;
+using System.Text.Json;
 using DatingWeb.Application.Common;
 using DatingWeb.Application.CoupleInvitations;
 using DatingWeb.Contracts.Common;
 using DatingWeb.Contracts.CoupleInvitations;
 using DatingWeb.Domain.Entities;
 using DatingWeb.Domain.Enums;
+using DatingWeb.Infrastructure.Common;
 using DatingWeb.Infrastructure.Persistence;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -49,6 +51,38 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
                 nameof(SendCoupleInvitationRequest.ReceiverAuraId));
         }
 
+        var normalizedMessage = string.IsNullOrWhiteSpace(request.Message) ? null : request.Message.Trim();
+        if (normalizedMessage is not null && normalizedMessage.Length > CoupleInvitation.MaxMessageLength)
+        {
+            return ApplicationResult<CoupleInvitationSummaryResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                ErrorCodes.ValidationMaxLength,
+                $"Invitation message cannot exceed {CoupleInvitation.MaxMessageLength} characters.",
+                nameof(SendCoupleInvitationRequest.Message));
+        }
+
+        var senderUser = await _dbContext.Users
+            .AsNoTracking()
+            .Where(u => u.Id == senderUserId && !u.IsDeleted)
+            .Select(u => new { u.Id, u.Status })
+            .SingleOrDefaultAsync(cancellationToken);
+
+        if (senderUser is null)
+        {
+            return ApplicationResult<CoupleInvitationSummaryResponse>.Failure(
+                ApplicationResultStatus.Unauthorized,
+                ErrorCodes.AuthUserDeleted,
+                "Sender account was not found.");
+        }
+
+        if (senderUser.Status != UserStatus.Active)
+        {
+            return ApplicationResult<CoupleInvitationSummaryResponse>.Failure(
+                ApplicationResultStatus.Unauthorized,
+                ErrorCodes.AuthUserLocked,
+                "Sender account is locked.");
+        }
+
         var senderProfile = await _dbContext.UserProfiles
             .AsNoTracking()
             .SingleOrDefaultAsync(profile => profile.UserId == senderUserId, cancellationToken);
@@ -62,9 +96,14 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
         }
 
         var receiverAuraId = NormalizeAuraId(request.ReceiverAuraId);
-        var receiverProfile = await _dbContext.UserProfiles
-            .AsNoTracking()
-            .SingleOrDefaultAsync(profile => profile.AuraId == receiverAuraId, cancellationToken);
+        var receiverProfile = await (
+            from profile in _dbContext.UserProfiles.AsNoTracking()
+            join user in _dbContext.Users.AsNoTracking() on profile.UserId equals user.Id
+            where profile.AuraId == receiverAuraId
+                && !user.IsDeleted
+                && user.Status == UserStatus.Active
+            select profile)
+            .SingleOrDefaultAsync(cancellationToken);
 
         if (receiverProfile is null)
         {
@@ -107,6 +146,42 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
         // G02-L2-F02: Lock user pair in stable canonical order to serialize concurrent sends
         await AcquireUserPairLocksAsync(senderUserId, receiverProfile.UserId, cancellationToken);
 
+        // Re-verify both users remain active and unpaired under the pair lock to eliminate TOCTOU races
+        var lockedSenderActive = await _dbContext.Users
+            .AsNoTracking()
+            .AnyAsync(u => u.Id == senderUserId && !u.IsDeleted && u.Status == UserStatus.Active, cancellationToken);
+        if (!lockedSenderActive)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return ApplicationResult<CoupleInvitationSummaryResponse>.Failure(
+                ApplicationResultStatus.Unauthorized,
+                ErrorCodes.AuthUserLocked,
+                "Sender account is inactive.");
+        }
+
+        var lockedReceiverActive = await _dbContext.Users
+            .AsNoTracking()
+            .AnyAsync(u => u.Id == receiverProfile.UserId && !u.IsDeleted && u.Status == UserStatus.Active, cancellationToken);
+        if (!lockedReceiverActive)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return ApplicationResult<CoupleInvitationSummaryResponse>.Failure(
+                ApplicationResultStatus.NotFound,
+                ErrorCodes.ProfileAuraIdNotFound,
+                "Receiver Aura ID was not found.",
+                nameof(SendCoupleInvitationRequest.ReceiverAuraId));
+        }
+
+        if (await HasActiveCoupleAsync(senderUserId, cancellationToken)
+            || await HasActiveCoupleAsync(receiverProfile.UserId, cancellationToken))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return ApplicationResult<CoupleInvitationSummaryResponse>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.CoupleAlreadyActive,
+                "Sender or receiver already has an active couple.");
+        }
+
         var now = _timeProvider.GetUtcNow().UtcDateTime;
 
         // G02-03: Normalize related expired Pending invitations before checking duplicate / inserting
@@ -136,6 +211,7 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
 
         if (duplicateExists)
         {
+            await transaction.RollbackAsync(cancellationToken);
             return ApplicationResult<CoupleInvitationSummaryResponse>.Failure(
                 ApplicationResultStatus.Conflict,
                 ErrorCodes.InvitationAlreadyPending,
@@ -151,6 +227,7 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
 
         if (reverseExists)
         {
+            await transaction.RollbackAsync(cancellationToken);
             return ApplicationResult<CoupleInvitationSummaryResponse>.Failure(
                 ApplicationResultStatus.Conflict,
                 ErrorCodes.InvitationReversePendingExists,
@@ -162,7 +239,8 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
             receiverProfile.UserId,
             receiverAuraId,
             now.AddDays(expiryDays.Value),
-            now);
+            now,
+            normalizedMessage);
 
         _dbContext.CoupleInvitations.Add(invitation);
 
@@ -179,7 +257,7 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
                         1,
                         "New couple invitation",
                         $"{senderProfile.DisplayName} sent you a couple invitation.",
-                        $"{{\"invitationId\":\"{invitation.Id}\"}}")
+                        JsonSerializer.Serialize(new { invitationId = invitation.Id, message = normalizedMessage }))
                 },
                 cancellationToken);
         }
@@ -192,7 +270,7 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
                 "CoupleInvitation",
                 invitation.Id,
                 null,
-                System.Text.Json.JsonSerializer.Serialize(new { ReceiverUserId = receiverProfile.UserId, ReceiverAuraId = receiverAuraId }),
+                JsonSerializer.Serialize(new { ReceiverUserId = receiverProfile.UserId, ReceiverAuraId = receiverAuraId, Message = normalizedMessage }),
                 eventId);
         }
 
@@ -295,18 +373,28 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
         }
 
         var totalItems = await invitations.CountAsync(cancellationToken);
-        var invitationIds = await invitations
+        var pagedInvitations = await invitations
             .OrderByDescending(invitation => invitation.CreatedAt)
-            .Skip((pageNumber - 1) * pageSize)
-            .Take(pageSize)
-            .Select(invitation => invitation.Id)
-            .ToArrayAsync(cancellationToken);
+            .ThenByDescending(invitation => invitation.Id)
+            .ToPagedListAsync(pageNumber, pageSize, totalItems, cancellationToken);
 
-        var summaries = new List<CoupleInvitationSummaryResponse>(invitationIds.Length);
-        foreach (var invitationId in invitationIds)
-        {
-            summaries.Add(await BuildSummaryAsync(invitationId, cancellationToken));
-        }
+        var participantUserIds = pagedInvitations
+            .SelectMany(i => i.ReceiverUserId.HasValue
+                ? new[] { i.SenderUserId, i.ReceiverUserId.Value }
+                : new[] { i.SenderUserId })
+            .Distinct()
+            .ToArray();
+
+        var displayNamesByUserId = participantUserIds.Length == 0
+            ? new Dictionary<Guid, string>()
+            : await _dbContext.UserProfiles
+                .AsNoTracking()
+                .Where(profile => participantUserIds.Contains(profile.UserId))
+                .ToDictionaryAsync(profile => profile.UserId, profile => profile.DisplayName, cancellationToken);
+
+        var summaries = pagedInvitations
+            .Select(invitation => MapSummary(invitation, displayNamesByUserId, now))
+            .ToList();
 
         return ApplicationResult<PagedResult<CoupleInvitationSummaryResponse>>.Success(
             PagedResult<CoupleInvitationSummaryResponse>.Create(summaries, pageNumber, pageSize, totalItems));
@@ -494,6 +582,23 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
             [RealtimeCoupleEvents.CoupleStateChanged, RealtimeCoupleEvents.InvitationChanged, RealtimeCoupleEvents.NotificationChanged],
             new { coupleId = couple.Id, invitationId = invitation.Id },
             CancellationToken.None);
+
+        var thirdPartyUserIds = otherPendingInvitations
+            .SelectMany(other => other.ReceiverUserId.HasValue
+                ? new[] { other.SenderUserId, other.ReceiverUserId.Value }
+                : new[] { other.SenderUserId })
+            .Where(id => id != invitation.SenderUserId && id != receiverUserId)
+            .Distinct()
+            .ToArray();
+
+        if (thirdPartyUserIds.Length > 0)
+        {
+            await _realtimeNotifier.NotifyEventsAsync(
+                thirdPartyUserIds,
+                [RealtimeCoupleEvents.InvitationChanged, RealtimeCoupleEvents.NotificationChanged],
+                new { coupleId = couple.Id, invitationId = invitation.Id },
+                CancellationToken.None);
+        }
 
         return ApplicationResult<CoupleSummaryResponse>.Success(
             new CoupleSummaryResponse(
@@ -793,31 +898,50 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
     {
         var now = _timeProvider.GetUtcNow().UtcDateTime;
 
-        return await (
-            from invitation in _dbContext.CoupleInvitations.AsNoTracking()
-            where invitation.Id == invitationId
-            select new CoupleInvitationSummaryResponse(
-                invitation.Id,
-                invitation.SenderUserId,
-                _dbContext.UserProfiles
-                    .Where(profile => profile.UserId == invitation.SenderUserId)
-                    .Select(profile => profile.DisplayName)
-                    .FirstOrDefault(),
-                invitation.ReceiverUserId,
-                invitation.ReceiverAuraId,
-                invitation.ReceiverUserId == null
-                    ? null
-                    : _dbContext.UserProfiles
-                        .Where(profile => profile.UserId == invitation.ReceiverUserId)
-                        .Select(profile => profile.DisplayName)
-                        .FirstOrDefault(),
-                (invitation.Status == CoupleInvitationStatus.Pending && invitation.ExpiresAt <= now)
-                    ? CoupleInvitationStatus.Expired.ToString()
-                    : invitation.Status.ToString(),
-                invitation.ExpiresAt,
-                invitation.RespondedAt,
-                invitation.CreatedAt))
-            .SingleAsync(cancellationToken);
+        var invitation = await _dbContext.CoupleInvitations
+            .AsNoTracking()
+            .SingleAsync(candidate => candidate.Id == invitationId, cancellationToken);
+
+        var userIds = invitation.ReceiverUserId.HasValue
+            ? new[] { invitation.SenderUserId, invitation.ReceiverUserId.Value }
+            : new[] { invitation.SenderUserId };
+
+        var displayNamesByUserId = await _dbContext.UserProfiles
+            .AsNoTracking()
+            .Where(profile => userIds.Contains(profile.UserId))
+            .ToDictionaryAsync(profile => profile.UserId, profile => profile.DisplayName, cancellationToken);
+
+        return MapSummary(invitation, displayNamesByUserId, now);
+    }
+
+    private static CoupleInvitationSummaryResponse MapSummary(
+        CoupleInvitation invitation,
+        IReadOnlyDictionary<Guid, string> displayNamesByUserId,
+        DateTime now)
+    {
+        displayNamesByUserId.TryGetValue(invitation.SenderUserId, out var senderDisplayName);
+        string? receiverDisplayName = null;
+        if (invitation.ReceiverUserId.HasValue)
+        {
+            displayNamesByUserId.TryGetValue(invitation.ReceiverUserId.Value, out receiverDisplayName);
+        }
+
+        var status = (invitation.Status == CoupleInvitationStatus.Pending && invitation.ExpiresAt <= now)
+            ? CoupleInvitationStatus.Expired.ToString()
+            : invitation.Status.ToString();
+
+        return new CoupleInvitationSummaryResponse(
+            invitation.Id,
+            invitation.SenderUserId,
+            senderDisplayName,
+            invitation.ReceiverUserId,
+            invitation.ReceiverAuraId,
+            receiverDisplayName,
+            status,
+            UtcDateTimeHelper.NormalizeUtc(invitation.ExpiresAt),
+            UtcDateTimeHelper.NormalizeUtc(invitation.RespondedAt),
+            UtcDateTimeHelper.NormalizeUtc(invitation.CreatedAt),
+            invitation.Message);
     }
 
     private static string NormalizeAuraId(string auraId)
@@ -894,21 +1018,39 @@ public sealed class CoupleInvitationService : ICoupleInvitationService
         invitation.Cancel(now);
         var eventId = Guid.NewGuid();
 
-        if (_notificationWriter != null && invitation.ReceiverUserId.HasValue)
+        if (_notificationWriter != null)
         {
-            await _notificationWriter.StageEventNotificationsAsync(
-                eventId,
-                "Invitation.Cancelled",
-                new[]
-                {
-                    new NotificationDispatchItem(
-                        invitation.ReceiverUserId.Value,
-                        1,
-                        "Couple invitation cancelled",
-                        "The couple invitation sent to you was cancelled.",
-                        $"{{\"invitationId\":\"{invitation.Id}\"}}")
-                },
-                cancellationToken);
+            var dataJson = JsonSerializer.Serialize(new { invitationId = invitation.Id });
+            var dispatchItems = new List<NotificationDispatchItem>();
+
+            if (invitation.ReceiverUserId.HasValue && invitation.ReceiverUserId.Value != actorUserId)
+            {
+                dispatchItems.Add(new NotificationDispatchItem(
+                    invitation.ReceiverUserId.Value,
+                    1,
+                    "Couple invitation cancelled",
+                    "The couple invitation sent to you was cancelled.",
+                    dataJson));
+            }
+
+            if (invitation.SenderUserId != actorUserId)
+            {
+                dispatchItems.Add(new NotificationDispatchItem(
+                    invitation.SenderUserId,
+                    1,
+                    "Couple invitation cancelled",
+                    "Your couple invitation was cancelled because one of the users is now paired.",
+                    dataJson));
+            }
+
+            if (dispatchItems.Count > 0)
+            {
+                await _notificationWriter.StageEventNotificationsAsync(
+                    eventId,
+                    "Invitation.Cancelled",
+                    dispatchItems,
+                    cancellationToken);
+            }
         }
 
         if (_auditWriter != null)

@@ -422,6 +422,16 @@ public sealed class PiggyBankService : IPiggyBankService
                             "currencyCode");
                     }
 
+                    var allowExistingOverTarget = _options.AllowOverTargetContribution && input.TargetAmount == goal.TargetAmount;
+                    if (input.TargetAmount < goal.CurrentAmount && !allowExistingOverTarget)
+                    {
+                        return ApplicationResult<PiggyBankGoalDetailResponse>.Failure(
+                            ApplicationResultStatus.Conflict,
+                            ErrorCodes.PiggyTargetBelowCurrentAmount,
+                            "Goal target amount cannot be lower than the current saved amount.",
+                            "targetAmount");
+                    }
+
                     var oldSnapshot = SerializeGoalAuditSnapshot(goal);
                     var now = _timeProvider.GetUtcNow().UtcDateTime;
 
@@ -431,7 +441,9 @@ public sealed class PiggyBankService : IPiggyBankService
                         nextCurrencyCode,
                         request.TargetDate,
                         hasTransactions: transactionCount > 0,
-                        now);
+                        now,
+                        allowReopenCompletedGoal: false,
+                        allowTargetBelowCurrentAmount: allowExistingOverTarget);
 
                     _dbContext.Entry(goal).Property(g => g.UpdatedAt).IsModified = true;
                     _dbContext.Entry(goal).Property(g => g.RowVersion).OriginalValue = expectedRowVersionBytes;
@@ -697,19 +709,7 @@ public sealed class PiggyBankService : IPiggyBankService
         var ascending = string.Equals(sortDirection, "asc", StringComparison.OrdinalIgnoreCase);
         txQuery = ApplyTransactionSorting(txQuery, sortBy, ascending);
 
-        var offsetLong = ((long)query.PageNumber - 1L) * query.PageSize;
-        IReadOnlyList<PiggyBankTransaction> pagedTransactions;
-        if (offsetLong >= totalItems || offsetLong > int.MaxValue)
-        {
-            pagedTransactions = Array.Empty<PiggyBankTransaction>();
-        }
-        else
-        {
-            pagedTransactions = await txQuery
-                .Skip((int)offsetLong)
-                .Take(query.PageSize)
-                .ToListAsync(cancellationToken);
-        }
+        var pagedTransactions = await txQuery.ToPagedListAsync(query.PageNumber, query.PageSize, totalItems, cancellationToken);
 
         var actorIds = pagedTransactions.Select(t => t.UserId).Distinct().ToArray();
         var displayNamesByUserId = actorIds.Length == 0
@@ -880,7 +880,8 @@ public sealed class PiggyBankService : IPiggyBankService
                         && signedDelta < 0m)
                     {
                         var linkedPlanStatus = await LoadLinkedDatePlanInfoAsync(goal.DatePlanId, ct);
-                        if (linkedPlanStatus is { Status: DatePlanStatus.Cancelled })
+                        if (linkedPlanStatus is { Status: DatePlanStatus.Cancelled }
+                            || linkedPlanStatus is { Status: DatePlanStatus.Archived, CancelledAt: not null })
                         {
                             allowCompletedGoalTransaction = true;
                         }
@@ -1475,7 +1476,7 @@ public sealed class PiggyBankService : IPiggyBankService
     private static bool IsActiveSyncPlanStatus(DatePlanStatus status)
         => status is DatePlanStatus.Draft or DatePlanStatus.Planned;
 
-    private async Task<(string Title, DatePlanStatus Status)?> LoadLinkedDatePlanInfoAsync(
+    private async Task<(string Title, DatePlanStatus Status, DateTime? CancelledAt)?> LoadLinkedDatePlanInfoAsync(
         Guid? datePlanId,
         CancellationToken cancellationToken)
     {
@@ -1487,10 +1488,10 @@ public sealed class PiggyBankService : IPiggyBankService
         var planInfo = await _dbContext.DatePlans
             .AsNoTracking()
             .Where(p => p.Id == datePlanId.Value && !p.IsDeleted)
-            .Select(p => new { p.Title, p.Status })
+            .Select(p => new { p.Title, p.Status, p.CancelledAt })
             .FirstOrDefaultAsync(cancellationToken);
 
-        return planInfo is null ? null : (planInfo.Title, planInfo.Status);
+        return planInfo is null ? null : (planInfo.Title, planInfo.Status, UtcDateTimeHelper.NormalizeUtc(planInfo.CancelledAt));
     }
 
     private async Task NotifyPiggyBankChangedAsync(Guid coupleId, string action, Guid goalId)
@@ -1538,7 +1539,7 @@ public sealed class PiggyBankService : IPiggyBankService
     private static PiggyBankGoalDetailResponse ToGoalDetailResponse(
         PiggyBankGoal goal,
         int transactionCount,
-        (string Title, DatePlanStatus Status)? linkedPlanInfo = null)
+        (string Title, DatePlanStatus Status, DateTime? CancelledAt)? linkedPlanInfo = null)
     {
         return new PiggyBankGoalDetailResponse(
             goal.Id,
@@ -1557,7 +1558,8 @@ public sealed class PiggyBankService : IPiggyBankService
             EncodeRowVersion(goal.RowVersion),
             goal.DatePlanId,
             linkedPlanInfo?.Title,
-            linkedPlanInfo?.Status.ToString());
+            linkedPlanInfo?.Status.ToString(),
+            NormalizeUtc(linkedPlanInfo?.CancelledAt));
     }
 
     private static PiggyBankTransactionResponse ToTransactionResponse(
@@ -1654,19 +1656,7 @@ public sealed class PiggyBankService : IPiggyBankService
         return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
     }
 
-    private static DateTime NormalizeUtc(DateTime value)
-    {
-        return value.Kind switch
-        {
-            DateTimeKind.Utc => value,
-            DateTimeKind.Unspecified => DateTime.SpecifyKind(value, DateTimeKind.Utc),
-            DateTimeKind.Local => value.ToUniversalTime(),
-            _ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
-        };
-    }
+    private static DateTime NormalizeUtc(DateTime value) => UtcDateTimeHelper.NormalizeUtc(value);
 
-    private static DateTime? NormalizeUtc(DateTime? value)
-    {
-        return value.HasValue ? NormalizeUtc(value.Value) : null;
-    }
+    private static DateTime? NormalizeUtc(DateTime? value) => UtcDateTimeHelper.NormalizeUtc(value);
 }
