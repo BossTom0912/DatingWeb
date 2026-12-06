@@ -122,6 +122,7 @@ export interface CoupleInvitationSummaryResponse {
   expiresAt: string;
   respondedAt?: string | null;
   createdAt: string;
+  message?: string | null;
 }
 
 export interface CoupleSummaryResponse {
@@ -577,6 +578,7 @@ export interface PiggyBankGoalSummaryResponse {
   datePlanId?: string | null;
   datePlanTitle?: string | null;
   datePlanStatus?: string | null;
+  datePlanCancelledAt?: string | null;
 }
 
 export interface PiggyBankGoalDetailResponse {
@@ -597,6 +599,7 @@ export interface PiggyBankGoalDetailResponse {
   datePlanId?: string | null;
   datePlanTitle?: string | null;
   datePlanStatus?: string | null;
+  datePlanCancelledAt?: string | null;
 }
 
 export interface CreatePiggyBankGoalRequest {

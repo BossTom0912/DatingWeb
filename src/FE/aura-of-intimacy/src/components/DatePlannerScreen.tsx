@@ -25,7 +25,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { DatePlanner, Couple } from '../types';
-import { datePlansApi, filesApi } from '../api/endpoints';
+import { datePlansApi, filesApi, piggyBankApi } from '../api/endpoints';
 import { realtimeClient } from '../api/realtimeClient';
 import {
   DATE_PLAN_STATUS_LABELS,
@@ -36,6 +36,7 @@ import {
 } from '../api/adapters';
 import { sessionManager } from '../api/sessionManager';
 import {
+  ApiRequestError,
   DatePlanActivityResponse,
   DatePlanDetailResponse,
   DatePlanDiaryNoteResponse,
@@ -44,6 +45,7 @@ import {
   DiaryVisibility,
 } from '../api/types';
 import {
+  DEFAULT_TIMEZONE,
   extractTimeInputFromUtc,
   formatDateOnlyDisplay,
   formatTimeShort,
@@ -54,6 +56,23 @@ import {
 } from '../utils/dateTime';
 import AuthImage from './AuthImage';
 
+const DATE_PLAN_PAGE_SIZE = 20;
+
+function mergeUniquePlansById(
+  existing: DatePlanSummaryResponse[],
+  incoming: DatePlanSummaryResponse[],
+): DatePlanSummaryResponse[] {
+  const seen = new Set(existing.map((p) => p.id));
+  const merged = [...existing];
+  for (const item of incoming) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
 interface DatePlannerScreenProps {
   couple: Couple;
   isDemoMode: boolean;
@@ -62,6 +81,7 @@ interface DatePlannerScreenProps {
   currentUserId: string | null;
   contextGeneration: number;
   initialSelectedPlanId?: string | null;
+  onConsumeFocusedPlan?: () => void;
   onPlansChanged?: () => void;
   onOpenPiggyGoal?: (goalId: string) => void;
   // Demo mode props
@@ -77,6 +97,7 @@ export default function DatePlannerScreen({
   currentUserId,
   contextGeneration,
   initialSelectedPlanId,
+  onConsumeFocusedPlan,
   onPlansChanged,
   onOpenPiggyGoal,
   plannerData,
@@ -84,6 +105,10 @@ export default function DatePlannerScreen({
 }: DatePlannerScreenProps) {
   // Server state (authenticated mode)
   const [plans, setPlans] = useState<DatePlanSummaryResponse[]>([]);
+  const [plansPage, setPlansPage] = useState(1);
+  const [plansHasNext, setPlansHasNext] = useState(false);
+  const [plansTotal, setPlansTotal] = useState(0);
+  const [isLoadingMorePlans, setIsLoadingMorePlans] = useState(false);
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
   const [selectedPlan, setSelectedPlan] = useState<DatePlanDetailResponse | null>(null);
   const [statusFilter, setStatusFilter] = useState<'ALL' | DatePlanStatus>('ALL');
@@ -109,6 +134,12 @@ export default function DatePlannerScreen({
   const [planCoverFileId, setPlanCoverFileId] = useState<string | null>(null);
   const [planCoverPreviewUrl, setPlanCoverPreviewUrl] = useState<string | null>(null);
   const [isUploadingCover, setIsUploadingCover] = useState(false);
+  const [linkedGoalLockInfo, setLinkedGoalLockInfo] = useState<{
+    isCurrencyLocked: boolean;
+    transactionCount: number;
+    currentAmount: number;
+    currencyCode: string;
+  } | null>(null);
 
   // Activity Form
   const [showActivityForm, setShowActivityForm] = useState(false);
@@ -134,18 +165,36 @@ export default function DatePlannerScreen({
   const canWriteCouple = isDemoMode || (couple.isConnected && !isReadOnlyHistory);
   const contextKey = `plan-${contextGeneration}-${selectedCoupleId ?? 'active'}`;
 
+  const prevSearchRef = React.useRef(searchQuery);
+  const lastLoadedFilterSigRef = React.useRef<string | null>(null);
+  const onConsumeFocusedPlanRef = React.useRef(onConsumeFocusedPlan);
+  onConsumeFocusedPlanRef.current = onConsumeFocusedPlan;
+  const selectedPlanIdRef = React.useRef(selectedPlanId);
+  selectedPlanIdRef.current = selectedPlanId;
+  const plansPageRef = React.useRef(plansPage);
+  plansPageRef.current = plansPage;
+  const editingPlanIdRef = React.useRef(editingPlanId);
+  editingPlanIdRef.current = editingPlanId;
+
   useEffect(() => {
     setPlans([]);
+    setPlansPage(1);
+    setPlansHasNext(false);
+    setPlansTotal(0);
     setSelectedPlanId(null);
     setSelectedPlan(null);
     setError(null);
     setModalError(null);
     setIsPlanModalOpen(false);
+    setEditingPlanId(null);
+    setLinkedGoalLockInfo(null);
     setShowActivityForm(false);
     setEditingActivityId(null);
     setEditingChecklistId(null);
     setEditingDiaryId(null);
     setDiaryText('');
+    prevSearchRef.current = '';
+    lastLoadedFilterSigRef.current = null;
   }, [contextGeneration, selectedCoupleId]);
 
   const loadPlanDetail = async (planId: string) => {
@@ -154,12 +203,18 @@ export default function DatePlannerScreen({
     setError(null);
     try {
       const detail = await datePlansApi.getById(planId);
-      if (gen !== sessionManager.getGeneration()) return;
+      if (gen !== sessionManager.getGeneration()) return null;
       setSelectedPlan(detail);
       setSelectedPlanId(detail.id);
+      return detail;
     } catch (err) {
-      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
+      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return null;
+      if (err instanceof ApiRequestError && err.status === 404) {
+        setSelectedPlan(null);
+        setSelectedPlanId(null);
+      }
       setError(formatApiErrorMessage(err, 'Không thể tải chi tiết kế hoạch hẹn hò.'));
+      return null;
     } finally {
       if (gen === sessionManager.getGeneration()) {
         setIsLoadingDetail(false);
@@ -167,44 +222,89 @@ export default function DatePlannerScreen({
     }
   };
 
-  const loadPlans = async (preferPlanId?: string) => {
+  const loadPlans = async (
+    preferPlanId?: string,
+    pageCountToLoad = 1,
+    appendPage = false,
+    consumeFocusId?: string | null,
+    isCancelled: () => boolean = () => false,
+  ) => {
     if (!canQueryServer) return;
     const gen = sessionManager.getGeneration();
-    setIsLoadingList(true);
+    if (appendPage) {
+      setIsLoadingMorePlans(true);
+    } else {
+      setIsLoadingList(true);
+    }
     setError(null);
     try {
-      const result = await datePlansApi.list({
-        pageNumber: 1,
-        pageSize: 50,
+      const listParams = {
+        pageSize: DATE_PLAN_PAGE_SIZE,
         status: statusFilter === 'ALL' ? undefined : statusFilter,
         includeArchived: statusFilter === 'Archived' ? true : includeArchived,
         search: searchQuery.trim() || undefined,
         coupleId: selectedCoupleId ?? undefined,
-        sortBy: 'plannedAt',
-        sortDirection: 'desc',
-      });
-      if (gen !== sessionManager.getGeneration()) return;
-      setPlans(result.items);
+        sortBy: 'plannedAt' as const,
+        sortDirection: 'desc' as const,
+      };
 
-      if (result.items.length === 0) {
+      if (appendPage) {
+        const result = await datePlansApi.list({
+          ...listParams,
+          pageNumber: pageCountToLoad,
+        });
+        if (isCancelled() || gen !== sessionManager.getGeneration()) return;
+        setPlans((prev) => mergeUniquePlansById(prev, result.items));
+        setPlansPage(result.pageNumber);
+        setPlansHasNext(result.hasNextPage);
+        setPlansTotal(result.totalItems);
+        return;
+      }
+
+      const pages = Array.from({ length: Math.max(1, pageCountToLoad) }, (_, idx) => idx + 1);
+      const results = await Promise.all(
+        pages.map((p) => datePlansApi.list({ ...listParams, pageNumber: p })),
+      );
+      if (isCancelled() || gen !== sessionManager.getGeneration()) return;
+
+      let combined: DatePlanSummaryResponse[] = [];
+      for (const r of results) {
+        combined = mergeUniquePlansById(combined, r.items);
+      }
+      const lastResult = results[results.length - 1];
+      setPlans(combined);
+      setPlansPage(lastResult?.pageNumber ?? 1);
+      setPlansHasNext(lastResult?.hasNextPage ?? false);
+      setPlansTotal(lastResult?.totalItems ?? combined.length);
+
+      const explicitTargetId = preferPlanId ?? consumeFocusId ?? undefined;
+      if (explicitTargetId) {
+        await loadPlanDetail(explicitTargetId);
+        if (!isCancelled() && gen === sessionManager.getGeneration() && consumeFocusId) {
+          onConsumeFocusedPlanRef.current?.();
+        }
+        return;
+      }
+
+      if (combined.length === 0) {
         setSelectedPlanId(null);
         setSelectedPlan(null);
         return;
       }
 
-      const preferredCandidate = preferPlanId ?? selectedPlanId ?? initialSelectedPlanId ?? undefined;
       const targetId =
-        preferredCandidate && result.items.some((p) => p.id === preferredCandidate)
-          ? preferredCandidate
-          : result.items[0].id;
+        selectedPlanIdRef.current && combined.some((p) => p.id === selectedPlanIdRef.current)
+          ? selectedPlanIdRef.current
+          : combined[0].id;
 
       await loadPlanDetail(targetId);
     } catch (err) {
-      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
+      if (isCancelled() || isAbortError(err) || gen !== sessionManager.getGeneration()) return;
       setError(formatApiErrorMessage(err, 'Không thể tải danh sách kế hoạch hẹn hò.'));
     } finally {
       if (gen === sessionManager.getGeneration()) {
         setIsLoadingList(false);
+        setIsLoadingMorePlans(false);
       }
     }
   };
@@ -214,22 +314,64 @@ export default function DatePlannerScreen({
 
   useEffect(() => {
     if (!canQueryServer) return;
-    const timeoutId = window.setTimeout(() => {
-      void loadPlans();
-    }, 150);
-    return () => window.clearTimeout(timeoutId);
-  }, [canQueryServer, statusFilter, includeArchived, searchQuery, selectedCoupleId, contextGeneration]);
 
-  useEffect(() => {
-    if (!canQueryServer || !initialSelectedPlanId) return;
-    void latestLoadPlansRef.current(initialSelectedPlanId);
-  }, [canQueryServer, initialSelectedPlanId]);
+    const filterSig = `${canQueryServer}|${statusFilter}|${includeArchived}|${searchQuery}|${selectedCoupleId ?? ''}|${contextGeneration}`;
+    if (!initialSelectedPlanId && lastLoadedFilterSigRef.current === filterSig) {
+      return;
+    }
+
+    const isSearchTyping = prevSearchRef.current !== searchQuery;
+    prevSearchRef.current = searchQuery;
+    lastLoadedFilterSigRef.current = filterSig;
+
+    let cancelled = false;
+    let completed = false;
+    const focusTarget = initialSelectedPlanId ?? null;
+
+    const execute = async () => {
+      await latestLoadPlansRef.current(focusTarget ?? undefined, 1, false, focusTarget, () => cancelled);
+      if (!cancelled) {
+        completed = true;
+      }
+    };
+
+    if (isSearchTyping) {
+      const timeoutId = window.setTimeout(() => {
+        if (!cancelled) {
+          void execute();
+        }
+      }, 150);
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timeoutId);
+        if (!completed && lastLoadedFilterSigRef.current === filterSig) {
+          lastLoadedFilterSigRef.current = null;
+        }
+      };
+    }
+
+    void execute();
+    return () => {
+      cancelled = true;
+      if (!completed && lastLoadedFilterSigRef.current === filterSig) {
+        lastLoadedFilterSigRef.current = null;
+      }
+    };
+  }, [
+    canQueryServer,
+    statusFilter,
+    includeArchived,
+    searchQuery,
+    selectedCoupleId,
+    contextGeneration,
+    initialSelectedPlanId,
+  ]);
 
   useEffect(() => {
     if (!canQueryServer) return;
     return realtimeClient.subscribe((event) => {
       if (event.eventType === 'DatePlanChanged' || event.eventType === 'PiggyBankChanged') {
-        void latestLoadPlansRef.current();
+        void latestLoadPlansRef.current(selectedPlanIdRef.current ?? undefined, plansPageRef.current, false);
       }
     });
   }, [canQueryServer]);
@@ -246,6 +388,7 @@ export default function DatePlannerScreen({
     setPlanStatusOnCreate('Planned');
     setPlanCoverFileId(null);
     setPlanCoverPreviewUrl(null);
+    setLinkedGoalLockInfo(null);
     setModalError(null);
     setIsPlanModalOpen(true);
   };
@@ -255,7 +398,7 @@ export default function DatePlannerScreen({
     setPlanTitle(plan.title);
     setPlanDescription(plan.description ?? '');
     setPlanDate(plan.plannedLocalDate);
-    setPlanTime(extractTimeInputFromUtc(plan.plannedAt, plan.timeZoneId || 'Asia/Ho_Chi_Minh'));
+    setPlanTime(extractTimeInputFromUtc(plan.plannedAt, plan.timeZoneId || DEFAULT_TIMEZONE));
     const existingLocations =
       plan.locations && plan.locations.length > 0
         ? plan.locations
@@ -268,6 +411,38 @@ export default function DatePlannerScreen({
     setPlanCoverFileId(plan.coverFileId ?? null);
     setPlanCoverPreviewUrl(plan.coverUrl ?? null);
     setModalError(null);
+
+    if (plan.linkedPiggyGoal) {
+      const initialLock = {
+        isCurrencyLocked: plan.linkedPiggyGoal.currentAmount > 0,
+        transactionCount: plan.linkedPiggyGoal.currentAmount > 0 ? 1 : 0,
+        currentAmount: plan.linkedPiggyGoal.currentAmount,
+        currencyCode: plan.linkedPiggyGoal.currencyCode,
+      };
+      setLinkedGoalLockInfo(initialLock);
+      const gen = sessionManager.getGeneration();
+      const targetPlanId = plan.id;
+      void piggyBankApi
+        .getGoalById(plan.linkedPiggyGoal.goalId)
+        .then((goalDetail) => {
+          if (gen !== sessionManager.getGeneration() || editingPlanIdRef.current !== targetPlanId) return;
+          setLinkedGoalLockInfo({
+            isCurrencyLocked: goalDetail.isCurrencyLocked,
+            transactionCount: goalDetail.transactionCount,
+            currentAmount: goalDetail.currentAmount,
+            currencyCode: goalDetail.currencyCode,
+          });
+          if (goalDetail.isCurrencyLocked) {
+            setPlanCurrency(goalDetail.currencyCode);
+          }
+        })
+        .catch(() => {
+          // Keep initial fallback lock info if lookup fails transiently
+        });
+    } else {
+      setLinkedGoalLockInfo(null);
+    }
+
     setIsPlanModalOpen(true);
   };
 
@@ -316,7 +491,8 @@ export default function DatePlannerScreen({
       return;
     }
 
-    const plannedAtUtc = localDateAndTimeToUtcIso(planDate, planTime);
+    const targetTimeZone = editingPlanId ? selectedPlan?.timeZoneId || DEFAULT_TIMEZONE : DEFAULT_TIMEZONE;
+    const plannedAtUtc = localDateAndTimeToUtcIso(planDate, planTime, targetTimeZone);
     if (!plannedAtUtc) {
       setModalError('Ngày giờ hẹn hò không hợp lệ.');
       return;
@@ -327,7 +503,10 @@ export default function DatePlannerScreen({
     let currencyCode: string | null = null;
     if (hasBudgetInput) {
       budgetAmount = Number(planBudget.trim());
-      currencyCode = planCurrency.trim().toUpperCase();
+      currencyCode =
+        editingPlanId && linkedGoalLockInfo?.isCurrencyLocked
+          ? linkedGoalLockInfo.currencyCode
+          : planCurrency.trim().toUpperCase();
       if (Number.isNaN(budgetAmount) || budgetAmount <= 0) {
         setModalError('Ngân sách dự kiến phải lớn hơn 0.');
         return;
@@ -336,6 +515,15 @@ export default function DatePlannerScreen({
         setModalError('Mã tiền tệ phải gồm đúng 3 chữ cái viết hoa (ví dụ: VND, USD).');
         return;
       }
+    } else if (
+      editingPlanId &&
+      linkedGoalLockInfo &&
+      (linkedGoalLockInfo.isCurrencyLocked || linkedGoalLockInfo.currentAmount > 0)
+    ) {
+      setModalError(
+        '[PIGGY_GOAL_HAS_TRANSACTIONS] Không thể xóa ngân sách vì Heo Đất liên kết đã có giao dịch hoặc số dư tiết kiệm.',
+      );
+      return;
     }
 
     const normalizedLocations = planLocations.map((loc) => loc.trim()).filter(Boolean);
@@ -371,7 +559,9 @@ export default function DatePlannerScreen({
 
       if (gen !== sessionManager.getGeneration()) return;
       setIsPlanModalOpen(false);
-      await loadPlans(saved.id);
+      setEditingPlanId(null);
+      setLinkedGoalLockInfo(null);
+      await loadPlans(saved.id, plansPageRef.current, false);
       onPlansChanged?.();
     } catch (err) {
       if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
@@ -392,7 +582,7 @@ export default function DatePlannerScreen({
       const updated = await datePlansApi.transitionStatus(selectedPlan.id, targetStatus);
       if (gen !== sessionManager.getGeneration()) return;
       setSelectedPlan(updated);
-      await loadPlans(updated.id);
+      await loadPlans(updated.id, plansPageRef.current, false);
       onPlansChanged?.();
     } catch (err) {
       if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
@@ -904,7 +1094,7 @@ export default function DatePlannerScreen({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => void loadPlans()}
+            onClick={() => void loadPlans(selectedPlanId ?? undefined, plansPage, false)}
             disabled={isLoadingList}
             className="inline-flex items-center gap-1.5 rounded-full border border-outline-variant bg-white px-4 py-2 text-xs font-bold text-primary hover:bg-primary-container/25 cursor-pointer"
           >
@@ -965,53 +1155,76 @@ export default function DatePlannerScreen({
         </div>
 
         {plans.length > 0 && (
-          <div className="flex gap-3 overflow-x-auto pb-2 custom-scrollbar">
-            {plans.map((p) => {
-              const isSelected = p.id === selectedPlanId;
-              return (
+          <div className="space-y-2">
+            {plansTotal > plans.length && (
+              <p className="text-[11px] font-bold text-secondary">
+                Đang hiển thị {plans.length}/{plansTotal} kế hoạch
+              </p>
+            )}
+            <div className="flex gap-3 overflow-x-auto pb-2 custom-scrollbar">
+              {plans.map((p) => {
+                const isSelected = p.id === selectedPlanId;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => void loadPlanDetail(p.id)}
+                    className={`min-w-[220px] max-w-[260px] text-left rounded-2xl border p-3.5 transition shrink-0 cursor-pointer ${
+                      isSelected
+                        ? 'bg-primary-container/35 border-primary shadow-sm'
+                        : 'bg-white border-outline-variant/30 hover:border-primary/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-primary border border-primary/20">
+                        {DATE_PLAN_STATUS_LABELS[p.status] ?? p.status}
+                      </span>
+                      <span className="text-[10px] font-bold text-on-surface-variant">{p.progressPercent}%</span>
+                    </div>
+                    <p className="font-headline text-sm font-bold text-primary truncate">{p.title}</p>
+                    <p className="font-body text-[11px] text-on-surface-variant mt-0.5">
+                      {formatDateOnlyDisplay(p.plannedLocalDate)}
+                    </p>
+                    {(() => {
+                      const summaryLocations =
+                        p.locations && p.locations.length > 0
+                          ? p.locations
+                          : p.locationName
+                            ? [p.locationName]
+                            : [];
+                      if (summaryLocations.length === 0) return null;
+                      return (
+                        <p className="mt-1 flex items-center gap-1 text-[10px] font-semibold text-primary/80 truncate">
+                          <MapPin className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{summaryLocations[0]}</span>
+                          {summaryLocations.length > 1 && (
+                            <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.2 text-[9px] font-bold text-primary">
+                              +{summaryLocations.length - 1}
+                            </span>
+                          )}
+                        </p>
+                      );
+                    })()}
+                  </button>
+                );
+              })}
+
+              {plansHasNext && (
                 <button
-                  key={p.id}
                   type="button"
-                  onClick={() => void loadPlanDetail(p.id)}
-                  className={`min-w-[220px] max-w-[260px] text-left rounded-2xl border p-3.5 transition shrink-0 cursor-pointer ${
-                    isSelected
-                      ? 'bg-primary-container/35 border-primary shadow-sm'
-                      : 'bg-white border-outline-variant/30 hover:border-primary/40'
-                  }`}
+                  disabled={isLoadingList || isLoadingMorePlans}
+                  onClick={() => void loadPlans(undefined, plansPage + 1, true)}
+                  className="min-w-[140px] rounded-2xl border border-dashed border-primary/40 bg-white/80 p-3.5 text-xs font-bold text-primary hover:bg-primary-container/25 disabled:opacity-50 shrink-0 cursor-pointer flex flex-col items-center justify-center gap-1"
                 >
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-primary border border-primary/20">
-                      {DATE_PLAN_STATUS_LABELS[p.status] ?? p.status}
-                    </span>
-                    <span className="text-[10px] font-bold text-on-surface-variant">{p.progressPercent}%</span>
-                  </div>
-                  <p className="font-headline text-sm font-bold text-primary truncate">{p.title}</p>
-                  <p className="font-body text-[11px] text-on-surface-variant mt-0.5">
-                    {formatDateOnlyDisplay(p.plannedLocalDate)}
-                  </p>
-                  {(() => {
-                    const summaryLocations =
-                      p.locations && p.locations.length > 0
-                        ? p.locations
-                        : p.locationName
-                          ? [p.locationName]
-                          : [];
-                    if (summaryLocations.length === 0) return null;
-                    return (
-                      <p className="mt-1 flex items-center gap-1 text-[10px] font-semibold text-primary/80 truncate">
-                        <MapPin className="w-3 h-3 shrink-0" />
-                        <span className="truncate">{summaryLocations[0]}</span>
-                        {summaryLocations.length > 1 && (
-                          <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.2 text-[9px] font-bold text-primary">
-                            +{summaryLocations.length - 1}
-                          </span>
-                        )}
-                      </p>
-                    );
-                  })()}
+                  {isLoadingMorePlans ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                  <span>
+                    {isLoadingMorePlans
+                      ? 'Đang tải...'
+                      : `Xem thêm (${Math.max(1, plansTotal - plans.length)})`}
+                  </span>
                 </button>
-              );
-            })}
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -1070,6 +1283,23 @@ export default function DatePlannerScreen({
         </div>
       ) : (
         <div className="max-w-7xl mx-auto space-y-12 pb-24">
+          {!plans.some((p) => p.id === selectedPlan.id) && (
+            <div className="rounded-2xl border border-secondary/30 bg-secondary-container/25 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-primary">
+              <span>
+                Đang mở kế hoạch được liên kết ngoài danh sách mặc định (Trạng thái:{' '}
+                <strong>{DATE_PLAN_STATUS_LABELS[selectedPlan.status] ?? selectedPlan.status}</strong>).
+              </span>
+              {selectedPlan.status === 'Archived' && !includeArchived && (
+                <button
+                  type="button"
+                  onClick={() => setIncludeArchived(true)}
+                  className="rounded-full bg-white px-3 py-1 text-[11px] font-bold text-secondary border border-secondary/30 hover:bg-secondary hover:text-on-secondary cursor-pointer"
+                >
+                  Hiện kế hoạch đã lưu trữ
+                </button>
+              )}
+            </div>
+          )}
           {/* Hero Summary Card */}
           <section className="mt-4">
             <div className="relative overflow-hidden rounded-3xl bg-white shadow-md p-8 flex flex-col md:flex-row gap-8 items-center border border-primary-container/20">
@@ -1905,16 +2135,37 @@ export default function DatePlannerScreen({
                   <input
                     type="text"
                     maxLength={3}
+                    disabled={Boolean(editingPlanId && linkedGoalLockInfo?.isCurrencyLocked)}
                     value={planCurrency}
                     onChange={(e) => setPlanCurrency(e.target.value.toUpperCase())}
                     placeholder="VND"
-                    className="w-full rounded-full border border-outline-variant bg-surface-container-low px-4 py-2 text-xs font-semibold outline-none uppercase"
+                    className="w-full rounded-full border border-outline-variant bg-surface-container-low px-4 py-2 text-xs font-semibold outline-none uppercase disabled:opacity-50"
                   />
                 </div>
               </div>
-              <p className="text-[11px] font-medium text-secondary -mt-1">
-                Khi nhập Ngân sách, hệ thống sẽ tự động tạo và đồng bộ mục tiêu tiết kiệm bên Heo Đất (Piggy).
-              </p>
+              {editingPlanId &&
+              linkedGoalLockInfo &&
+              (linkedGoalLockInfo.isCurrencyLocked || linkedGoalLockInfo.currentAmount > 0) ? (
+                <div className="rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-[11px] font-semibold text-amber-900 space-y-1">
+                  <p>
+                    Heo Đất liên kết đã phát sinh giao dịch (số dư hiện tại:{' '}
+                    <strong>{formatMoney(linkedGoalLockInfo.currentAmount, linkedGoalLockInfo.currencyCode)}</strong>).
+                    Đơn vị tiền tệ <strong>{linkedGoalLockInfo.currencyCode}</strong> đã bị khóa và không thể xóa trắng ngân sách.
+                  </p>
+                  {planBudget.trim() !== '' &&
+                    !Number.isNaN(Number(planBudget.trim())) &&
+                    Number(planBudget.trim()) < linkedGoalLockInfo.currentAmount && (
+                      <p className="text-error font-bold">
+                        Cảnh báo: Ngân sách mới ({formatMoney(Number(planBudget.trim()), linkedGoalLockInfo.currencyCode)})
+                        nhỏ hơn số tiền đã tiết kiệm ({formatMoney(linkedGoalLockInfo.currentAmount, linkedGoalLockInfo.currencyCode)}).
+                      </p>
+                    )}
+                </div>
+              ) : (
+                <p className="text-[11px] font-medium text-secondary -mt-1">
+                  Khi nhập Ngân sách, hệ thống sẽ tự động tạo và đồng bộ mục tiêu tiết kiệm bên Heo Đất (Piggy).
+                </p>
+              )}
 
               {!editingPlanId && (
                 <div>

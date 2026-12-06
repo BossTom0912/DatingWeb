@@ -1000,12 +1000,19 @@ export default function DashboardScreen({
                     <TrendingUp className="w-3.5 h-3.5" /> Lịch sử đóng góp gần đây
                   </p>
                   <div className="space-y-2 max-h-24 overflow-y-auto custom-scrollbar">
-                    {savingsTransactions.slice(0, 2).map((tx) => (
-                      <div key={tx.id} className="flex justify-between items-center text-[10px] text-on-surface-variant font-semibold">
-                        <span className="truncate max-w-[180px]">{tx.sender}: {tx.note}</span>
-                        <span className="text-primary font-bold">+{tx.amount.toLocaleString('vi-VN')}đ</span>
-                      </div>
-                    ))}
+                    {savingsTransactions.slice(0, 2).map((tx) => {
+                      const delta = tx.signedDelta ?? (tx.type === 'Withdrawal' ? -tx.amount : tx.amount);
+                      const isNegative = delta < 0;
+                      return (
+                        <div key={tx.id} className="flex justify-between items-center text-[10px] text-on-surface-variant font-semibold">
+                          <span className="truncate max-w-[180px]">{tx.sender}: {tx.note}</span>
+                          <span className={`font-bold ${isNegative ? 'text-error' : 'text-primary'}`}>
+                            {isNegative ? '-' : '+'}
+                            {Math.abs(delta).toLocaleString('vi-VN')}đ
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}

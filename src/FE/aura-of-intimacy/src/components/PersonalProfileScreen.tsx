@@ -1,4 +1,4 @@
-import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Camera,
@@ -19,6 +19,7 @@ import {
 } from '../api/adapters';
 import { sessionManager } from '../api/sessionManager';
 import { CurrentProfileResponse } from '../api/types';
+import { getLocalDateOnlyToday } from '../utils/dateTime';
 import AuthImage from './AuthImage';
 
 interface PersonalProfileScreenProps {
@@ -60,20 +61,39 @@ export default function PersonalProfileScreen({
   const [isSaved, setIsSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const isDirtyRef = useRef(false);
+  const lastIdentityKeyRef = useRef<string | null>(null);
+  const today = getLocalDateOnlyToday();
+
+  const markDirty = () => {
+    isDirtyRef.current = true;
+    setIsSaved(false);
+  };
+
   useEffect(() => {
     setIsSaved(false);
     setError(null);
   }, [contextGeneration, profile?.id, isDemoMode]);
 
   useEffect(() => {
-    setName(profile?.displayName ?? couple.name1);
-    setBio(profile?.bio ?? '');
-    setBirthDate(profile?.birthDate ?? '');
-    setGender(profile?.gender !== null && profile?.gender !== undefined ? String(profile.gender) : '');
-    setAvatarFileId(profile?.avatarFileId ?? null);
-    setAvatarUrl(profile?.avatarUrl ?? couple.avatar1 ?? '');
     setAuraId(profile?.auraId ?? couple.id1);
-  }, [profile, couple.name1, couple.avatar1, couple.id1, contextGeneration]);
+
+    const identityKey = `${contextGeneration}::${profile?.id ?? 'none'}::${isDemoMode}`;
+    const identityChanged = lastIdentityKeyRef.current !== identityKey;
+    if (identityChanged) {
+      lastIdentityKeyRef.current = identityKey;
+      isDirtyRef.current = false;
+    }
+
+    if (identityChanged || !isDirtyRef.current) {
+      setName(profile?.displayName ?? couple.name1);
+      setBio(profile?.bio ?? '');
+      setBirthDate(profile?.birthDate ?? '');
+      setGender(profile?.gender !== null && profile?.gender !== undefined ? String(profile.gender) : '');
+      setAvatarFileId(profile?.avatarFileId ?? null);
+      setAvatarUrl(profile?.avatarUrl ?? couple.avatar1 ?? '');
+    }
+  }, [profile, couple.name1, couple.avatar1, couple.id1, contextGeneration, isDemoMode]);
 
   const handleAvatarFileSelect = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -87,6 +107,7 @@ export default function PersonalProfileScreen({
     try {
       const uploaded = await filesApi.upload(file, 'Avatar');
       if (gen !== sessionManager.getGeneration()) return;
+      isDirtyRef.current = true;
       setAvatarFileId(uploaded.id);
       setAvatarUrl(`/api/files/${uploaded.id}/content`);
     } catch (err) {
@@ -107,7 +128,14 @@ export default function PersonalProfileScreen({
       return;
     }
 
+    const cleanBirthDate = birthDate.trim();
+    if (!isDemoMode && cleanBirthDate && cleanBirthDate > today) {
+      setError('Ngày sinh không thể ở tương lai.');
+      return;
+    }
+
     if (isDemoMode) {
+      isDirtyRef.current = false;
       setCouple({
         ...couple,
         name1: cleanName,
@@ -127,11 +155,18 @@ export default function PersonalProfileScreen({
       const updated = await profileApi.updateProfile({
         displayName: cleanName,
         bio: bio.trim() ? bio.trim() : null,
-        birthDate: birthDate.trim() ? birthDate.trim() : null,
+        birthDate: cleanBirthDate || null,
         avatarFileId: avatarFileId || null,
         gender: gender !== '' ? Number(gender) : null,
       });
       if (gen !== sessionManager.getGeneration()) return;
+      isDirtyRef.current = false;
+      setName(updated.displayName);
+      setBio(updated.bio ?? '');
+      setBirthDate(updated.birthDate ?? '');
+      setGender(updated.gender !== null && updated.gender !== undefined ? String(updated.gender) : '');
+      setAvatarFileId(updated.avatarFileId ?? null);
+      setAvatarUrl(updated.avatarUrl ?? '');
       onProfileUpdated(updated);
       setIsSaved(true);
     } catch (err) {
@@ -210,7 +245,7 @@ export default function PersonalProfileScreen({
                   value={avatarUrl}
                   onChange={(event) => {
                     setAvatarUrl(event.target.value);
-                    setIsSaved(false);
+                    markDirty();
                   }}
                   placeholder="https://..."
                   className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15"
@@ -242,7 +277,7 @@ export default function PersonalProfileScreen({
                       onClick={() => {
                         setAvatarFileId(null);
                         setAvatarUrl('');
-                        setIsSaved(false);
+                        markDirty();
                       }}
                       className="rounded-full border border-outline-variant px-3 py-2 text-xs font-semibold text-on-surface-variant hover:text-error cursor-pointer"
                     >
@@ -262,7 +297,7 @@ export default function PersonalProfileScreen({
                 maxLength={120}
                 onChange={(event) => {
                   setName(event.target.value);
-                  setIsSaved(false);
+                  markDirty();
                 }}
                 placeholder="Tên của bạn"
                 className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15"
@@ -274,10 +309,11 @@ export default function PersonalProfileScreen({
                 <label className="mb-2 block font-body text-sm font-bold text-secondary">Ngày sinh (YYYY-MM-DD)</label>
                 <input
                   type="date"
+                  max={today}
                   value={birthDate}
                   onChange={(event) => {
                     setBirthDate(event.target.value);
-                    setIsSaved(false);
+                    markDirty();
                   }}
                   className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15"
                 />
@@ -295,7 +331,7 @@ export default function PersonalProfileScreen({
                   value={bio}
                   onChange={(event) => {
                     setBio(event.target.value);
-                    setIsSaved(false);
+                    markDirty();
                   }}
                   placeholder="Vài dòng chia sẻ về bạn..."
                   className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15"
@@ -308,7 +344,7 @@ export default function PersonalProfileScreen({
                   value={gender}
                   onChange={(event) => {
                     setGender(event.target.value);
-                    setIsSaved(false);
+                    markDirty();
                   }}
                   className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15"
                 >

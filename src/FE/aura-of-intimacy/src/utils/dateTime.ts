@@ -1,4 +1,5 @@
-const DEFAULT_TIMEZONE = 'Asia/Ho_Chi_Minh';
+export const DEFAULT_TIMEZONE = 'Asia/Ho_Chi_Minh';
+const DEFAULT_TIMEZONE_FALLBACK_OFFSET_MINUTES = 7 * 60;
 
 /**
  * Return today's YYYY-MM-DD in local browser calendar without UTC shift.
@@ -73,18 +74,86 @@ export function extractTimeInputFromUtc(utcIso?: string | null, timeZone: string
   }
 }
 
+function getTimeZoneOffsetMinutesAtUtc(utcDate: Date, timeZone: string): number | null {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(utcDate);
+
+    const readPart = (type: Intl.DateTimeFormatPartTypes) =>
+      Number(parts.find((p) => p.type === type)?.value);
+
+    const year = readPart('year');
+    const month = readPart('month');
+    const day = readPart('day');
+    const hour = readPart('hour');
+    const minute = readPart('minute');
+    const second = readPart('second');
+
+    if ([year, month, day, hour, minute, second].some((v) => Number.isNaN(v))) {
+      return null;
+    }
+
+    const asUtcMs = Date.UTC(year, month - 1, day, hour, minute, second);
+    return Math.round((asUtcMs - utcDate.getTime()) / 60_000);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Convert a local YYYY-MM-DD date and HH:mm time (assumed in browser local or +07:00) into UTC ISO 8601 string.
+ * Convert a YYYY-MM-DD date and HH:mm time in the target IANA timezone (default `Asia/Ho_Chi_Minh`)
+ * or explicit UTC offset (e.g. `+07:00`, `Z`) into a UTC ISO 8601 string.
  */
-export function localDateAndTimeToUtcIso(dateOnly: string, timeHHmm: string, offset = '+07:00'): string | null {
+export function localDateAndTimeToUtcIso(
+  dateOnly: string,
+  timeHHmm: string,
+  timeZoneOrOffset: string = DEFAULT_TIMEZONE,
+): string | null {
   const d = dateOnly.trim();
   const t = normalizeTimeToHHmmss(timeHHmm);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !t) return null;
 
-  const isoWithOffset = `${d}T${t}${offset}`;
-  const parsed = new Date(isoWithOffset);
-  if (Number.isNaN(parsed.getTime())) return null;
-  return parsed.toISOString();
+  const targetZone = timeZoneOrOffset.trim() || DEFAULT_TIMEZONE;
+  if (targetZone === 'Z' || /^[+-]\d{2}:\d{2}$/.test(targetZone)) {
+    const parsed = new Date(`${d}T${t}${targetZone}`);
+    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+  }
+
+  const [yearStr, monthStr, dayStr] = d.split('-');
+  const [hourStr, minuteStr, secondStr] = t.split(':');
+  const wallUtcMs = Date.UTC(
+    Number(yearStr),
+    Number(monthStr) - 1,
+    Number(dayStr),
+    Number(hourStr),
+    Number(minuteStr),
+    Number(secondStr),
+  );
+  if (Number.isNaN(wallUtcMs)) return null;
+
+  // Iterative offset resolution handles arbitrary IANA timezones accurately, including DST boundaries.
+  const initialOffsetMin = getTimeZoneOffsetMinutesAtUtc(new Date(wallUtcMs), targetZone);
+  if (initialOffsetMin === null) {
+    const fallbackUtc = new Date(wallUtcMs - DEFAULT_TIMEZONE_FALLBACK_OFFSET_MINUTES * 60_000);
+    return Number.isNaN(fallbackUtc.getTime()) ? null : fallbackUtc.toISOString();
+  }
+
+  let resolvedMs = wallUtcMs - initialOffsetMin * 60_000;
+  const refinedOffsetMin = getTimeZoneOffsetMinutesAtUtc(new Date(resolvedMs), targetZone);
+  if (refinedOffsetMin !== null && refinedOffsetMin !== initialOffsetMin) {
+    resolvedMs = wallUtcMs - refinedOffsetMin * 60_000;
+  }
+
+  const parsed = new Date(resolvedMs);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 
 /**
