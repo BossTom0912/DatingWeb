@@ -1038,66 +1038,69 @@ Response:
 
 ### POST /api/files
 
-Role: USER
+Role: Authenticated (`[Authorize]` — hỗ trợ cả `USER`, `MANAGER`, `ADMIN`)
 
 Content-Type: `multipart/form-data`
 
 Form fields:
 
 - `file`
-- `purpose`: Avatar, MemoryImage, DatePlanCover, SupportAttachment
+- `purpose`: `Avatar`, `MemoryImage`, `DatePlanCover`, `CoupleHeroBackground`, `SupportAttachment` (từ Phase 3 — non-couple-scoped, ảnh `.jpg/.jpeg/.png/.webp`, tối đa cấu hình `File.MaxUploadSizeMb` mặc định 10MB).
 
-Response:
+### GET /api/files/{id}/content
 
-```json
-{
-  "id": "guid",
-  "originalFileName": "image.jpg",
-  "contentType": "image/jpeg",
-  "sizeInBytes": 12345,
-  "url": "/files/guid"
-}
-```
+Role: Authenticated (`[Authorize]`). Kiểm tra quyền sở hữu / thành viên couple / visibility; từ Phase 3 hỗ trợ:
+- Staff có `CanManageSupportTickets` đọc `SupportAttachment` của ticket.
+- Staff có `CanManageReports` / `CanModerateUserContent` đọc `MemoryImage` / `DatePlanCover` **chỉ khi gắn với `Report`** (kể cả khi `MemoryStatus.Hidden`) kèm ghi nhận `AuditLog` (`Moderation.EvidenceFile.Viewed`).
 
-Errors:
+## 13B. User Reports & Support Tickets APIs (Phase 3 — Implemented 06/12/2026)
 
-- `FILE_TOO_LARGE`
-- `FILE_EXTENSION_NOT_ALLOWED`
-- `FILE_MIME_NOT_ALLOWED`
+### Reports (`Policy: CanCreateReport`)
 
-## 14. Manager APIs
+- `POST /api/reports` — Tạo báo cáo (`TargetType`: `Memory | Diary | User | Other`; BOLA 404 nếu target không tồn tại / khác couple / `Private` của partner; `409 REPORT_DUPLICATE_OPEN` nếu đang có báo cáo mở trùng target).
+- `GET /api/reports/my` — Danh sách báo cáo do user gửi (phân trang, lọc `status`).
+- `GET /api/reports/my/{id}` — Chi tiết báo cáo của user (tuyệt đối không trả `ReportNotes` nội bộ).
 
-Phase 3 unless explicitly pulled into MVP.
+### Support Tickets (`Policy: CanCreateSupportTicket`)
 
-Planned endpoints:
+- `POST /api/support-tickets` — Tạo ticket + tin nhắn đầu tiên atomic (hỗ trợ `attachmentFileId` mục đích `SupportAttachment`).
+- `GET /api/support-tickets/my` — Danh sách ticket của user (phân trang, lọc `status`, `priority`, `search`).
+- `GET /api/support-tickets/my/{id}` — Chi tiết ticket + lịch sử tin nhắn.
+- `POST /api/support-tickets/my/{id}/messages` — Phản hồi ticket (`409 SUPPORT_TICKET_CLOSED` nếu đã đóng; tự mở lại `InProgress` nếu đang `Resolved`).
+- `POST /api/support-tickets/my/{id}/close` — Đóng vĩnh viễn ticket.
 
-- `GET /api/manager/reports`
-- `GET /api/manager/reports/{id}`
-- `POST /api/manager/reports/{id}/assign`
-- `POST /api/manager/reports/{id}/status`
-- `POST /api/manager/reports/{id}/notes`
-- `GET /api/manager/support-tickets`
-- `GET /api/manager/support-tickets/{id}`
-- `POST /api/manager/support-tickets/{id}/reply`
-- `POST /api/manager/support-tickets/{id}/status`
-- `GET /api/manager/dashboard`
+## 14. Manager APIs (Phase 3 — Implemented 06/12/2026)
 
-## 15. Admin APIs
+- `GET /api/manager/dashboard` (`CanViewManagerDashboard`) — Số liệu KPI hàng đợi báo cáo, tickets, templates & top 5 mục khẩn cấp.
+- `GET /api/manager/reports` (`CanManageReports`) — Hàng đợi báo cáo phân trang (`status`, `targetType`, `assignedToMe`, `unassignedOnly`, `search`).
+- `GET /api/manager/reports/{id}` (`CanManageReports`) — Chi tiết báo cáo + bằng chứng nội dung + ghi chú nội bộ + ghi audit `Report.EvidenceViewed`.
+- `POST /api/manager/reports/{id}/assign` (`CanManageReports`) — Nhận / phân công xử lý (optimistic concurrency `expectedRowVersion`).
+- `POST /api/manager/reports/{id}/notes` (`CanManageReports`) — Thêm ghi chú nội bộ (chỉ hiển thị cho staff).
+- `PATCH /api/manager/reports/{id}/status` (`CanManageReports`) — Chuyển trạng thái (`Pending | Reviewing | Resolved | Rejected`) + `resolutionNote` + thông báo & SignalR cho người gửi.
+- `POST /api/manager/reports/{id}/moderate-target` (`CanManageReports` + `CanModerateUserContent`) — `Hide` hoặc `Restore` nội dung `Memory` / `Diary` bị báo cáo + thông báo & SignalR `ContentModerated`.
+- `GET /api/manager/support-tickets` (`CanManageSupportTickets`) — Danh sách tickets (`status`, `priority`, `assignedToMe`, `unassignedOnly`, `search`).
+- `GET /api/manager/support-tickets/{id}` (`CanManageSupportTickets`) — Chi tiết hội thoại ticket.
+- `POST /api/manager/support-tickets/{id}/assign` (`CanManageSupportTickets`) — Phân công ticket (`expectedRowVersion`).
+- `POST /api/manager/support-tickets/{id}/messages` (`CanManageSupportTickets`) — Staff trả lời ticket (kèm đính kèm tùy chọn) + thông báo & SignalR `SupportTicketUpdated`.
+- `PATCH /api/manager/support-tickets/{id}` (`CanManageSupportTickets`) — Cập nhật `status` / `priority` (`expectedRowVersion`).
+- `GET /api/manager/templates/food-categories`, `POST`, `PUT /{id}` (`CanManageContentTemplates`) — Quản lý danh mục món ăn kèm `referencedFoodItemCount`.
+- `GET /api/manager/templates/milestones`, `POST`, `PUT /{id}` (`CanManageContentTemplates`) — Quản lý mẫu cột mốc (`DayNumber` XOR `MonthNumber`).
 
-Phase 3 unless explicitly pulled into MVP.
+## 15. Admin APIs (Phase 3 — Implemented 06/12/2026)
 
-Planned endpoints:
-
-- `GET /api/admin/users`
-- `GET /api/admin/users/{id}`
-- `POST /api/admin/users/{id}/lock`
-- `POST /api/admin/users/{id}/unlock`
-- `POST /api/admin/users/{id}/force-logout`
-- `GET /api/admin/roles`
-- `PUT /api/admin/roles/{id}/permissions`
-- `GET /api/admin/settings`
-- `PUT /api/admin/settings/{key}`
-- `GET /api/admin/audit-logs`
+- `GET /api/admin/overview` (`CanManageUsers`) — Số liệu quản trị tổng quan toàn hệ thống.
+- `GET /api/admin/users` (`CanManageUsers`) — Danh sách tài khoản phân trang (`search`, `status`, `roleCode`, `hasActiveCouple`).
+- `GET /api/admin/users/{id}` (`CanManageUsers`) — Hồ sơ quản trị chi tiết (roles, permissions, active refresh tokens, active couple & partner).
+- `POST /api/admin/users/{id}/lock` (`CanManageUsers`) — Khóa tài khoản (chống tự khóa & bảo vệ last active `ADMIN`, thu hồi refresh tokens + xoay `SecurityStamp` + push SignalR `SessionRevoked`, hủy lời mời pending, giữ nguyên Couple Active).
+- `POST /api/admin/users/{id}/unlock` (`CanManageUsers`) — Mở khóa tài khoản.
+- `POST /api/admin/users/{id}/force-logout` (`CanManageUsers`) — Cưỡng bức đăng xuất toàn bộ phiên + SignalR `SessionRevoked`.
+- `DELETE /api/admin/users/{id}` (`CanManageUsers`) — Xóa mềm tài khoản (tự động ngắt kết nối Couple đang hoạt động & gửi thông báo cho đối tác).
+- `POST /api/admin/users/{id}/force-regenerate-aura-id` (`CanManageUsers`) — Cấp lại Aura ID và hủy lời mời pending.
+- `PUT /api/admin/users/{id}/roles` (`CanManageUsers` + `CanManageRoles`) — Gán vai trò cho user (bảo vệ tự hạ quyền & last active `ADMIN`, xoay `SecurityStamp`).
+- `GET /api/admin/couple-disconnection-requests` (`CanManageUsers`) — Danh sách yêu cầu ly thân phân trang (đối chiếu 2 bên) bên cạnh `/pending` & `/{requestId}/decision`.
+- `GET /api/admin/roles`, `POST /api/admin/roles`, `PUT /api/admin/roles/{id}/permissions`, `DELETE /api/admin/roles/{id}` (`CanManageRoles`) — Ma trận RBAC (bảo vệ system roles & quyền `CanManageUsers`/`CanManageRoles` của `ADMIN`).
+- `GET /api/admin/settings`, `PUT /api/admin/settings/{key}` (`CanManageSystemSettings`) — Quản lý runtime `AppSettings` (ẩn `IsSensitive` ở cả response lẫn AuditLog, invalidate cache tức thì).
+- `GET /api/admin/audit-logs`, `GET /api/admin/audit-logs/export?format=csv|json` (`CanViewAuditLogs`) — Truy vấn đa bộ lọc và xuất file kiểm toán an toàn (tối đa 5.000 dòng, chống CSV formula injection).
 
 ## 16. API Review Checklist
 

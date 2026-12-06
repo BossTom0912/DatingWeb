@@ -1,10 +1,13 @@
 # DatingWeb Role And Permission Baseline V1
 
+> Delivery update 06/12/2026: **Phase 3 đã triển khai và kiểm chứng đầy đủ cho cả 3 vai trò `USER`, `MANAGER`, `ADMIN`** (cùng vai trò tùy biến do Admin tạo qua RBAC Matrix). Bảng bên dưới đã cập nhật trạng thái triển khai thực tế của toàn bộ 19 quyền hệ thống.
+>
 > Delivery update 17/11/2026: apply [approved data-access decisions](implementation/approved-decisions-phase12.md). Permissions do not replace couple membership, visibility or parent-child authorization; staff do not receive unrestricted private-content access. Full Report/Support operations remain Phase 3. [Gemini delivery](../AgentReport/README.md).
 
 Created date: 2026-07-12
+Last updated: 2026-12-06
 Owner: Tom
-Status: Draft for review
+Status: Implemented (Phase 1–3 Verified)
 
 ## 1. Purpose
 
@@ -52,9 +55,9 @@ Base permissions:
 | `CanManageOwnFoodItems` | CRUD own couple food items and spin roulette. | Yes |
 | `CanManageOwnDatePlans` | CRUD own couple date plans. | Yes |
 | `CanManageOwnPiggyBank` | CRUD own couple piggy goals and transactions. | Yes |
-| `CanReadOwnNotifications` | Read and mark own notifications. | Yes |
-| `CanCreateSupportTicket` | Create own support ticket. | Later/minimal |
-| `CanCreateReport` | Create report. | Later/minimal |
+| `CanReadOwnNotifications` | Read and mark own notifications. | Implemented (Phase 2) |
+| `CanCreateSupportTicket` | Create own support ticket & reply/close. | Implemented (Phase 3) |
+| `CanCreateReport` | Create content/user report (BOLA 404 enforced). | Implemented (Phase 3) |
 
 Data boundary:
 
@@ -72,12 +75,12 @@ Base permissions:
 
 | Permission code | Description | MVP |
 |---|---|---|
-| `CanUseUserApp` | Manager can also use normal app features if they have personal account data. | Yes seed |
-| `CanManageReports` | Review and resolve user reports. | Phase 3 |
-| `CanManageSupportTickets` | Handle support tickets. | Phase 3 |
-| `CanManageContentTemplates` | Manage food/date/milestone templates. | Phase 3 |
-| `CanViewManagerDashboard` | View operational dashboard. | Phase 3 |
-| `CanModerateUserContent` | Hide/archive inappropriate content. | Phase 3 |
+| `CanUseUserApp` | Manager can also use normal app features if they have personal account data. | Implemented |
+| `CanManageReports` | Review, assign, note, and resolve user reports. | Implemented (Phase 3) |
+| `CanManageSupportTickets` | Handle, assign, reply, and update support tickets. | Implemented (Phase 3) |
+| `CanManageContentTemplates` | Manage food categories & milestone templates. | Implemented (Phase 3) |
+| `CanViewManagerDashboard` | View operational KPI dashboard & urgent queues. | Implemented (Phase 3) |
+| `CanModerateUserContent` | Hide/restore reported memories & diary notes. | Implemented (Phase 3) |
 
 Data boundary:
 
@@ -101,13 +104,13 @@ Base permissions:
 
 | Permission code | Description | MVP |
 |---|---|---|
-| `CanManageUsers` | Lock, unlock, inspect users, force logout. | Phase 3 |
-| `CanManageRoles` | Manage roles and role-permission mapping. | Phase 3 |
-| `CanManageSystemSettings` | Manage runtime settings. | Phase 3 |
-| `CanViewAuditLogs` | View audit logs. | Phase 3 |
-| `CanManageReports` | Admin can review all reports if needed. | Phase 3 |
-| `CanManageSupportTickets` | Admin can review support tickets if needed. | Phase 3 |
-| `CanViewManagerDashboard` | Admin can view manager dashboard. | Phase 3 |
+| `CanManageUsers` | List/inspect users, lock, unlock, soft-delete (auto-disconnect couple), force logout, force regenerate Aura ID, admin overview & disconnection queue. | Implemented (Phase 3) |
+| `CanManageRoles` | Manage custom roles, user role assignments, and RBAC permission matrix (system roles & core ADMIN perms protected). | Implemented (Phase 3) |
+| `CanManageSystemSettings` | View/update runtime AppSettings (cache invalidation + IsSensitive masking). | Implemented (Phase 3) |
+| `CanViewAuditLogs` | Query audit logs and export CSV/JSON (formula-injection safe). | Implemented (Phase 3) |
+| `CanManageReports` | Admin can review all reports if needed. | Implemented (Phase 3) |
+| `CanManageSupportTickets` | Admin can review support tickets if needed. | Implemented (Phase 3) |
+| `CanViewManagerDashboard` | Admin can view manager dashboard. | Implemented (Phase 3) |
 
 Data boundary:
 

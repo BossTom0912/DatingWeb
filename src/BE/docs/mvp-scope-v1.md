@@ -1,10 +1,13 @@
 # DatingWeb MVP Scope V1
 
+> Delivery update 06/12/2026: **Phase 1, Phase 2 (G00–G10, Guest/Customer QA24), và Phase 3 (`USER` UC-16 Reports & Support Tickets, `MANAGER` Operations Console, `ADMIN` Governance Console, Migration 10)** đã hoàn thành triển khai đầy đủ trên cả Backend và Frontend và đạt **206/206 UnitTests + 83/83 SQL Server IntegrationTests + FE lint/build PASS**. Phase 4 (Monetization/Subscription) giữ cho v2; Phase 5 (Production Hardening & DevOps: Forgot/Reset/Change Password, Rate Limiting, ForwardedHeaders/HSTS, DB HealthCheck, Cloud Storage, Docker/CI-CD) là bước tiếp theo trước khi Public Deploy.
+>
 > Delivery update 17/11/2026: [approved Phase 1/2 decisions](implementation/approved-decisions-phase12.md) define this delivery as BE plus existing FE integration for Phase 1/2. Report/Support and full staff management remain Phase 3. Approval does not imply completed implementation. [Gemini delivery](../AgentReport/README.md).
 
 Created date: 2026-07-12
+Last updated: 2026-12-06
 Owner: Tom
-Status: Draft for review
+Status: Phase 1–3 Implemented & Verified (Preparing Phase 5 Deploy Hardening)
 
 ## 1. Purpose
 

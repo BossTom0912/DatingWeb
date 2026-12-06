@@ -8,10 +8,12 @@
 
 > **Cập nhật Baseline G00 (23/11/2026 - Remediation G00-R2):** Đồng bộ mã trạng thái HTTP thực tế của source code hiện hữu (R2-08: locked user 401, invite self 409, email delivery failure 503). Bỏ đề xuất ProblemDetails (R2-12) và khẳng định envelope `ApiResponse<T>` / `ApiError` là chuẩn mực Phase 1/2. Đồng bộ các mã lỗi chuyên biệt cho Date Plan (R2-10) và File (R2-05).
 
+> **Cập nhật Phase 3 (06/12/2026):** Đồng bộ toàn bộ 26 mã lỗi Phase 3 đã triển khai trong `ErrorCodes.cs` cho User Reports (`REPORT_*`), Support Tickets (`SUPPORT_TICKET_*`), Manager Content Templates (`TEMPLATE_*`, `MILESTONE_TEMPLATE_*`) và Admin Governance (`ADMIN_*`).
+
 Created date: 2026-07-12  
-Last updated: 2026-11-23  
-Owner: Tom / Codex / Gemini G00  
-Status: Sẵn sàng cho Codex Review (READY FOR REVIEW)
+Last updated: 2026-12-06  
+Owner: Tom / Codex / Gemini  
+Status: Implemented & Verified (Phase 1–3)
 
 ---
 
@@ -315,18 +317,32 @@ Do not expose internal exception names, SQL errors, stack traces, provider secre
 
 ---
 
-## 15. Manager/Admin Error Codes (Phase 3 Backlog)
+## 15. Phase 3 Error Codes — Reports, Support Tickets, Templates & Admin Governance (Implemented 06/12/2026)
 
 | Code | HTTP | Meaning |
 |---|---:|---|
-| `REPORT_NOT_FOUND` | 404 | Report not found. |
+| `REPORT_NOT_FOUND` | 404 | Report not found or not owned by caller (`/api/reports/my/{id}`). |
+| `REPORT_TARGET_NOT_FOUND` | 404 | Reported target does not exist, is deleted, or is invisible to reporter (BOLA 404 on foreign couple / partner `Private` content). |
+| `REPORT_DUPLICATE_OPEN` | 409 | Reporter already has an open (`Pending`/`Reviewing`) report for the same target. |
 | `REPORT_INVALID_STATUS_TRANSITION` | 409 | Report status transition is not allowed. |
-| `SUPPORT_TICKET_NOT_FOUND` | 404 | Support ticket not found. |
-| `SUPPORT_TICKET_CLOSED` | 409 | Closed ticket cannot receive normal replies. |
-| `ADMIN_CANNOT_LOCK_SELF` | 409 | Admin cannot lock their own account. |
-| `ADMIN_SYSTEM_ROLE_PROTECTED` | 409 | System role cannot be deleted. |
-| `SETTING_NOT_FOUND` | 404 | App setting not found. |
-| `SETTING_INVALID_VALUE` | 400 | Setting value does not match expected type. |
+| `REPORT_CONCURRENCY_CONFLICT` | 409 | Report `RowVersion` mismatch under concurrent staff update. |
+| `REPORT_MODERATION_TARGET_UNSUPPORTED` | 422 | Hide/Restore content moderation only supports `Memory` and `Diary` targets. |
+| `SUPPORT_TICKET_NOT_FOUND` | 404 | Support ticket not found or not owned by caller. |
+| `SUPPORT_TICKET_CLOSED` | 409 | Closed ticket is locked permanently and cannot receive replies or reopen. |
+| `SUPPORT_TICKET_INVALID_STATUS_TRANSITION` | 409 | Support ticket status transition is not allowed. |
+| `SUPPORT_TICKET_CONCURRENCY_CONFLICT` | 409 | Support ticket `RowVersion` mismatch under concurrent update. |
+| `TEMPLATE_CODE_DUPLICATE` | 409 | FoodCategory or MilestoneTemplate `Code` already exists. |
+| `MILESTONE_TEMPLATE_NOT_FOUND` | 404 | Milestone template not found. |
+| `MILESTONE_TEMPLATE_INVALID_INTERVAL` | 422 | Exactly one of `DayNumber` or `MonthNumber` must be provided. |
+| `ADMIN_SELF_ACTION_BLOCKED` | 409 | Admin cannot lock, soft-delete, or strip `ADMIN` role from their own account. |
+| `ADMIN_LAST_ADMIN_PROTECTED` | 409 | Cannot lock, soft-delete, or remove `ADMIN` role from the last active system administrator. |
+| `ADMIN_SYSTEM_ROLE_PROTECTED` | 409 | System roles (`USER`, `MANAGER`, `ADMIN`) cannot be deleted and `ADMIN` cannot lose `CanManageUsers`/`CanManageRoles`. |
+| `ADMIN_ROLE_NOT_FOUND` | 404 / 400 | Target role or requested role code does not exist. |
+| `ADMIN_ROLE_CODE_DUPLICATE` | 409 | Custom role `Code` already exists. |
+| `ADMIN_ROLE_IN_USE` | 409 | Custom role cannot be deleted while still assigned to users. |
+| `ADMIN_PERMISSION_INVALID` | 400 | One or more requested permission codes are invalid. |
+| `ADMIN_SETTING_NOT_FOUND` | 404 | App setting key not found. |
+| `ADMIN_SETTING_INVALID_VALUE` | 400 | Setting value does not match expected type or allowed runtime range. |
 
 ---
 
