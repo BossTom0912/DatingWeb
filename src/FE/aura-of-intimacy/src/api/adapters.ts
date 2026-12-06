@@ -21,6 +21,27 @@ export function formatApiErrorMessage(error: unknown, fallback: string): string 
       const nextTime = formatUtcDateTime(String(error.details.nextAllowedAt));
       return `[${error.code}] Bạn đang trong thời gian chờ sau lần từ chối trước. Có thể gửi lại sau: ${nextTime}.`;
     }
+    if (error.code === 'PIGGY_GOAL_CURRENCY_LOCKED') {
+      return `[${error.code}] Không thể thay đổi đơn vị tiền tệ vì mục tiêu Heo Đất liên kết đã có giao dịch.`;
+    }
+    if (error.code === 'PIGGY_GOAL_HAS_TRANSACTIONS') {
+      return `[${error.code}] Không thể xóa ngân sách khi mục tiêu Heo Đất liên kết đã có giao dịch hoặc số dư tiết kiệm.`;
+    }
+    if (error.code === 'PIGGY_GOAL_LINKED_TO_ACTIVE_DATE_PLAN') {
+      return `[${error.code}] Mục tiêu Heo Đất đang đồng bộ với kế hoạch hẹn hò đang hoạt động. Vui lòng chỉnh sửa ngân sách từ tab Kế hoạch.`;
+    }
+    if (
+      error.code === 'PIGGY_TARGET_BELOW_CURRENT_AMOUNT' ||
+      error.code === 'DATE_PLAN_BUDGET_BELOW_PIGGY_CURRENT_AMOUNT' ||
+      error.code === 'PIGGY_TARGET_BELOW_CURRENT' ||
+      error.code === 'PIGGY_BUDGET_BELOW_CURRENT' ||
+      error.code === 'PIGGY_AMOUNT_BELOW_CURRENT' ||
+      (error.code === 'VALIDATION_OUT_OF_RANGE' &&
+        (error.field === 'budgetAmount' || error.field === 'targetAmount') &&
+        /current|saved|balance/i.test(error.message))
+    ) {
+      return `[${error.code}] Ngân sách / mục tiêu mới không thể thấp hơn số tiền đã tiết kiệm trong Heo Đất.`;
+    }
     return `[${error.code}] ${error.message}`;
   }
   if (error instanceof DOMException && error.name === 'AbortError') {

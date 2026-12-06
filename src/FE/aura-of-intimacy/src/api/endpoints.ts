@@ -165,6 +165,7 @@ export const invitationsApi = {
   accept: (id: string, relationshipStartDate?: string | null) =>
     apiRequest<CoupleSummaryResponse>(`/api/couple-invitations/${id}/accept`, {
       method: 'POST',
+      abortOnContextInvalidation: false,
       body: JSON.stringify({ relationshipStartDate: relationshipStartDate || null }),
     }),
 
@@ -217,6 +218,7 @@ export const couplesApi = {
       `/api/couples/current/disconnection-requests/${requestId}/respond`,
       {
         method: 'POST',
+        abortOnContextInvalidation: false,
         body: JSON.stringify({ approve, reason }),
       },
     ),

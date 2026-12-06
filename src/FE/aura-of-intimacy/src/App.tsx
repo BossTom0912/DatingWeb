@@ -139,6 +139,7 @@ export default function App() {
   const [isDemoMode, setIsDemoMode] = useState(false);
   const [hasEntered, setHasEntered] = useState(false);
   const [isRestoringSession, setIsRestoringSession] = useState(() => Boolean(sessionManager.getAuthSession()));
+  const [restoreError, setRestoreError] = useState<string | null>(null);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [contextGeneration, setContextGeneration] = useState(() => sessionManager.getGeneration());
 
@@ -148,6 +149,13 @@ export default function App() {
   const [coupleHistory, setCoupleHistory] = useState<CoupleHistorySummaryResponse[]>([]);
   const [selectedHistoryCoupleId, setSelectedHistoryCoupleId] = useState<string | null>(null);
   const [selectedHistoryCoupleDto, setSelectedHistoryCoupleDto] = useState<CoupleDetailResponse | null>(null);
+  const selectedHistoryCoupleIdRef = useRef<string | null>(selectedHistoryCoupleId);
+  selectedHistoryCoupleIdRef.current = selectedHistoryCoupleId;
+
+  const coupleRefreshInFlightRef = useRef<Promise<void> | null>(null);
+  const coupleRefreshPendingRef = useRef(false);
+  const lastCoupleRefreshStartedAtRef = useRef(0);
+  const lastLocalRefreshTriggeredAtRef = useRef(0);
 
   // Authenticated Server Feature Summaries
   const [dashboardData, setDashboardData] = useState<DashboardResponse | null>(null);
@@ -178,6 +186,10 @@ export default function App() {
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
 
   const resetAuthenticatedCaches = useCallback(() => {
+    selectedHistoryCoupleIdRef.current = null;
+    coupleRefreshPendingRef.current = false;
+    lastCoupleRefreshStartedAtRef.current = 0;
+    lastLocalRefreshTriggeredAtRef.current = 0;
     setProfile(null);
     setActiveCoupleDto(null);
     setCoupleHistory([]);
@@ -222,7 +234,7 @@ export default function App() {
   }, []);
 
   const loadAuthenticatedOverview = useCallback(
-    async (overrideHistoryCoupleId: string | null = selectedHistoryCoupleId) => {
+    async (overrideHistoryCoupleId: string | null = selectedHistoryCoupleIdRef.current) => {
       const gen = sessionManager.getGeneration();
       setIsDashboardLoading(true);
       setDashboardError(null);
@@ -291,56 +303,90 @@ export default function App() {
         }
       }
     },
-    [selectedHistoryCoupleId],
+    [],
   );
 
-  // Restore session on mount (either real auth tokens via server /api/auth/me or Demo mode)
-  useEffect(() => {
-    const authSession = sessionManager.getAuthSession();
-    if (!authSession) {
-      if (sessionManager.isDemoModeActive()) {
-        const snap = sessionManager.loadDemoState(DEMO_INITIAL_SNAPSHOT);
-        setDemoCouple(snap.couple);
-        setDemoMemories(snap.memories);
-        setDemoSavingsGoal(snap.savingsGoal);
-        setDemoSavingsTransactions(snap.savingsTransactions);
-        setDemoPlannerData(snap.plannerData);
-        setDemoFoodOptions(snap.foodOptions);
-        setDemoLastEaten(snap.lastEaten);
-        setIsDemoMode(true);
-        setHasEntered(true);
+  const runSessionRestore = useCallback(
+    async (isCancelled: () => boolean = () => false) => {
+      const authSession = sessionManager.getAuthSession();
+      if (!authSession) {
+        if (sessionManager.isDemoModeActive()) {
+          const snap = sessionManager.loadDemoState(DEMO_INITIAL_SNAPSHOT);
+          setDemoCouple(snap.couple);
+          setDemoMemories(snap.memories);
+          setDemoSavingsGoal(snap.savingsGoal);
+          setDemoSavingsTransactions(snap.savingsTransactions);
+          setDemoPlannerData(snap.plannerData);
+          setDemoFoodOptions(snap.foodOptions);
+          setDemoLastEaten(snap.lastEaten);
+          setIsDemoMode(true);
+          setHasEntered(true);
+        }
+        setRestoreError(null);
+        setIsRestoringSession(false);
+        return;
       }
-      setIsRestoringSession(false);
-      return;
-    }
 
-    let cancelled = false;
-    const restore = async () => {
+      setIsRestoringSession(true);
+      setRestoreError(null);
       try {
         const [, meProfile] = await Promise.all([authApi.me(), profileApi.getMe()]);
-        if (cancelled) return;
+        if (isCancelled()) return;
         setProfile(meProfile);
         setIsAuthenticated(true);
         setIsDemoMode(false);
+        setRestoreError(null);
         await loadAuthenticatedOverview(null);
-        if (cancelled) return;
+        if (isCancelled()) return;
         if (sessionStorage.getItem('aura_ui_entered') === 'true') {
           setHasEntered(true);
         }
       } catch (err) {
-        if (cancelled || isAbortError(err)) return;
-        sessionManager.clearAuthSession();
-        resetAuthenticatedCaches();
-        setIsAuthenticated(false);
-        setHasEntered(false);
+        if (isCancelled() || isAbortError(err)) return;
+        const isInvalidAuth =
+          err instanceof ApiRequestError &&
+          (err.status === 401 || err.status === 403 || err.status === 409);
+
+        if (isInvalidAuth || !sessionManager.getAuthSession()) {
+          sessionManager.clearAuthSession();
+          resetAuthenticatedCaches();
+          setIsAuthenticated(false);
+          setHasEntered(false);
+          setRestoreError(null);
+          setSessionNotice(
+            formatApiErrorMessage(err, 'Phiên đăng nhập đã hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại.'),
+          );
+        } else {
+          // Preserve tokens in localStorage on network or 5xx errors so the user can retry safely.
+          setRestoreError(
+            formatApiErrorMessage(
+              err,
+              'Không thể kết nối máy chủ để khôi phục phiên đăng nhập. Vui lòng thử lại.',
+            ),
+          );
+        }
       } finally {
-        if (!cancelled) {
+        if (!isCancelled()) {
           setIsRestoringSession(false);
         }
       }
-    };
+    },
+    [loadAuthenticatedOverview, resetAuthenticatedCaches],
+  );
 
-    void restore();
+  const initialRestoreCompletedRef = useRef(false);
+  const runSessionRestoreRef = useRef(runSessionRestore);
+  runSessionRestoreRef.current = runSessionRestore;
+
+  // Restore session ONCE on mount (StrictMode-safe; manual retry calls runSessionRestore() directly)
+  useEffect(() => {
+    if (initialRestoreCompletedRef.current) return;
+    let cancelled = false;
+    void runSessionRestoreRef.current(() => cancelled).finally(() => {
+      if (!cancelled) {
+        initialRestoreCompletedRef.current = true;
+      }
+    });
     return () => {
       cancelled = true;
     };
@@ -374,6 +420,7 @@ export default function App() {
     const newGen = sessionManager.invalidateContext('user-authenticated');
     setContextGeneration(newGen);
     resetAuthenticatedCaches();
+    setRestoreError(null);
     setSessionNotice(null);
     setIsDemoMode(false);
     setIsAuthenticated(true);
@@ -383,13 +430,49 @@ export default function App() {
     await loadAuthenticatedOverview(null);
   };
 
-  const handleRefreshCoupleState = useCallback(async () => {
-    const newGen = sessionManager.invalidateContext('couple-refreshed');
-    setContextGeneration(newGen);
-    setSelectedHistoryCoupleId(null);
-    setSelectedHistoryCoupleDto(null);
-    await loadAuthenticatedOverview(null);
-  }, [loadAuthenticatedOverview]);
+  const COUPLE_REFRESH_COALESCE_MS = 1500;
+
+  const handleRefreshCoupleState = useCallback(
+    async (source: 'local' | 'realtime' = 'local') => {
+      const now = Date.now();
+      if (source === 'local') {
+        lastLocalRefreshTriggeredAtRef.current = now;
+      } else if (now - lastLocalRefreshTriggeredAtRef.current < COUPLE_REFRESH_COALESCE_MS) {
+        // Suppress duplicate SignalR CoupleStateChanged echo from the same local couple transition
+        return coupleRefreshInFlightRef.current ?? Promise.resolve();
+      }
+
+      if (coupleRefreshInFlightRef.current) {
+        if (now - lastCoupleRefreshStartedAtRef.current >= COUPLE_REFRESH_COALESCE_MS) {
+          coupleRefreshPendingRef.current = true;
+        }
+        return coupleRefreshInFlightRef.current;
+      }
+
+      const run = (async () => {
+        do {
+          coupleRefreshPendingRef.current = false;
+          lastCoupleRefreshStartedAtRef.current = Date.now();
+          const newGen = sessionManager.invalidateContext('couple-refreshed');
+          setContextGeneration(newGen);
+          selectedHistoryCoupleIdRef.current = null;
+          setSelectedHistoryCoupleId(null);
+          setSelectedHistoryCoupleDto(null);
+          await loadAuthenticatedOverview(null);
+        } while (coupleRefreshPendingRef.current);
+      })();
+
+      coupleRefreshInFlightRef.current = run;
+      try {
+        await run;
+      } finally {
+        if (coupleRefreshInFlightRef.current === run) {
+          coupleRefreshInFlightRef.current = null;
+        }
+      }
+    },
+    [loadAuthenticatedOverview],
+  );
 
   const handleHeroBackgroundUpdated = useCallback(
     (state?: CoupleHeroBackgroundStateResponse) => {
@@ -404,14 +487,11 @@ export default function App() {
             : prev,
         );
       } else {
-        void loadAuthenticatedOverview(selectedHistoryCoupleId);
+        void loadAuthenticatedOverview(selectedHistoryCoupleIdRef.current);
       }
     },
-    [loadAuthenticatedOverview, selectedHistoryCoupleId],
+    [loadAuthenticatedOverview],
   );
-
-  const selectedHistoryCoupleIdRef = useRef<string | null>(selectedHistoryCoupleId);
-  selectedHistoryCoupleIdRef.current = selectedHistoryCoupleId;
 
   const latestOverviewLoaderRef = useRef(loadAuthenticatedOverview);
   latestOverviewLoaderRef.current = loadAuthenticatedOverview;
@@ -464,7 +544,7 @@ export default function App() {
 
     const handleRealtimeEvent = (event: RealtimeCoupleEventMessage) => {
       if (event.eventType === 'CoupleStateChanged') {
-        void latestRefreshCoupleRef.current();
+        void latestRefreshCoupleRef.current('realtime');
         return;
       }
 
@@ -511,9 +591,10 @@ export default function App() {
   }, [isAuthenticated, profile?.id]);
 
   const handleSelectCoupleScope = async (coupleId: string | null) => {
-    if (coupleId === selectedHistoryCoupleId) return;
+    if (coupleId === selectedHistoryCoupleIdRef.current) return;
     const newGen = sessionManager.invalidateContext('couple-history-switched');
     setContextGeneration(newGen);
+    selectedHistoryCoupleIdRef.current = coupleId;
     setSelectedHistoryCoupleId(coupleId);
     setSelectedHistoryCoupleDto(null);
     setDashboardData(null);
@@ -558,6 +639,7 @@ export default function App() {
     sessionStorage.removeItem('aura_ui_entered');
     setContextGeneration(sessionManager.getGeneration());
     resetAuthenticatedCaches();
+    setRestoreError(null);
     setIsAuthenticated(false);
     setIsDemoMode(false);
     setHasEntered(false);
@@ -578,12 +660,24 @@ export default function App() {
     sessionStorage.removeItem('aura_ui_entered');
     setContextGeneration(sessionManager.getGeneration());
     resetAuthenticatedCaches();
+    setRestoreError(null);
     setIsAuthenticated(false);
     setIsDemoMode(false);
     setHasEntered(false);
     setActiveTab('dashboard');
     setSessionNotice('Đã đăng xuất khỏi tất cả thiết bị.');
   };
+
+  const handleSelectNavTab = useCallback((tab: string) => {
+    if (tab !== 'planner') {
+      setFocusedPlanId(null);
+    }
+    if (tab !== 'piggy') {
+      setFocusedPiggyGoalId(null);
+    }
+    setActiveTab(tab);
+    setIsMobileMenuOpen(false);
+  }, []);
 
   const handleEnterApp = () => {
     setActiveTab('dashboard');
@@ -642,6 +736,39 @@ export default function App() {
     );
   }
 
+  if (restoreError && !isAuthenticated) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center p-6 font-body">
+        <div className="w-full max-w-md rounded-3xl border border-outline-variant/40 bg-white p-8 shadow-xl space-y-4 text-center">
+          <Heart className="mx-auto h-10 w-10 text-primary" />
+          <h1 className="font-headline text-2xl font-bold text-primary">Tạm mất kết nối máy chủ</h1>
+          <p className="rounded-xl bg-error-container px-4 py-3 text-xs font-semibold text-on-error-container">
+            {restoreError}
+          </p>
+          <p className="text-xs leading-relaxed text-on-surface-variant">
+            Phiên đăng nhập của bạn vẫn được giữ an toàn trên thiết bị. Hãy kiểm tra mạng hoặc thử kết nối lại.
+          </p>
+          <div className="flex flex-col gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() => void runSessionRestore()}
+              className="w-full rounded-full bg-primary py-3 text-xs font-bold text-on-primary shadow-md hover:bg-primary/90 cursor-pointer"
+            >
+              Thử kết nối lại
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="w-full rounded-full border border-outline-variant bg-white py-2.5 text-xs font-bold text-on-surface-variant hover:text-primary cursor-pointer"
+            >
+              Đăng xuất & quay lại đăng nhập
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!hasEntered) {
     return (
       <LandingScreen
@@ -660,7 +787,7 @@ export default function App() {
           void handleSelectCoupleScope(histId);
         }}
         onAuthenticated={handleAuthenticated}
-        onRefreshCoupleState={handleRefreshCoupleState}
+        onRefreshCoupleState={() => handleRefreshCoupleState('local')}
         onEnterDemoMode={handleEnterDemoMode}
         onLogout={handleLogout}
         onLogoutAll={handleLogoutAll}
@@ -692,7 +819,7 @@ export default function App() {
             setSavingsGoal={setDemoSavingsGoal}
             savingsTransactions={demoSavingsTransactions}
             setSavingsTransactions={setDemoSavingsTransactions}
-            setActiveTab={setActiveTab}
+            setActiveTab={handleSelectNavTab}
             onAddMemoryClick={() => {
               setEditingMemory(null);
               setShowAddMemoryModal(true);
@@ -712,6 +839,11 @@ export default function App() {
             refreshNonce={memoryRefreshNonce}
             visitedMemories={demoMemories}
             setVisitedMemories={setDemoMemories}
+            onMemoriesChanged={() => {
+              if (!selectedHistoryCoupleId) {
+                void loadAuthenticatedOverview(null);
+              }
+            }}
             onAddMemoryClick={() => {
               setEditingMemory(null);
               setShowAddMemoryModal(true);
@@ -746,6 +878,7 @@ export default function App() {
             currentUserId={profile?.id ?? null}
             contextGeneration={contextGeneration}
             initialSelectedPlanId={focusedPlanId}
+            onConsumeFocusedPlan={() => setFocusedPlanId(null)}
             onPlansChanged={() => {
               if (!selectedHistoryCoupleId) {
                 void loadAuthenticatedOverview(null);
@@ -768,6 +901,7 @@ export default function App() {
             selectedCoupleId={selectedHistoryCoupleId}
             contextGeneration={contextGeneration}
             initialSelectedGoalId={focusedPiggyGoalId}
+            onConsumeFocusedGoal={() => setFocusedPiggyGoalId(null)}
             onGoalsChanged={() => void loadAuthenticatedOverview(selectedHistoryCoupleId)}
             onOpenDatePlan={(datePlanId) => {
               setFocusedPlanId(datePlanId);
@@ -784,7 +918,7 @@ export default function App() {
           <PersonalProfileScreen
             couple={effectiveCouple}
             setCouple={setDemoCouple}
-            setActiveTab={setActiveTab}
+            setActiveTab={handleSelectNavTab}
             isDemoMode={isDemoMode}
             contextGeneration={contextGeneration}
             profile={profile}
@@ -806,10 +940,7 @@ export default function App() {
       {/* 1. DESKTOP NAVIGATION SIDEBAR */}
       <Sidebar
         activeTab={activeTab}
-        setActiveTab={(tab) => {
-          setActiveTab(tab);
-          setIsMobileMenuOpen(false);
-        }}
+        setActiveTab={handleSelectNavTab}
         couple={effectiveCouple}
         daysTogether={effectiveDaysTogether}
         isDemoMode={isDemoMode}
@@ -975,10 +1106,7 @@ export default function App() {
                       <button
                         key={item.id}
                         type="button"
-                        onClick={() => {
-                          setActiveTab(item.id);
-                          setIsMobileMenuOpen(false);
-                        }}
+                        onClick={() => handleSelectNavTab(item.id)}
                         className={`w-full flex items-center gap-4 px-4 py-3 rounded-full transition-all ${
                           isActive
                             ? 'bg-primary-container text-on-primary-container font-bold shadow-sm'
@@ -1054,7 +1182,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => handleSelectNavTab(item.id)}
                 className={`flex flex-col items-center justify-center py-1 transition-all ${
                   isActive ? 'text-primary scale-110' : 'text-on-surface-variant/60 hover:text-primary'
                 }`}

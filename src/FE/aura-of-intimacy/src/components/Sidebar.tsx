@@ -142,7 +142,7 @@ export default function Sidebar({
 
         {/* Return to pairing screen button (navigation only) */}
         <button
-          id="btn-sidebar-disconnect"
+          id="btn-sidebar-pairing"
           type="button"
           onClick={onReturnToPairing}
           className="w-full bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-primary font-bold py-2.5 px-4 rounded-full border border-outline-variant/20 transition-all active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer"
