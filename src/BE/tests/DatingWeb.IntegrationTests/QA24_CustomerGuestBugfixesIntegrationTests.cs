@@ -73,6 +73,16 @@ public class QA24_CustomerGuestBugfixesIntegrationTests : IClassFixture<SqlServe
             return Task.CompletedTask;
         }
 
+        public Task SendPasswordResetCodeAsync(
+            string recipientEmail,
+            string displayName,
+            string code,
+            DateTime expiresAt,
+            CancellationToken cancellationToken)
+        {
+            return SendEmailVerificationCodeAsync(recipientEmail, displayName, code, expiresAt, cancellationToken);
+        }
+
         public string? GetLastCode(string email)
         {
             if (_codes.TryGetValue(email, out var list))

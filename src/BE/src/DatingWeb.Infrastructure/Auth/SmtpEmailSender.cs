@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Mail;
+using System.Text;
 using DatingWeb.Application.Auth;
+using DatingWeb.Application.Common;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -26,6 +28,57 @@ public sealed class SmtpEmailSender : IEmailSender
         DateTime expiresAt,
         CancellationToken cancellationToken)
     {
+        EnsureSmtpConfigured();
+
+        var utcExpiresAt = UtcDateTimeHelper.NormalizeUtc(expiresAt);
+        using var message = new MailMessage(
+            new MailAddress(_options.SenderEmail, _options.SenderName),
+            new MailAddress(recipientEmail))
+        {
+            Subject = "Ma xac nhan tai khoan Aura of Intimacy",
+            Body = $"Chao {displayName},\n\nMa xac nhan cua ban la: {code}\nMa het han luc {utcExpiresAt:HH:mm} UTC. Khong chia se ma nay voi bat ky ai.\n\nAura of Intimacy",
+            SubjectEncoding = Encoding.UTF8,
+            BodyEncoding = Encoding.UTF8,
+            IsBodyHtml = false
+        };
+
+        await SendMailInternalAsync(
+            message,
+            recipientEmail,
+            "Failed to deliver the Aura verification email through SMTP. Recipient: {RecipientEmail}",
+            cancellationToken);
+    }
+
+    public async Task SendPasswordResetCodeAsync(
+        string recipientEmail,
+        string displayName,
+        string code,
+        DateTime expiresAt,
+        CancellationToken cancellationToken)
+    {
+        EnsureSmtpConfigured();
+
+        var utcExpiresAt = UtcDateTimeHelper.NormalizeUtc(expiresAt);
+        using var message = new MailMessage(
+            new MailAddress(_options.SenderEmail, _options.SenderName),
+            new MailAddress(recipientEmail))
+        {
+            Subject = "Mã đặt lại mật khẩu Aura of Intimacy",
+            Body = $"Chào {displayName},\n\nMã đặt lại mật khẩu tài khoản Aura of Intimacy của bạn là: {code}\nMã có hiệu lực đến {utcExpiresAt:yyyy-MM-dd HH:mm:ss} UTC.\nTuyệt đối không chia sẻ mã này với bất kỳ ai. Nếu bạn không yêu cầu đặt lại mật khẩu, vui lòng bỏ qua email này.\n\nAura of Intimacy",
+            SubjectEncoding = Encoding.UTF8,
+            BodyEncoding = Encoding.UTF8,
+            IsBodyHtml = false
+        };
+
+        await SendMailInternalAsync(
+            message,
+            recipientEmail,
+            "Failed to deliver the Aura password reset email through SMTP. Recipient: {RecipientEmail}",
+            cancellationToken);
+    }
+
+    private void EnsureSmtpConfigured()
+    {
         if (string.IsNullOrWhiteSpace(_options.SmtpHost)
             || string.IsNullOrWhiteSpace(_options.SmtpUserName)
             || string.IsNullOrWhiteSpace(_options.SmtpPassword)
@@ -33,16 +86,14 @@ public sealed class SmtpEmailSender : IEmailSender
         {
             throw new InvalidOperationException("EmailVerification SMTP settings are incomplete.");
         }
+    }
 
-        using var message = new MailMessage(
-            new MailAddress(_options.SenderEmail, _options.SenderName),
-            new MailAddress(recipientEmail))
-        {
-            Subject = "Ma xac nhan tai khoan Aura of Intimacy",
-            Body = $"Chao {displayName},\n\nMa xac nhan cua ban la: {code}\nMa het han luc luc {expiresAt:HH:mm} UTC. Khong chia se ma nay voi bat ky ai.\n\nAura of Intimacy",
-            IsBodyHtml = false
-        };
-
+    private async Task SendMailInternalAsync(
+        MailMessage message,
+        string recipientEmail,
+        string failureLogTemplate,
+        CancellationToken cancellationToken)
+    {
         var smtpPassword = string.Concat(_options.SmtpPassword.Where(character => !char.IsWhiteSpace(character)));
         using var client = new SmtpClient(_options.SmtpHost, _options.SmtpPort)
         {
@@ -53,14 +104,11 @@ public sealed class SmtpEmailSender : IEmailSender
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await client.SendMailAsync(message);
+            await client.SendMailAsync(message, cancellationToken);
         }
         catch (Exception exception)
         {
-            _logger.LogError(
-                exception,
-                "Failed to deliver the Aura verification email through SMTP. Recipient: {RecipientEmail}",
-                recipientEmail);
+            _logger.LogError(exception, failureLogTemplate, recipientEmail);
             throw;
         }
     }

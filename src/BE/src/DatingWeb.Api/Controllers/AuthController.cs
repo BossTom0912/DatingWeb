@@ -1,9 +1,11 @@
+using DatingWeb.Api.Options;
 using DatingWeb.Application.Auth;
 using DatingWeb.Application.Common;
 using DatingWeb.Contracts.Auth;
 using DatingWeb.Contracts.Common;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace DatingWeb.Api.Controllers;
 
@@ -21,10 +23,12 @@ public sealed class AuthController : ControllerBase
     }
 
     [AllowAnonymous]
+    [EnableRateLimiting(RateLimitingPolicies.AuthOtp)]
     [HttpPost("register")]
     [ProducesResponseType(typeof(ApiResponse<EmailVerificationDispatchResponse>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<EmailVerificationDispatchResponse>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<EmailVerificationDispatchResponse>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<ApiResponse<EmailVerificationDispatchResponse>>> Register(
         [FromBody] RegisterRequest request,
         CancellationToken cancellationToken)
@@ -34,10 +38,12 @@ public sealed class AuthController : ControllerBase
     }
 
     [AllowAnonymous]
+    [EnableRateLimiting(RateLimitingPolicies.AuthOtp)]
     [HttpPost("verify-email")]
     [ProducesResponseType(typeof(ApiResponse<AuthTokenResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<AuthTokenResponse>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<AuthTokenResponse>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<ApiResponse<AuthTokenResponse>>> VerifyEmail(
         [FromBody] VerifyEmailRequest request,
         CancellationToken cancellationToken)
@@ -52,10 +58,12 @@ public sealed class AuthController : ControllerBase
     }
 
     [AllowAnonymous]
+    [EnableRateLimiting(RateLimitingPolicies.AuthOtp)]
     [HttpPost("resend-email-verification")]
     [ProducesResponseType(typeof(ApiResponse<EmailVerificationDispatchResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<EmailVerificationDispatchResponse>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<EmailVerificationDispatchResponse>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<ApiResponse<EmailVerificationDispatchResponse>>> ResendEmailVerification(
         [FromBody] ResendEmailVerificationRequest request,
         CancellationToken cancellationToken)
@@ -64,9 +72,11 @@ public sealed class AuthController : ControllerBase
     }
 
     [AllowAnonymous]
+    [EnableRateLimiting(RateLimitingPolicies.AuthLogin)]
     [HttpPost("login")]
     [ProducesResponseType(typeof(ApiResponse<AuthTokenResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<AuthTokenResponse>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<ApiResponse<AuthTokenResponse>>> Login(
         [FromBody] LoginRequest request,
         CancellationToken cancellationToken)
@@ -81,10 +91,12 @@ public sealed class AuthController : ControllerBase
     }
 
     [AllowAnonymous]
+    [EnableRateLimiting(RateLimitingPolicies.AuthLogin)]
     [HttpPost("refresh")]
     [ProducesResponseType(typeof(ApiResponse<AuthTokenResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<AuthTokenResponse>), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ApiResponse<AuthTokenResponse>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<ApiResponse<AuthTokenResponse>>> Refresh(
         [FromBody] RefreshTokenRequest request,
         CancellationToken cancellationToken)
@@ -131,6 +143,57 @@ public sealed class AuthController : ControllerBase
         }
 
         var result = await _authService.LogoutAllAsync(userId, cancellationToken);
+        return ToActionResult(result);
+    }
+
+    [AllowAnonymous]
+    [EnableRateLimiting(RateLimitingPolicies.AuthOtp)]
+    [HttpPost("forgot-password")]
+    [ProducesResponseType(typeof(ApiResponse<PasswordResetDispatchResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<PasswordResetDispatchResponse>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status429TooManyRequests)]
+    [ProducesResponseType(typeof(ApiResponse<PasswordResetDispatchResponse>), StatusCodes.Status503ServiceUnavailable)]
+    public async Task<ActionResult<ApiResponse<PasswordResetDispatchResponse>>> ForgotPassword(
+        [FromBody] ForgotPasswordRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await _authService.ForgotPasswordAsync(request, cancellationToken);
+        return ToActionResult(result);
+    }
+
+    [AllowAnonymous]
+    [EnableRateLimiting(RateLimitingPolicies.AuthOtp)]
+    [HttpPost("reset-password")]
+    [ProducesResponseType(typeof(ApiResponse<PasswordResetResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<PasswordResetResponse>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status429TooManyRequests)]
+    public async Task<ActionResult<ApiResponse<PasswordResetResponse>>> ResetPassword(
+        [FromBody] ResetPasswordRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await _authService.ResetPasswordAsync(request, cancellationToken);
+        return ToActionResult(result);
+    }
+
+    [Authorize]
+    [HttpPost("change-password")]
+    [ProducesResponseType(typeof(ApiResponse<ChangePasswordResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<ChangePasswordResponse>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<ChangePasswordResponse>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiResponse<ChangePasswordResponse>), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiResponse<ChangePasswordResponse>), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<ApiResponse<ChangePasswordResponse>>> ChangePassword(
+        [FromBody] ChangePasswordRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (_currentUserService.UserId is not { } userId)
+        {
+            return UnauthorizedFailure<ChangePasswordResponse>(
+                ErrorCodes.AuthAccessTokenInvalid,
+                "Access token is invalid.");
+        }
+
+        var result = await _authService.ChangePasswordAsync(userId, request, cancellationToken);
         return ToActionResult(result);
     }
 

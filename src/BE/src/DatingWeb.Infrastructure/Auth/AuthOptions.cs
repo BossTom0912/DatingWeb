@@ -5,6 +5,7 @@ public sealed class AuthOptions
     public const string SectionName = "Auth";
 
     public int PasswordMinLength { get; init; } = 8;
+    public int PasswordMaxLength { get; init; } = 128;
     public string AuraIdPrefix { get; init; } = "AURA";
     public string AuraIdAllowedCharacters { get; init; } = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     public int AuraIdRandomLength { get; init; } = 6;

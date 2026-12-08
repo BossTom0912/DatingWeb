@@ -205,6 +205,7 @@ public sealed class RefreshTokenConfiguration : IEntityTypeConfiguration<Refresh
         builder.Property(token => token.TokenHash).HasMaxLength(500).IsRequired();
         builder.Property(token => token.ExpiresAt).HasColumnType("datetime2");
         builder.Property(token => token.RevokedAt).HasColumnType("datetime2");
+        builder.Property(token => token.RevokedReason).HasMaxLength(100);
         builder.Property(token => token.DeviceInfo).HasMaxLength(300);
         builder.Property(token => token.IpAddress).HasMaxLength(64);
         builder.Property(token => token.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");

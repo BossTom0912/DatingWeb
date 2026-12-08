@@ -9,6 +9,7 @@ public static class ErrorCodes
     public const string CommonConflict = "COMMON_CONFLICT";
     public const string CommonIdempotencyKeyReusePayloadMismatch = "COMMON_IDEMPOTENCY_KEY_REUSE_PAYLOAD_MISMATCH";
     public const string CommonRateLimited = "COMMON_RATE_LIMITED";
+    public const string CommonServiceUnavailable = "COMMON_SERVICE_UNAVAILABLE";
 
     public const string ValidationRequired = "VALIDATION_REQUIRED";
     public const string ValidationInvalidFormat = "VALIDATION_INVALID_FORMAT";
@@ -35,6 +36,12 @@ public static class ErrorCodes
     public const string AuthEmailOtpResendTooSoon = "AUTH_EMAIL_OTP_RESEND_TOO_SOON";
     public const string AuthEmailSmtpNotConfigured = "AUTH_EMAIL_SMTP_NOT_CONFIGURED";
     public const string AuthEmailDeliveryUnavailable = "AUTH_EMAIL_DELIVERY_UNAVAILABLE";
+    public const string AuthPasswordResetCodeInvalid = "AUTH_PASSWORD_RESET_CODE_INVALID";
+    public const string AuthPasswordResetCodeExpired = "AUTH_PASSWORD_RESET_CODE_EXPIRED";
+    public const string AuthPasswordResetTooManyAttempts = "AUTH_PASSWORD_RESET_TOO_MANY_ATTEMPTS";
+    public const string AuthPasswordResetResendTooSoon = "AUTH_PASSWORD_RESET_RESEND_TOO_SOON";
+    public const string AuthCurrentPasswordInvalid = "AUTH_CURRENT_PASSWORD_INVALID";
+    public const string AuthNewPasswordSameAsCurrent = "AUTH_NEW_PASSWORD_SAME_AS_CURRENT";
 
     public const string UserEmailAlreadyExists = "USER_EMAIL_ALREADY_EXISTS";
     public const string UserUsernameAlreadyExists = "USER_USERNAME_ALREADY_EXISTS";

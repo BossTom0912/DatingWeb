@@ -21,12 +21,15 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
 
     private readonly SqlServerDatabaseFixture _dbFixture;
     public string FileStorageRootPath { get; } = Path.Combine(Path.GetTempPath(), $"DatingWeb_TestFiles_{Guid.NewGuid():N}");
+    public string DataProtectionKeysRootPath { get; } = Path.Combine(Path.GetTempPath(), $"DatingWeb_TestDpKeys_{Guid.NewGuid():N}");
     public FakeTimeProvider FakeTime { get; } = new(new DateTimeOffset(2026, 11, 24, 12, 0, 0, TimeSpan.Zero));
     public TestEmailSender EmailSender { get; } = new();
 
     public CustomWebApplicationFactory(SqlServerDatabaseFixture dbFixture)
     {
         _dbFixture = dbFixture;
+        Directory.CreateDirectory(FileStorageRootPath);
+        Directory.CreateDirectory(DataProtectionKeysRootPath);
 
         // Set environment variables for the test process so Program.cs picks them up immediately
         Environment.SetEnvironmentVariable("Jwt__SigningKey", TestJwtKey);
@@ -66,7 +69,9 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
                 ["EmailVerification:SenderEmail"] = "noreply@example.com",
                 ["EmailVerification:SenderName"] = "Aura of Intimacy",
                 ["FileStorage:Provider"] = "Local",
-                ["FileStorage:LocalRootPath"] = FileStorageRootPath
+                ["FileStorage:LocalRootPath"] = FileStorageRootPath,
+                ["DataProtection:KeysPath"] = DataProtectionKeysRootPath,
+                ["RateLimiting:Enabled"] = "false"
             });
         });
 
@@ -141,6 +146,18 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
             catch
             {
                 // Best-effort cleanup of temp test file storage
+            }
+
+            try
+            {
+                if (Directory.Exists(DataProtectionKeysRootPath))
+                {
+                    Directory.Delete(DataProtectionKeysRootPath, recursive: true);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup of temp test DataProtection keys
             }
         }
     }

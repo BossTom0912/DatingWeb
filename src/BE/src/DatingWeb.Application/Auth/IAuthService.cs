@@ -39,4 +39,17 @@ public interface IAuthService
     Task<ApplicationResult<LogoutAllResponse>> LogoutAllAsync(
         Guid userId,
         CancellationToken cancellationToken);
+
+    Task<ApplicationResult<PasswordResetDispatchResponse>> ForgotPasswordAsync(
+        ForgotPasswordRequest request,
+        CancellationToken cancellationToken);
+
+    Task<ApplicationResult<PasswordResetResponse>> ResetPasswordAsync(
+        ResetPasswordRequest request,
+        CancellationToken cancellationToken);
+
+    Task<ApplicationResult<ChangePasswordResponse>> ChangePasswordAsync(
+        Guid userId,
+        ChangePasswordRequest request,
+        CancellationToken cancellationToken);
 }

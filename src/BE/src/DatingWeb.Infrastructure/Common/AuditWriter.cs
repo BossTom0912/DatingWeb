@@ -19,6 +19,8 @@ public sealed class AuditWriter : IAuditWriter
         "code",
         "emailcode",
         "verificationcode",
+        "resetcode",
+        "passwordresetcode",
         "otp",
         "password",
         "passwordhash",

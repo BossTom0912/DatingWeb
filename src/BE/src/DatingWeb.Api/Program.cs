@@ -1,17 +1,22 @@
 using DatingWeb.Api.Extensions;
 using DatingWeb.Api.Hubs;
+using DatingWeb.Api.Middleware;
 using DatingWeb.Api.Services;
 using DatingWeb.Application;
 using DatingWeb.Application.Auth;
 using DatingWeb.Application.Common;
 using DatingWeb.Contracts.Common;
 using DatingWeb.Infrastructure;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.OpenApi.Models;
 
 const string FrontendCorsPolicy = "FrontendCorsPolicy";
 
 var builder = WebApplication.CreateBuilder(args);
+
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.AddServerHeader = false;
+});
 
 builder.Logging.ClearProviders();
 builder.Logging.AddConsole();
@@ -21,14 +26,9 @@ if (builder.Environment.IsDevelopment())
 {
     builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true);
     builder.Configuration.AddEnvironmentVariables();
-
-    var dataProtectionKeysPath = Path.Combine(builder.Environment.ContentRootPath, "App_Data", "DataProtectionKeys");
-    Directory.CreateDirectory(dataProtectionKeysPath);
-    builder.Services
-        .AddDataProtection()
-        .PersistKeysToFileSystem(new DirectoryInfo(dataProtectionKeysPath));
 }
 
+builder.Services.AddDatingWebSecurityHardening(builder.Configuration, builder.Environment);
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
 builder.Services.AddControllers();
@@ -94,7 +94,7 @@ builder.Services.AddCors(options =>
             .WithOrigins(allowedOrigins)
             .AllowAnyHeader()
             .AllowAnyMethod()
-            .WithExposedHeaders("X-Cache-Lookup");
+            .WithExposedHeaders("X-Cache-Lookup", "Retry-After");
 
         if (allowedOrigins.Length > 0)
         {
@@ -111,6 +111,9 @@ builder.Services.AddInfrastructure(builder.Configuration);
 
 var app = builder.Build();
 
+app.UseForwardedHeaders();
+app.UseDatingWebSecurityHeaders();
+
 app.UseExceptionHandler(exceptionHandlerApp =>
 {
     exceptionHandlerApp.Run(async context =>
@@ -122,6 +125,7 @@ app.UseExceptionHandler(exceptionHandlerApp =>
 
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
         context.Response.ContentType = "application/json";
+        SecurityHeadersMiddleware.ApplySecurityHeaders(context.Response.Headers);
         const string message = "An unexpected error occurred.";
         await context.Response.WriteAsJsonAsync(
             ApiResponse<object>.Failure(
@@ -142,6 +146,7 @@ if (app.Environment.IsDevelopment())
 
 if (!app.Environment.IsDevelopment())
 {
+    app.UseHsts();
     app.UseHttpsRedirection();
 }
 
@@ -149,6 +154,7 @@ app.UseCors(FrontendCorsPolicy);
 
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 
 app.MapControllers();
 app.MapHub<CoupleSyncHub>(CoupleSyncHub.HubRoute);

@@ -29,6 +29,7 @@ public sealed class DatingWebDbContext : DbContext
     public DbSet<RolePermission> RolePermissions => Set<RolePermission>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<PendingRegistration> PendingRegistrations => Set<PendingRegistration>();
+    public DbSet<PasswordResetToken> PasswordResetTokens => Set<PasswordResetToken>();
     public DbSet<Couple> Couples => Set<Couple>();
     public DbSet<CoupleMember> CoupleMembers => Set<CoupleMember>();
     public DbSet<CoupleHeroSyncRequest> CoupleHeroSyncRequests => Set<CoupleHeroSyncRequest>();

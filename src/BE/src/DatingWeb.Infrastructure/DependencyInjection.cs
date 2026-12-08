@@ -46,8 +46,19 @@ public static class DependencyInjection
         IConfiguration configuration)
     {
         services.Configure<JwtOptions>(configuration.GetSection(JwtOptions.SectionName));
-        services.Configure<AuthOptions>(configuration.GetSection(AuthOptions.SectionName));
+        services.AddOptions<AuthOptions>()
+            .Bind(configuration.GetSection(AuthOptions.SectionName))
+            .Validate(options => options.PasswordMinLength > 0, "Auth:PasswordMinLength must be positive.")
+            .Validate(options => options.PasswordMaxLength >= options.PasswordMinLength, "Auth:PasswordMaxLength must not be smaller than PasswordMinLength.")
+            .ValidateOnStart();
         services.Configure<EmailVerificationOptions>(configuration.GetSection(EmailVerificationOptions.SectionName));
+        services.AddOptions<PasswordResetOptions>()
+            .Bind(configuration.GetSection(PasswordResetOptions.SectionName))
+            .Validate(options => options.CodeLength is >= 4 and <= 8, "PasswordReset:CodeLength must be between 4 and 8.")
+            .Validate(options => options.CodeExpiryMinutes > 0, "PasswordReset:CodeExpiryMinutes must be positive.")
+            .Validate(options => options.ResendCooldownSeconds > 0, "PasswordReset:ResendCooldownSeconds must be positive.")
+            .Validate(options => options.MaxFailedAttempts > 0, "PasswordReset:MaxFailedAttempts must be positive.")
+            .ValidateOnStart();
         services.Configure<AdminBootstrapOptions>(configuration.GetSection(AdminBootstrapOptions.SectionName));
         services.AddOptions<CoupleDisconnectionOptions>()
             .Bind(configuration.GetSection(CoupleDisconnectionOptions.SectionName))
@@ -105,6 +116,7 @@ public static class DependencyInjection
         services.AddHttpContextAccessor();
         services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
         services.AddScoped<IPasswordHasher<PendingRegistration>, PasswordHasher<PendingRegistration>>();
+        services.AddScoped<IPasswordHasher<PasswordResetToken>, PasswordHasher<PasswordResetToken>>();
         services.AddScoped<IPasswordHashService, PasswordHashService>();
         services.AddScoped<IUserSessionSecurityValidator, UserSessionSecurityValidator>();
         services.AddScoped<IEmailSender, SmtpEmailSender>();

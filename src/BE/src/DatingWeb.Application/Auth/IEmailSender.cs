@@ -8,4 +8,11 @@ public interface IEmailSender
         string code,
         DateTime expiresAt,
         CancellationToken cancellationToken);
+
+    Task SendPasswordResetCodeAsync(
+        string recipientEmail,
+        string displayName,
+        string code,
+        DateTime expiresAt,
+        CancellationToken cancellationToken);
 }

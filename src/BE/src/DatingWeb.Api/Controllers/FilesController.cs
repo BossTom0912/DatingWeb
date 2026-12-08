@@ -1,9 +1,11 @@
+using DatingWeb.Api.Options;
 using DatingWeb.Application.Auth;
 using DatingWeb.Application.Common;
 using DatingWeb.Application.Files;
 using DatingWeb.Contracts.Common;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace DatingWeb.Api.Controllers;
 
@@ -23,11 +25,13 @@ public sealed class FilesController : ApiControllerBase
         _fileApplicationService = fileApplicationService;
     }
 
+    [EnableRateLimiting(RateLimitingPolicies.FileUpload)]
     [HttpPost]
     [Consumes("multipart/form-data")]
     [ProducesResponseType(typeof(ApiResponse<UploadedFileDto>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<UploadedFileDto>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<UploadedFileDto>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status429TooManyRequests)]
     [ProducesResponseType(typeof(ApiResponse<UploadedFileDto>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<UploadedFileDto>>> Upload(
         [FromForm] UploadFileRequest request,

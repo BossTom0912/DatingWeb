@@ -1,6 +1,7 @@
 using System.Data;
 using System.Net.Mail;
 using System.Security.Cryptography;
+using System.Text.Json;
 using DatingWeb.Application.Auth;
 using DatingWeb.Application.Common;
 using DatingWeb.Application.Profile;
@@ -22,6 +23,12 @@ public sealed class AuthService : IAuthService
     private const int MaxUserNameLength = 100;
     private const int MaxDisplayNameLength = 120;
 
+    private const string AuditActionPasswordResetRequested = "AUTH_PASSWORD_RESET_REQUESTED";
+    private const string AuditActionPasswordResetCompleted = "AUTH_PASSWORD_RESET_COMPLETED";
+    private const string AuditActionPasswordChanged = "AUTH_PASSWORD_CHANGED";
+    private const string NeutralPasswordResetDispatchMessage =
+        "Nếu email hợp lệ và tài khoản đang hoạt động, mã đặt lại mật khẩu đã được gửi. Vui lòng kiểm tra hộp thư của bạn.";
+
     private readonly DatingWebDbContext _dbContext;
     private readonly IPasswordHashService _passwordHashService;
     private readonly ITokenService _tokenService;
@@ -29,11 +36,15 @@ public sealed class AuthService : IAuthService
     private readonly JwtOptions _jwtOptions;
     private readonly AuthOptions _authOptions;
     private readonly EmailVerificationOptions _emailVerificationOptions;
+    private readonly PasswordResetOptions _passwordResetOptions;
     private readonly IEmailSender _emailSender;
     private readonly IPasswordHasher<PendingRegistration> _pendingRegistrationHasher;
+    private readonly IPasswordHasher<PasswordResetToken> _passwordResetTokenHasher;
     private readonly TimeProvider _timeProvider;
     private readonly IUserSessionSecurityValidator? _sessionSecurityValidator;
     private readonly IAppSettingReader? _appSettingReader;
+    private readonly IAuditWriter? _auditWriter;
+    private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
 
     public AuthService(
         DatingWebDbContext dbContext,
@@ -47,7 +58,11 @@ public sealed class AuthService : IAuthService
         IPasswordHasher<PendingRegistration> pendingRegistrationHasher,
         TimeProvider? timeProvider = null,
         IUserSessionSecurityValidator? sessionSecurityValidator = null,
-        IAppSettingReader? appSettingReader = null)
+        IAppSettingReader? appSettingReader = null,
+        IOptions<PasswordResetOptions>? passwordResetOptions = null,
+        IPasswordHasher<PasswordResetToken>? passwordResetTokenHasher = null,
+        IAuditWriter? auditWriter = null,
+        IRealtimeCoupleNotifier? realtimeNotifier = null)
     {
         _dbContext = dbContext;
         _passwordHashService = passwordHashService;
@@ -56,11 +71,15 @@ public sealed class AuthService : IAuthService
         _jwtOptions = jwtOptions.Value;
         _authOptions = authOptions.Value;
         _emailVerificationOptions = emailVerificationOptions.Value;
+        _passwordResetOptions = passwordResetOptions?.Value ?? new PasswordResetOptions();
         _emailSender = emailSender;
         _pendingRegistrationHasher = pendingRegistrationHasher;
+        _passwordResetTokenHasher = passwordResetTokenHasher ?? new PasswordHasher<PasswordResetToken>();
         _timeProvider = timeProvider ?? TimeProvider.System;
         _sessionSecurityValidator = sessionSecurityValidator;
         _appSettingReader = appSettingReader;
+        _auditWriter = auditWriter;
+        _realtimeNotifier = realtimeNotifier;
     }
 
     public async Task<ApplicationResult<EmailVerificationDispatchResponse>> RegisterAsync(
@@ -844,6 +863,486 @@ public sealed class AuthService : IAuthService
         return ApplicationResult<LogoutAllResponse>.Success(new LogoutAllResponse(revokedCount));
     }
 
+    public async Task<ApplicationResult<PasswordResetDispatchResponse>> ForgotPasswordAsync(
+        ForgotPasswordRequest request,
+        CancellationToken cancellationToken)
+    {
+        var emailError = ValidateEmailField(request?.Email, nameof(ForgotPasswordRequest.Email));
+        if (emailError is not null)
+        {
+            return ApplicationResult<PasswordResetDispatchResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                emailError.Code,
+                emailError.Message,
+                emailError.Field);
+        }
+
+        var smtpConfigurationError = ValidateSmtpConfiguration<PasswordResetDispatchResponse>();
+        if (smtpConfigurationError is not null)
+        {
+            return smtpConfigurationError;
+        }
+
+        var email = request!.Email.Trim();
+        var normalizedEmail = Normalize(email);
+
+        await using var transaction = _dbContext.Database.IsRelational()
+            ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+
+        try
+        {
+            await AcquireRegistrationLocksAsync([GetPasswordResetEmailLockKey(normalizedEmail)], cancellationToken);
+
+            var user = await _dbContext.Users
+                .SingleOrDefaultAsync(
+                    candidate => candidate.NormalizedEmail == normalizedEmail && !candidate.IsDeleted,
+                    cancellationToken);
+
+            // Anti-Enumeration: unknown, deleted, locked, or unconfirmed emails return identical 200 OK without sending mail or creating tokens.
+            if (user is null || user.Status != UserStatus.Active || !user.EmailConfirmed)
+            {
+                await RollbackIfActiveAsync(transaction, cancellationToken);
+                return ApplicationResult<PasswordResetDispatchResponse>.Success(CreateNeutralPasswordResetDispatchResponse());
+            }
+
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+            var unusedTokens = await _dbContext.PasswordResetTokens
+                .Where(token => token.UserId == user.Id && token.UsedAt == null)
+                .OrderByDescending(token => token.CreatedAt)
+                .ThenByDescending(token => token.Id)
+                .ToListAsync(cancellationToken);
+
+            // Silent Cooldown (Anti-Enumeration): if an active token is still within ResendCooldownSeconds,
+            // do not send another email or overwrite the active OTP, and return the same neutral 200 OK response.
+            var latestActiveToken = unusedTokens.FirstOrDefault(token => token.ExpiresAt > now);
+            if (latestActiveToken is not null
+                && latestActiveToken.LastCodeSentAt.AddSeconds(_passwordResetOptions.ResendCooldownSeconds) > now)
+            {
+                await RollbackIfActiveAsync(transaction, cancellationToken);
+                return ApplicationResult<PasswordResetDispatchResponse>.Success(CreateNeutralPasswordResetDispatchResponse());
+            }
+
+            var code = GeneratePasswordResetCode(_passwordResetOptions.CodeLength);
+            var expiresAt = now.AddMinutes(_passwordResetOptions.CodeExpiryMinutes);
+            var newToken = PasswordResetToken.Create(user.Id, normalizedEmail, string.Empty, expiresAt, now);
+            var codeHash = _passwordResetTokenHasher.HashPassword(newToken, code);
+            newToken.SetCodeHash(codeHash);
+
+            var displayName = await _dbContext.UserProfiles
+                .AsNoTracking()
+                .Where(profile => profile.UserId == user.Id)
+                .Select(profile => profile.DisplayName)
+                .SingleOrDefaultAsync(cancellationToken) ?? user.UserName;
+
+            // Dispatch SMTP BEFORE invalidating previous tokens or persisting the new token so SMTP errors preserve existing state.
+            try
+            {
+                await _emailSender.SendPasswordResetCodeAsync(user.Email, displayName, code, expiresAt, cancellationToken);
+            }
+            catch
+            {
+                await RollbackIfActiveAsync(transaction, cancellationToken);
+                return ApplicationResult<PasswordResetDispatchResponse>.Failure(
+                    ApplicationResultStatus.ServiceUnavailable,
+                    ErrorCodes.AuthEmailDeliveryUnavailable,
+                    "Could not deliver the password reset email. Check SMTP configuration and try again.");
+            }
+
+            foreach (var oldToken in unusedTokens)
+            {
+                oldToken.MarkUsed(now);
+            }
+
+            _dbContext.PasswordResetTokens.Add(newToken);
+
+            _auditWriter?.Stage(
+                actorUserId: user.Id,
+                action: AuditActionPasswordResetRequested,
+                entityName: nameof(PasswordResetToken),
+                entityId: newToken.Id,
+                oldValueJson: null,
+                newValueJson: JsonSerializer.Serialize(new
+                {
+                    UserId = user.Id,
+                    ExpiresAt = UtcDateTimeHelper.NormalizeUtc(expiresAt),
+                    InvalidatedPreviousTokenCount = unusedTokens.Count
+                }),
+                eventId: Guid.NewGuid());
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            return ApplicationResult<PasswordResetDispatchResponse>.Success(CreateNeutralPasswordResetDispatchResponse());
+        }
+        catch (Exception ex) when (IsDeadlock(ex))
+        {
+            await RollbackIfActiveAsync(transaction, cancellationToken);
+            return ApplicationResult<PasswordResetDispatchResponse>.Success(CreateNeutralPasswordResetDispatchResponse());
+        }
+    }
+
+    public async Task<ApplicationResult<PasswordResetResponse>> ResetPasswordAsync(
+        ResetPasswordRequest request,
+        CancellationToken cancellationToken)
+    {
+        var emailError = ValidateEmailField(request?.Email, nameof(ResetPasswordRequest.Email));
+        if (emailError is not null)
+        {
+            return ApplicationResult<PasswordResetResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                emailError.Code,
+                emailError.Message,
+                emailError.Field);
+        }
+
+        if (string.IsNullOrWhiteSpace(request!.Code))
+        {
+            return ApplicationResult<PasswordResetResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                ErrorCodes.ValidationRequired,
+                "Password reset code is required.",
+                nameof(ResetPasswordRequest.Code));
+        }
+
+        var trimmedCode = request.Code.Trim();
+        if (trimmedCode.Length != _passwordResetOptions.CodeLength || !trimmedCode.All(char.IsAsciiDigit))
+        {
+            return ApplicationResult<PasswordResetResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                ErrorCodes.ValidationInvalidFormat,
+                "Password reset code format is invalid.",
+                nameof(ResetPasswordRequest.Code));
+        }
+
+        var newPasswordError = ValidateNewPasswordField(request.NewPassword, nameof(ResetPasswordRequest.NewPassword));
+        if (newPasswordError is not null)
+        {
+            return ApplicationResult<PasswordResetResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                newPasswordError.Code,
+                newPasswordError.Message,
+                newPasswordError.Field);
+        }
+
+        var normalizedEmail = Normalize(request.Email);
+        var targetUserId = await _dbContext.Users
+            .AsNoTracking()
+            .Where(candidate => candidate.NormalizedEmail == normalizedEmail && !candidate.IsDeleted)
+            .Select(candidate => (Guid?)candidate.Id)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        if (!targetUserId.HasValue)
+        {
+            return ApplicationResult<PasswordResetResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                ErrorCodes.AuthPasswordResetCodeInvalid,
+                "Password reset code is invalid.",
+                nameof(ResetPasswordRequest.Code));
+        }
+
+        await using var transaction = _dbContext.Database.IsRelational()
+            ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
+            : null;
+
+        try
+        {
+            await AcquireRegistrationLocksAsync([GetPasswordResetEmailLockKey(normalizedEmail)], cancellationToken);
+            await AcquireUserLockAsync(targetUserId.Value, cancellationToken);
+
+            var user = await _dbContext.Users
+                .SingleOrDefaultAsync(
+                    candidate => candidate.Id == targetUserId.Value && !candidate.IsDeleted,
+                    cancellationToken);
+
+            if (user is null || user.Status != UserStatus.Active || !user.EmailConfirmed)
+            {
+                await RollbackIfActiveAsync(transaction, cancellationToken);
+                return ApplicationResult<PasswordResetResponse>.Failure(
+                    ApplicationResultStatus.ValidationError,
+                    ErrorCodes.AuthPasswordResetCodeInvalid,
+                    "Password reset code is invalid.",
+                    nameof(ResetPasswordRequest.Code));
+            }
+
+            var unusedTokens = await _dbContext.PasswordResetTokens
+                .Where(token => token.UserId == user.Id && token.UsedAt == null)
+                .OrderByDescending(token => token.CreatedAt)
+                .ThenByDescending(token => token.Id)
+                .ToListAsync(cancellationToken);
+
+            var resetToken = unusedTokens.FirstOrDefault();
+            if (resetToken is null)
+            {
+                await RollbackIfActiveAsync(transaction, cancellationToken);
+                return ApplicationResult<PasswordResetResponse>.Failure(
+                    ApplicationResultStatus.ValidationError,
+                    ErrorCodes.AuthPasswordResetCodeInvalid,
+                    "Password reset code is invalid.",
+                    nameof(ResetPasswordRequest.Code));
+            }
+
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+            if (resetToken.ExpiresAt <= now)
+            {
+                await RollbackIfActiveAsync(transaction, cancellationToken);
+                return ApplicationResult<PasswordResetResponse>.Failure(
+                    ApplicationResultStatus.ValidationError,
+                    ErrorCodes.AuthPasswordResetCodeExpired,
+                    "Password reset code has expired. Please request a new code.",
+                    nameof(ResetPasswordRequest.Code));
+            }
+
+            if (resetToken.FailedAttemptCount >= _passwordResetOptions.MaxFailedAttempts)
+            {
+                await RollbackIfActiveAsync(transaction, cancellationToken);
+                return ApplicationResult<PasswordResetResponse>.Failure(
+                    ApplicationResultStatus.ValidationError,
+                    ErrorCodes.AuthPasswordResetTooManyAttempts,
+                    "Too many invalid password reset attempts. Please request a new code.",
+                    nameof(ResetPasswordRequest.Code));
+            }
+
+            var verificationResult = _passwordResetTokenHasher.VerifyHashedPassword(
+                resetToken,
+                resetToken.CodeHash,
+                trimmedCode);
+
+            if (verificationResult == PasswordVerificationResult.Failed)
+            {
+                resetToken.RecordFailedAttempt();
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                if (transaction is not null)
+                {
+                    await transaction.CommitAsync(cancellationToken);
+                }
+
+                if (resetToken.FailedAttemptCount >= _passwordResetOptions.MaxFailedAttempts)
+                {
+                    return ApplicationResult<PasswordResetResponse>.Failure(
+                        ApplicationResultStatus.ValidationError,
+                        ErrorCodes.AuthPasswordResetTooManyAttempts,
+                        "Too many invalid password reset attempts. Please request a new code.",
+                        nameof(ResetPasswordRequest.Code));
+                }
+
+                return ApplicationResult<PasswordResetResponse>.Failure(
+                    ApplicationResultStatus.ValidationError,
+                    ErrorCodes.AuthPasswordResetCodeInvalid,
+                    "Password reset code is invalid.",
+                    nameof(ResetPasswordRequest.Code));
+            }
+
+            foreach (var token in unusedTokens)
+            {
+                token.MarkUsed(now);
+            }
+
+            var newPasswordHash = _passwordHashService.HashPassword(user, request.NewPassword);
+            user.SetPasswordHash(newPasswordHash);
+            user.RotateSecurityStamp(now);
+
+            var revokedCount = await RevokeAllActiveTokensAsync(
+                user.Id,
+                now,
+                cancellationToken,
+                RefreshTokenRevocationReasons.PasswordReset);
+
+            _auditWriter?.Stage(
+                actorUserId: user.Id,
+                action: AuditActionPasswordResetCompleted,
+                entityName: nameof(User),
+                entityId: user.Id,
+                oldValueJson: null,
+                newValueJson: JsonSerializer.Serialize(new
+                {
+                    PasswordResetTokenId = resetToken.Id,
+                    SecurityStampRotated = true,
+                    RevokedRefreshTokenCount = revokedCount
+                }),
+                eventId: Guid.NewGuid());
+
+            try
+            {
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                if (transaction is not null)
+                {
+                    await transaction.CommitAsync(cancellationToken);
+                }
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                await RollbackIfActiveAsync(transaction, cancellationToken);
+                return ApplicationResult<PasswordResetResponse>.Failure(
+                    ApplicationResultStatus.ValidationError,
+                    ErrorCodes.AuthPasswordResetCodeInvalid,
+                    "Password reset code is invalid.",
+                    nameof(ResetPasswordRequest.Code));
+            }
+
+            _sessionSecurityValidator?.InvalidateUser(user.Id);
+            if (_realtimeNotifier is not null)
+            {
+                await _realtimeNotifier.NotifyUsersAsync(
+                    [user.Id],
+                    RealtimeCoupleEvents.SessionRevoked,
+                    new { reason = RefreshTokenRevocationReasons.PasswordReset },
+                    CancellationToken.None);
+            }
+
+            return ApplicationResult<PasswordResetResponse>.Success(
+                new PasswordResetResponse("Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại bằng mật khẩu mới."));
+        }
+        catch (Exception ex) when (IsDeadlock(ex))
+        {
+            await RollbackIfActiveAsync(transaction, cancellationToken);
+            return ApplicationResult<PasswordResetResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                ErrorCodes.AuthPasswordResetCodeInvalid,
+                "Password reset code is invalid.",
+                nameof(ResetPasswordRequest.Code));
+        }
+    }
+
+    public async Task<ApplicationResult<ChangePasswordResponse>> ChangePasswordAsync(
+        Guid userId,
+        ChangePasswordRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request is null || string.IsNullOrWhiteSpace(request.CurrentPassword))
+        {
+            return ApplicationResult<ChangePasswordResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                ErrorCodes.ValidationRequired,
+                "Current password is required.",
+                nameof(ChangePasswordRequest.CurrentPassword));
+        }
+
+        await using var transaction = _dbContext.Database.IsRelational()
+            ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
+            : null;
+
+        try
+        {
+            await AcquireUserLockAsync(userId, cancellationToken);
+
+            var user = await _dbContext.Users
+                .SingleOrDefaultAsync(candidate => candidate.Id == userId, cancellationToken);
+
+            if (user is null || user.IsDeleted)
+            {
+                await RollbackIfActiveAsync(transaction, cancellationToken);
+                return ApplicationResult<ChangePasswordResponse>.Failure(
+                    ApplicationResultStatus.Unauthorized,
+                    user is null ? ErrorCodes.AuthAccessTokenInvalid : ErrorCodes.AuthUserDeleted,
+                    user is null ? "Access token is invalid." : "User is deleted.");
+            }
+
+            var statusError = ValidateUserCanAuthenticate<ChangePasswordResponse>(user);
+            if (statusError is not null)
+            {
+                await RollbackIfActiveAsync(transaction, cancellationToken);
+                return statusError;
+            }
+
+            if (!_passwordHashService.VerifyPassword(user, user.PasswordHash, request.CurrentPassword))
+            {
+                await RollbackIfActiveAsync(transaction, cancellationToken);
+                return ApplicationResult<ChangePasswordResponse>.Failure(
+                    ApplicationResultStatus.ValidationError,
+                    ErrorCodes.AuthCurrentPasswordInvalid,
+                    "Current password is incorrect.",
+                    nameof(ChangePasswordRequest.CurrentPassword));
+            }
+
+            var newPasswordError = ValidateNewPasswordField(request.NewPassword, nameof(ChangePasswordRequest.NewPassword));
+            if (newPasswordError is not null)
+            {
+                await RollbackIfActiveAsync(transaction, cancellationToken);
+                return ApplicationResult<ChangePasswordResponse>.Failure(
+                    ApplicationResultStatus.ValidationError,
+                    newPasswordError.Code,
+                    newPasswordError.Message,
+                    newPasswordError.Field);
+            }
+
+            if (string.Equals(request.NewPassword, request.CurrentPassword, StringComparison.Ordinal)
+                || _passwordHashService.VerifyPassword(user, user.PasswordHash, request.NewPassword))
+            {
+                await RollbackIfActiveAsync(transaction, cancellationToken);
+                return ApplicationResult<ChangePasswordResponse>.Failure(
+                    ApplicationResultStatus.ValidationError,
+                    ErrorCodes.AuthNewPasswordSameAsCurrent,
+                    "New password must be different from the current password.",
+                    nameof(ChangePasswordRequest.NewPassword));
+            }
+
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+            var newPasswordHash = _passwordHashService.HashPassword(user, request.NewPassword);
+            user.SetPasswordHash(newPasswordHash);
+            user.RotateSecurityStamp(now);
+
+            var unusedResetTokens = await _dbContext.PasswordResetTokens
+                .Where(token => token.UserId == user.Id && token.UsedAt == null)
+                .ToListAsync(cancellationToken);
+            foreach (var token in unusedResetTokens)
+            {
+                token.MarkUsed(now);
+            }
+
+            var revokedCount = await RevokeAllActiveTokensAsync(
+                user.Id,
+                now,
+                cancellationToken,
+                RefreshTokenRevocationReasons.PasswordChanged);
+
+            _auditWriter?.Stage(
+                actorUserId: user.Id,
+                action: AuditActionPasswordChanged,
+                entityName: nameof(User),
+                entityId: user.Id,
+                oldValueJson: null,
+                newValueJson: JsonSerializer.Serialize(new
+                {
+                    SecurityStampRotated = true,
+                    RevokedRefreshTokenCount = revokedCount
+                }),
+                eventId: Guid.NewGuid());
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            _sessionSecurityValidator?.InvalidateUser(user.Id);
+            if (_realtimeNotifier is not null)
+            {
+                await _realtimeNotifier.NotifyUsersAsync(
+                    [user.Id],
+                    RealtimeCoupleEvents.SessionRevoked,
+                    new { reason = RefreshTokenRevocationReasons.PasswordChanged },
+                    CancellationToken.None);
+            }
+
+            return ApplicationResult<ChangePasswordResponse>.Success(
+                new ChangePasswordResponse(
+                    "Đổi mật khẩu thành công. Tất cả phiên đăng nhập trước đó đã được thu hồi.",
+                    revokedCount));
+        }
+        catch (Exception ex) when (IsDeadlock(ex))
+        {
+            await RollbackIfActiveAsync(transaction, cancellationToken);
+            return ApplicationResult<ChangePasswordResponse>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.CommonConflict,
+                "A concurrent security update occurred. Please try again.");
+        }
+    }
+
     private async Task<AuthTokenResponse> CreateTokenResponseAsync(
         User user,
         string? deviceInfo,
@@ -944,7 +1443,8 @@ public sealed class AuthService : IAuthService
     private async Task<int> RevokeAllActiveTokensAsync(
         Guid userId,
         DateTime revokedAt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? revokedReason = null)
     {
         var activeTokens = await _dbContext.RefreshTokens
             .Where(token => token.UserId == userId && token.RevokedAt == null)
@@ -952,7 +1452,7 @@ public sealed class AuthService : IAuthService
 
         foreach (var token in activeTokens)
         {
-            token.Revoke(revokedAt);
+            token.Revoke(revokedAt, revokedReason);
         }
 
         return activeTokens.Count;
@@ -1151,6 +1651,7 @@ public sealed class AuthService : IAuthService
 
     private static string GetEmailLockKey(string normalizedEmail) => $"auth:reg:email:{normalizedEmail}";
     private static string GetUserNameLockKey(string normalizedUserName) => $"auth:reg:user:{normalizedUserName}";
+    private static string GetPasswordResetEmailLockKey(string normalizedEmail) => $"auth:pwdreset:email:{normalizedEmail}";
 
     private static string GenerateVerificationCode(int length)
     {
@@ -1162,6 +1663,75 @@ public sealed class AuthService : IAuthService
         var upperExclusive = (int)Math.Pow(10, length);
         var lowerInclusive = (int)Math.Pow(10, length - 1);
         return RandomNumberGenerator.GetInt32(lowerInclusive, upperExclusive).ToString();
+    }
+
+    private static string GeneratePasswordResetCode(int length)
+    {
+        if (length is < 4 or > 8)
+        {
+            throw new InvalidOperationException("PasswordReset:CodeLength must be between 4 and 8.");
+        }
+
+        var upperExclusive = (int)Math.Pow(10, length);
+        return RandomNumberGenerator.GetInt32(0, upperExclusive).ToString($"D{length}");
+    }
+
+    private PasswordResetDispatchResponse CreateNeutralPasswordResetDispatchResponse()
+    {
+        return new PasswordResetDispatchResponse(
+            NeutralPasswordResetDispatchMessage,
+            _passwordResetOptions.CodeExpiryMinutes,
+            _passwordResetOptions.ResendCooldownSeconds);
+    }
+
+    private static ApplicationError? ValidateEmailField(string? email, string fieldName)
+    {
+        if (string.IsNullOrWhiteSpace(email))
+        {
+            return new ApplicationError(ErrorCodes.ValidationRequired, "Email is required.", fieldName);
+        }
+
+        var trimmedEmail = email.Trim();
+        if (trimmedEmail.Length > MaxEmailLength)
+        {
+            return new ApplicationError(
+                ErrorCodes.ValidationMaxLength,
+                $"Email cannot exceed {MaxEmailLength} characters.",
+                fieldName);
+        }
+
+        if (!IsValidEmail(email))
+        {
+            return new ApplicationError(ErrorCodes.ValidationInvalidFormat, "Email format is invalid.", fieldName);
+        }
+
+        return null;
+    }
+
+    private ApplicationError? ValidateNewPasswordField(string? newPassword, string fieldName)
+    {
+        if (string.IsNullOrWhiteSpace(newPassword))
+        {
+            return new ApplicationError(ErrorCodes.ValidationRequired, "New password is required and cannot contain only whitespace.", fieldName);
+        }
+
+        if (newPassword.Length < _authOptions.PasswordMinLength)
+        {
+            return new ApplicationError(
+                ErrorCodes.ValidationMinLength,
+                $"New password must be at least {_authOptions.PasswordMinLength} characters.",
+                fieldName);
+        }
+
+        if (newPassword.Length > _authOptions.PasswordMaxLength)
+        {
+            return new ApplicationError(
+                ErrorCodes.ValidationMaxLength,
+                $"New password cannot exceed {_authOptions.PasswordMaxLength} characters.",
+                fieldName);
+        }
+
+        return null;
     }
 
     private ApplicationResult<T>? ValidateSmtpConfiguration<T>()

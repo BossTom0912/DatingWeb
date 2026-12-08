@@ -41,7 +41,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 "CoupleDisconnectionRequests", "CoupleInvitations",
                 "DatePlans", "DatePlanLocations",
                 "AuditLogs", "Notifications", "NotificationSettings",
-                "IdempotencyRecords", "SchemaVersions"
+                "IdempotencyRecords", "PasswordResetTokens", "SchemaVersions"
             };
 
             foreach (var table in expectedTables)
@@ -192,11 +192,28 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             await using var msSeedCmd = new SqlCommand(checkMilestoneSeeds, conn);
             Assert.True((int)(await msSeedCmd.ExecuteScalarAsync())! >= 6);
 
+            // 10c. Verify Migration 11 PasswordResetTokens columns, FK, indexes, and RefreshTokens.RevokedReason
+            var checkPwdResetCols = "SELECT COUNT(1) FROM sys.columns WHERE object_id = OBJECT_ID(N'app.PasswordResetTokens') AND name IN ('Id', 'UserId', 'NormalizedEmail', 'CodeHash', 'ExpiresAt', 'LastCodeSentAt', 'FailedAttemptCount', 'UsedAt', 'CreatedAt')";
+            await using var pwdColsCmd = new SqlCommand(checkPwdResetCols, conn);
+            Assert.Equal(9, (int)(await pwdColsCmd.ExecuteScalarAsync())!);
+
+            var checkPwdResetFk = "SELECT COUNT(1) FROM sys.foreign_keys WHERE name = N'FK_PasswordResetTokens_Users' AND parent_object_id = OBJECT_ID(N'app.PasswordResetTokens')";
+            await using var pwdFkCmd = new SqlCommand(checkPwdResetFk, conn);
+            Assert.Equal(1, (int)(await pwdFkCmd.ExecuteScalarAsync())!);
+
+            var checkPwdResetIdx = "SELECT COUNT(1) FROM sys.indexes WHERE object_id = OBJECT_ID(N'app.PasswordResetTokens') AND name IN (N'IX_PasswordResetTokens_NormalizedEmail_UsedAt_ExpiresAt', N'IX_PasswordResetTokens_UserId_UsedAt')";
+            await using var pwdIdxCmd = new SqlCommand(checkPwdResetIdx, conn);
+            Assert.Equal(2, (int)(await pwdIdxCmd.ExecuteScalarAsync())!);
+
+            var checkRevokedReasonCol = "SELECT COUNT(1) FROM sys.columns WHERE object_id = OBJECT_ID(N'app.RefreshTokens') AND name = N'RevokedReason'";
+            await using var revokedReasonCmd = new SqlCommand(checkRevokedReasonCol, conn);
+            Assert.Equal(1, (int)(await revokedReasonCmd.ExecuteScalarAsync())!);
+
             // 11. Verify schema versions tracked
             var checkVersions = "SELECT COUNT(1) FROM app.SchemaVersions";
             await using var verCmd = new SqlCommand(checkVersions, conn);
             var versionCount = (int)(await verCmd.ExecuteScalarAsync())!;
-            Assert.Equal(13, versionCount);
+            Assert.Equal(14, versionCount);
         }
         finally
         {
@@ -416,7 +433,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 }
                 await vReader.CloseAsync();
 
-                Assert.Equal(13, versions.Count);
+                Assert.Equal(14, versions.Count);
                 Assert.Equal("DB_DATINGWEB_V1.sql", versions[0]);
                 Assert.Equal("2026-07-13-add-pending-registrations.sql", versions[1]);
                 Assert.Equal("2026-07-15-add-couple-disconnection-requests.sql", versions[2]);
@@ -429,6 +446,12 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 Assert.Equal("migrations/2026-11-29-07-g09-hero-sync-and-dateplan-locations.sql", versions[9]);
                 Assert.Equal("migrations/2026-11-29-08-g10-piggy-dateplan-sync.sql", versions[10]);
                 Assert.Equal("migrations/2026-12-05-09-security-stamp-invitation-message-dateplan-cancelled.sql", versions[11]);
+                Assert.Equal("migrations/2026-12-06-10-phase3-manager-admin-ops.sql", versions[12]);
+                Assert.Equal("migrations/2026-12-07-11-password-reset-tokens.sql", versions[13]);
+
+                var pwdResetTableCheck = "SELECT COUNT(1) FROM sys.tables t JOIN sys.schemas s ON t.schema_id = s.schema_id WHERE s.name = 'app' AND t.name = 'PasswordResetTokens'";
+                await using var prCmd = new SqlCommand(pwdResetTableCheck, verifyConn);
+                Assert.Equal(1, (int)(await prCmd.ExecuteScalarAsync())!);
 
                 // Verify legacy V1 spin snapshot was backfilled from FoodItems.Name and UX_FoodItems_Couple_Name exists
                 var spinCheck = "SELECT SelectedFoodItemNameSnapshot FROM app.FoodRouletteSpins WHERE Note = 'Legacy spin'";
@@ -517,7 +540,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 var checkVersions = "SELECT COUNT(1) FROM app.SchemaVersions";
                 await using var verCmd = new SqlCommand(checkVersions, conn);
                 var versionCount = (int)(await verCmd.ExecuteScalarAsync())!;
-                Assert.Equal(13, versionCount);
+                Assert.Equal(14, versionCount);
 
                 // 3. Direct SQL script rerun: execute raw batches of G01..G06 migration scripts a second time directly
                 // Proves the SQL script itself is idempotent (IF NOT EXISTS checks for tables, columns, indexes, FKs)
@@ -611,10 +634,30 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                     await rawCmd.ExecuteNonQueryAsync(); // Must not throw object already exists error
                 }
 
-                // Verify version count remains exactly 12 after direct script execution
+                var g10PatchPath = Path.Combine(_scriptsPath, "migrations", "2026-12-06-10-phase3-manager-admin-ops.sql");
+                var g10Content = await File.ReadAllTextAsync(g10PatchPath);
+                var g10Batches = SqlMigrationRunner.SanitizeAndSplitBatches(g10Content, targetDb);
+
+                foreach (var batch in g10Batches)
+                {
+                    await using var rawCmd = new SqlCommand(batch, conn);
+                    await rawCmd.ExecuteNonQueryAsync(); // Must not throw object already exists error
+                }
+
+                var g11PatchPath = Path.Combine(_scriptsPath, "migrations", "2026-12-07-11-password-reset-tokens.sql");
+                var g11Content = await File.ReadAllTextAsync(g11PatchPath);
+                var g11Batches = SqlMigrationRunner.SanitizeAndSplitBatches(g11Content, targetDb);
+
+                foreach (var batch in g11Batches)
+                {
+                    await using var rawCmd = new SqlCommand(batch, conn);
+                    await rawCmd.ExecuteNonQueryAsync(); // Must not throw object already exists error
+                }
+
+                // Verify version count remains exactly 14 after direct script execution
                 var checkVersionsAfter = "SELECT COUNT(1) FROM app.SchemaVersions";
                 await using var verCmdAfter = new SqlCommand(checkVersionsAfter, conn);
-                Assert.Equal(13, (int)(await verCmdAfter.ExecuteScalarAsync())!);
+                Assert.Equal(14, (int)(await verCmdAfter.ExecuteScalarAsync())!);
             }
         }
         finally
@@ -1274,7 +1317,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             {
                 await finalConn.OpenAsync();
                 await using var verCmd = new SqlCommand("SELECT COUNT(1) FROM app.SchemaVersions", finalConn);
-                Assert.Equal(13, (int)(await verCmd.ExecuteScalarAsync())!);
+                Assert.Equal(14, (int)(await verCmd.ExecuteScalarAsync())!);
             }
         }
         finally
@@ -1459,7 +1502,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             {
                 await finalConn.OpenAsync();
                 await using var verCmd = new SqlCommand("SELECT COUNT(1) FROM app.SchemaVersions", finalConn);
-                Assert.Equal(13, (int)(await verCmd.ExecuteScalarAsync())!);
+                Assert.Equal(14, (int)(await verCmd.ExecuteScalarAsync())!);
             }
         }
         finally

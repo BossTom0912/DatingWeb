@@ -64,6 +64,16 @@ public class AuthAndProfileBugfixUnitTests
             LastCode = code;
             return Task.CompletedTask;
         }
+
+        public Task SendPasswordResetCodeAsync(
+            string recipientEmail,
+            string displayName,
+            string code,
+            DateTime expiresAt,
+            CancellationToken cancellationToken)
+        {
+            return SendEmailVerificationCodeAsync(recipientEmail, displayName, code, expiresAt, cancellationToken);
+        }
     }
 
     private sealed class RecordingRealtimeNotifier : IRealtimeCoupleNotifier
