@@ -1,0 +1,118 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-unit-and-build:
+    name: Backend Build & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Restore backend solution
+        run: dotnet restore src/BE/DatingWeb.sln
+
+      - name: Build backend solution (Release)
+        run: dotnet build src/BE/DatingWeb.sln --configuration Release --no-restore
+
+      - name: Run unit tests
+        run: dotnet test src/BE/tests/DatingWeb.UnitTests/DatingWeb.UnitTests.csproj --configuration Release --no-build --verbosity normal
+
+  backend-sql-integration:
+    name: Backend SQL Integration Tests
+    runs-on: ubuntu-latest
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          # Ephemeral CI-only password for the isolated runner service container.
+          # Override with repository secret CI_SQL_SA_PASSWORD if desired.
+          MSSQL_SA_PASSWORD: ${{ secrets.CI_SQL_SA_PASSWORD || 'Ci_Ephemeral_Sql_2026!' }}
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd 'if [ -x /opt/mssql-tools18/bin/sqlcmd ]; then /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -Q "SELECT 1" -b -o /dev/null; else /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -Q "SELECT 1" -b -o /dev/null; fi'
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+          --health-start-period 20s
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Restore integration tests
+        run: dotnet restore src/BE/tests/DatingWeb.IntegrationTests/DatingWeb.IntegrationTests.csproj
+
+      - name: Build integration tests (Release)
+        run: dotnet build src/BE/tests/DatingWeb.IntegrationTests/DatingWeb.IntegrationTests.csproj --configuration Release --no-restore
+
+      - name: Run SQL Server integration tests
+        env:
+          # Exact env var read by SqlServerInfrastructureResolver.cs (ephemeral CI SQL container).
+          TEST_SQL_CONNECTION_STRING: "Server=127.0.0.1,1433;Database=master;User Id=sa;Password=${{ secrets.CI_SQL_SA_PASSWORD || 'Ci_Ephemeral_Sql_2026!' }};Encrypt=True;TrustServerCertificate=True;"
+        run: dotnet test src/BE/tests/DatingWeb.IntegrationTests/DatingWeb.IntegrationTests.csproj --configuration Release --no-build --verbosity normal
+
+  frontend-verify:
+    name: Frontend Lint & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/FE/aura-of-intimacy
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: src/FE/aura-of-intimacy/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check (lint)
+        run: npm run lint
+
+      - name: Build production bundle
+        run: npm run build
+
+  docker-build-check:
+    name: Docker Image Build Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build backend API image (runtime-api)
+        run: docker build --file src/BE/Dockerfile --target runtime-api --tag datingweb-api:ci src/BE
+
+      - name: Build backend migrator image (runtime-migrator)
+        run: docker build --file src/BE/Dockerfile --target runtime-migrator --tag datingweb-migrator:ci src/BE
+
+      - name: Build frontend web image
+        run: docker build --file src/FE/aura-of-intimacy/Dockerfile --build-arg VITE_API_BASE_URL="" --tag datingweb-web:ci src/FE/aura-of-intimacy

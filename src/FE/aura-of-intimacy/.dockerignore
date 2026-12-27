@@ -1,0 +1,22 @@
+# Dependencies and build outputs
+node_modules
+dist
+build
+coverage
+
+# VCS and OS artifacts
+.git
+.gitignore
+.DS_Store
+
+# Environment files (prevent baking local VITE_API_BASE_URL into image)
+.env*
+
+# Logs
+*.log
+npm-debug.log*
+
+# Container metadata and docs (keep nginx.conf for runtime stage)
+Dockerfile
+.dockerignore
+README.md
