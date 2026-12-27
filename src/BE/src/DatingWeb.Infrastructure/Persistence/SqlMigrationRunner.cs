@@ -168,7 +168,7 @@ public sealed class SqlMigrationRunner : ISqlMigrationRunner
         }
     }
 
-    private static async Task EnsureSchemaVersionTableExistsAsync(SqlConnection conn, CancellationToken cancellationToken)
+    internal static async Task EnsureSchemaVersionTableExistsAsync(SqlConnection conn, CancellationToken cancellationToken)
     {
         var sql = @"
             IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = 'app')
@@ -189,7 +189,7 @@ public sealed class SqlMigrationRunner : ISqlMigrationRunner
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static async Task<HashSet<string>> GetAppliedScriptsAsync(SqlConnection conn, CancellationToken cancellationToken)
+    internal static async Task<HashSet<string>> GetAppliedScriptsAsync(SqlConnection conn, CancellationToken cancellationToken)
     {
         var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var sql = "SELECT ScriptName FROM app.SchemaVersions;";
@@ -204,10 +204,17 @@ public sealed class SqlMigrationRunner : ISqlMigrationRunner
         return result;
     }
 
-    private static async Task RecordScriptAppliedAsync(SqlConnection conn, string scriptName, CancellationToken cancellationToken)
+    internal static Task RecordScriptAppliedAsync(SqlConnection conn, string scriptName, CancellationToken cancellationToken)
+        => RecordScriptAppliedAsync(conn, scriptName, transaction: null, cancellationToken);
+
+    internal static async Task RecordScriptAppliedAsync(
+        SqlConnection conn,
+        string scriptName,
+        SqlTransaction? transaction,
+        CancellationToken cancellationToken)
     {
         var sql = "INSERT INTO app.SchemaVersions (ScriptName, AppliedAt) VALUES (@scriptName, SYSUTCDATETIME());";
-        await using var cmd = new SqlCommand(sql, conn);
+        await using var cmd = new SqlCommand(sql, conn, transaction);
         cmd.Parameters.AddWithValue("@scriptName", scriptName);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -259,7 +266,7 @@ public sealed class SqlMigrationRunner : ISqlMigrationRunner
         }
     }
 
-    private static List<(string ScriptName, string FilePath)> DiscoverScriptsInOrder(string scriptsRootPath, bool isFreshInit)
+    internal static List<(string ScriptName, string FilePath)> DiscoverScriptsInOrder(string scriptsRootPath, bool isFreshInit)
     {
         var result = new List<(string ScriptName, string FilePath)>();
 
@@ -300,7 +307,7 @@ public sealed class SqlMigrationRunner : ISqlMigrationRunner
         return result;
     }
 
-    private static string BuildConnectionStringWithDatabase(string baseConnectionString, string databaseName)
+    internal static string BuildConnectionStringWithDatabase(string baseConnectionString, string databaseName)
     {
         var builder = new SqlConnectionStringBuilder(baseConnectionString)
         {
