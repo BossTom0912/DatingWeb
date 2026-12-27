@@ -28,6 +28,7 @@
     <ProjectReference Include="..\..\src\DatingWeb.Application\DatingWeb.Application.csproj" />
     <ProjectReference Include="..\..\src\DatingWeb.Infrastructure\DatingWeb.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\DatingWeb.Api\DatingWeb.Api.csproj" />
+    <ProjectReference Include="..\..\src\DatingWeb.Migrator\DatingWeb.Migrator.csproj" />
   </ItemGroup>
 
 </Project>
