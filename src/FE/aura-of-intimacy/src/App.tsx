@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Heart,
   LayoutDashboard,
@@ -16,6 +16,7 @@ import {
   LifeBuoy,
   Shield,
   ShieldCheck,
+  Loader2,
 } from 'lucide-react';
 import {
   Couple,
@@ -68,20 +69,136 @@ import {
 } from './utils/permissions';
 import { formatDateOnlyDisplay } from './utils/dateTime';
 import Sidebar from './components/Sidebar';
-import LandingScreen, { LandingAuthTransition } from './components/LandingScreen';
-import DashboardScreen from './components/DashboardScreen';
-import MemoryMapScreen from './components/MemoryMapScreen';
-import FoodRouletteScreen from './components/FoodRouletteScreen';
-import DatePlannerScreen from './components/DatePlannerScreen';
-import PersonalProfileScreen from './components/PersonalProfileScreen';
-import PiggyBankScreen from './components/PiggyBankScreen';
-import NotificationsPanel from './components/NotificationsPanel';
-import MemoryFormModal from './components/MemoryFormModal';
-import SupportCenterScreen from './components/SupportCenterScreen';
-import ReportContentModal from './components/ReportContentModal';
-import ManagerConsole from './components/manager/ManagerConsole';
-import AdminConsole from './components/admin/AdminConsole';
+import type { LandingAuthTransition } from './components/LandingScreen';
 import AuthImage from './components/AuthImage';
+import ChunkErrorBoundary from './components/ChunkErrorBoundary';
+
+function createRetryableLazy<P extends object>(
+  importer: () => Promise<{ default: React.ComponentType<P> }>,
+) {
+  let failed = false;
+  const wrappedImporter = () =>
+    importer().then(
+      (mod) => {
+        failed = false;
+        return mod;
+      },
+      (err) => {
+        failed = true;
+        throw err;
+      },
+    );
+  let CurrentLazy = lazy(wrappedImporter);
+  const Component: React.FC<P> = (props) => <CurrentLazy {...props} />;
+  const reset = () => {
+    if (failed) {
+      failed = false;
+      CurrentLazy = lazy(wrappedImporter);
+    }
+  };
+  return { Component, reset };
+}
+
+const landingScreenLazy = createRetryableLazy(() => import('./components/LandingScreen'));
+const dashboardScreenLazy = createRetryableLazy(() => import('./components/DashboardScreen'));
+const memoryMapLazy = createRetryableLazy(() => import('./components/MemoryMapScreen'));
+const foodRouletteLazy = createRetryableLazy(() => import('./components/FoodRouletteScreen'));
+const datePlannerLazy = createRetryableLazy(() => import('./components/DatePlannerScreen'));
+const personalProfileLazy = createRetryableLazy(() => import('./components/PersonalProfileScreen'));
+const piggyBankLazy = createRetryableLazy(() => import('./components/PiggyBankScreen'));
+const supportCenterLazy = createRetryableLazy(() => import('./components/SupportCenterScreen'));
+const notificationsPanelLazy = createRetryableLazy(() => import('./components/NotificationsPanel'));
+const memoryFormModalLazy = createRetryableLazy(() => import('./components/MemoryFormModal'));
+const reportContentModalLazy = createRetryableLazy(() => import('./components/ReportContentModal'));
+const managerConsoleLazy = createRetryableLazy(() => import('./components/manager/ManagerConsole'));
+const adminConsoleLazy = createRetryableLazy(() => import('./components/admin/AdminConsole'));
+
+const LandingScreen = landingScreenLazy.Component;
+const DashboardScreen = dashboardScreenLazy.Component;
+const MemoryMapScreen = memoryMapLazy.Component;
+const FoodRouletteScreen = foodRouletteLazy.Component;
+const DatePlannerScreen = datePlannerLazy.Component;
+const PersonalProfileScreen = personalProfileLazy.Component;
+const PiggyBankScreen = piggyBankLazy.Component;
+const SupportCenterScreen = supportCenterLazy.Component;
+const NotificationsPanel = notificationsPanelLazy.Component;
+const MemoryFormModal = memoryFormModalLazy.Component;
+const ReportContentModal = reportContentModalLazy.Component;
+const ManagerConsole = managerConsoleLazy.Component;
+const AdminConsole = adminConsoleLazy.Component;
+
+const resetFailedAppTabChunks = () => {
+  dashboardScreenLazy.reset();
+  memoryMapLazy.reset();
+  foodRouletteLazy.reset();
+  datePlannerLazy.reset();
+  personalProfileLazy.reset();
+  piggyBankLazy.reset();
+  supportCenterLazy.reset();
+};
+
+const TAB_SECTION_LABELS: Record<string, string> = {
+  dashboard: 'Bảng điều khiển',
+  map: 'Bản đồ Kỷ niệm',
+  food: 'Vòng quay Món ăn',
+  planner: 'Kế hoạch Hẹn hò',
+  piggy: 'Heo đất Tiết kiệm',
+  support: 'Trung tâm Hỗ trợ',
+  profile: 'Hồ sơ Cá nhân',
+};
+
+function RouteLoadingFallback({
+  variant = 'embedded',
+  label = 'màn hình',
+}: {
+  variant?: 'fullscreen' | 'embedded' | 'modal';
+  label?: string;
+}) {
+  if (variant === 'modal') {
+    return (
+      <div
+        className="fixed inset-0 z-[60] bg-black/20 backdrop-blur-[1px] flex items-center justify-center p-6 font-body"
+        role="status"
+        aria-live="polite"
+      >
+        <div className="rounded-full border border-outline-variant/30 bg-white/95 px-5 py-3 shadow-lg flex items-center gap-2.5 text-primary">
+          <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+          <span className="text-xs font-bold">Đang tải {label}...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (variant === 'fullscreen') {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center p-6 font-body">
+        <div className="w-full max-w-sm rounded-3xl border border-outline-variant/30 bg-white/90 px-8 py-10 shadow-lg flex flex-col items-center gap-4 text-center">
+          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary-container/60 text-primary">
+            <Loader2 className="h-6 w-6 animate-spin" />
+          </div>
+          <div className="space-y-1">
+            <p className="font-headline text-lg font-bold text-primary">Đang tải {label}...</p>
+            <p className="text-xs text-on-surface-variant">Vui lòng chờ trong giây lát.</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-[60vh] py-6 space-y-5 font-body" role="status" aria-live="polite">
+      <div className="flex items-center gap-3 text-primary">
+        <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+        <span className="text-xs font-bold tracking-wide">Đang tải {label}...</span>
+      </div>
+      <div className="h-28 rounded-3xl bg-surface-container-low/80 border border-outline-variant/20 animate-pulse" />
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="h-44 rounded-3xl bg-surface-container-low/65 border border-outline-variant/20 animate-pulse" />
+        <div className="h-44 rounded-3xl bg-surface-container-low/65 border border-outline-variant/20 animate-pulse" />
+      </div>
+    </div>
+  );
+}
 
 // PRESET DEMO DATA (Strictly isolated to Demo mode; NEVER imported to server or used for authenticated sessions)
 const PASSWORD_CHANGED_NOTICE =
@@ -982,54 +1099,104 @@ export default function App() {
   }
 
   if (isAuthenticated && currentAuthUser && workspaceMode === 'manager' && canAccessManagerConsole(currentAuthUser)) {
+    const canReturnToApp = canUseUserApp(currentAuthUser);
     return (
       <>
-        <ManagerConsole
-          currentAuthUser={currentAuthUser}
-          displayName={profile?.displayName ?? currentAuthUser.userName ?? currentAuthUser.email ?? 'Manager'}
-          contextKey={appContextKey}
-          unreadNotificationsCount={unreadNotificationsCount}
-          initialSubTab={initialConsoleSubTab}
-          onSwitchWorkspace={handleSwitchWorkspace}
-          onOpenNotifications={() => setIsNotificationsOpen(true)}
-          onPasswordChanged={handlePasswordChanged}
-          onLogout={() => void handleLogout()}
-        />
-        <NotificationsPanel
-          isOpen={isNotificationsOpen}
-          onClose={() => setIsNotificationsOpen(false)}
-          contextGeneration={contextGeneration}
-          onUnreadCountChange={setUnreadNotificationsCount}
-          onNavigateFromNotification={(target) => {
-            if (target === 'support') {
-              setInitialConsoleSubTab('tickets');
-            }
-          }}
-        />
+        <ChunkErrorBoundary
+          resetKey={`manager-${appContextKey}`}
+          variant="fullscreen"
+          sectionLabel="Bảng điều khiển Manager"
+          onRetry={managerConsoleLazy.reset}
+          onEscape={canReturnToApp ? () => handleSwitchWorkspace('app') : () => void handleLogout()}
+          escapeLabel={canReturnToApp ? 'Quay lại User App' : 'Đăng xuất'}
+        >
+          <Suspense fallback={<RouteLoadingFallback variant="fullscreen" label="Bảng điều khiển Manager" />}>
+            <ManagerConsole
+              currentAuthUser={currentAuthUser}
+              displayName={profile?.displayName ?? currentAuthUser.userName ?? currentAuthUser.email ?? 'Manager'}
+              contextKey={appContextKey}
+              unreadNotificationsCount={unreadNotificationsCount}
+              initialSubTab={initialConsoleSubTab}
+              onSwitchWorkspace={handleSwitchWorkspace}
+              onOpenNotifications={() => setIsNotificationsOpen(true)}
+              onPasswordChanged={handlePasswordChanged}
+              onLogout={() => void handleLogout()}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
+        {isNotificationsOpen && (
+          <ChunkErrorBoundary
+            resetKey={`notif-manager-${appContextKey}`}
+            variant="modal"
+            sectionLabel="Thông báo"
+            onRetry={notificationsPanelLazy.reset}
+            onEscape={() => setIsNotificationsOpen(false)}
+            escapeLabel="Đóng"
+          >
+            <Suspense fallback={<RouteLoadingFallback variant="modal" label="Thông báo" />}>
+              <NotificationsPanel
+                isOpen={isNotificationsOpen}
+                onClose={() => setIsNotificationsOpen(false)}
+                contextGeneration={contextGeneration}
+                onUnreadCountChange={setUnreadNotificationsCount}
+                onNavigateFromNotification={(target) => {
+                  if (target === 'support') {
+                    setInitialConsoleSubTab('tickets');
+                  }
+                }}
+              />
+            </Suspense>
+          </ChunkErrorBoundary>
+        )}
       </>
     );
   }
 
   if (isAuthenticated && currentAuthUser && workspaceMode === 'admin' && canAccessAdminConsole(currentAuthUser)) {
+    const canReturnToApp = canUseUserApp(currentAuthUser);
     return (
       <>
-        <AdminConsole
-          currentAuthUser={currentAuthUser}
-          displayName={profile?.displayName ?? currentAuthUser.userName ?? currentAuthUser.email ?? 'Admin'}
-          unreadNotificationsCount={unreadNotificationsCount}
-          initialSubTab={initialConsoleSubTab}
-          onSwitchWorkspace={handleSwitchWorkspace}
-          onOpenNotifications={() => setIsNotificationsOpen(true)}
-          onPasswordChanged={handlePasswordChanged}
-          onLogout={() => void handleLogout()}
-        />
-        <NotificationsPanel
-          isOpen={isNotificationsOpen}
-          onClose={() => setIsNotificationsOpen(false)}
-          contextGeneration={contextGeneration}
-          onUnreadCountChange={setUnreadNotificationsCount}
-          onNavigateFromNotification={() => undefined}
-        />
+        <ChunkErrorBoundary
+          resetKey={`admin-${appContextKey}`}
+          variant="fullscreen"
+          sectionLabel="Bảng điều khiển Admin"
+          onRetry={adminConsoleLazy.reset}
+          onEscape={canReturnToApp ? () => handleSwitchWorkspace('app') : () => void handleLogout()}
+          escapeLabel={canReturnToApp ? 'Quay lại User App' : 'Đăng xuất'}
+        >
+          <Suspense fallback={<RouteLoadingFallback variant="fullscreen" label="Bảng điều khiển Admin" />}>
+            <AdminConsole
+              currentAuthUser={currentAuthUser}
+              displayName={profile?.displayName ?? currentAuthUser.userName ?? currentAuthUser.email ?? 'Admin'}
+              unreadNotificationsCount={unreadNotificationsCount}
+              initialSubTab={initialConsoleSubTab}
+              onSwitchWorkspace={handleSwitchWorkspace}
+              onOpenNotifications={() => setIsNotificationsOpen(true)}
+              onPasswordChanged={handlePasswordChanged}
+              onLogout={() => void handleLogout()}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
+        {isNotificationsOpen && (
+          <ChunkErrorBoundary
+            resetKey={`notif-admin-${appContextKey}`}
+            variant="modal"
+            sectionLabel="Thông báo"
+            onRetry={notificationsPanelLazy.reset}
+            onEscape={() => setIsNotificationsOpen(false)}
+            escapeLabel="Đóng"
+          >
+            <Suspense fallback={<RouteLoadingFallback variant="modal" label="Thông báo" />}>
+              <NotificationsPanel
+                isOpen={isNotificationsOpen}
+                onClose={() => setIsNotificationsOpen(false)}
+                contextGeneration={contextGeneration}
+                onUnreadCountChange={setUnreadNotificationsCount}
+                onNavigateFromNotification={() => undefined}
+              />
+            </Suspense>
+          </ChunkErrorBoundary>
+        )}
       </>
     );
   }
@@ -1060,29 +1227,38 @@ export default function App() {
             )}
           </div>
         )}
-        <LandingScreen
-          couple={effectiveCouple}
-          currentUser={profile?.userName ?? null}
-          currentUserId={profile?.id ?? null}
-          isAuthenticated={isAuthenticated}
-          coupleHistory={coupleHistory}
-          contextGeneration={contextGeneration}
-          externalNotice={sessionNotice}
-          externalAuthTransition={authTransition}
-          isDemoMode={isDemoMode}
-          onEnterApp={handleEnterApp}
-          onEnterHistoryCouple={(histId) => {
-            setActiveTab('dashboard');
-            setHasEntered(true);
-            sessionStorage.setItem('aura_ui_entered', 'true');
-            void handleSelectCoupleScope(histId);
-          }}
-          onAuthenticated={handleAuthenticated}
-          onRefreshCoupleState={() => handleRefreshCoupleState('local')}
-          onEnterDemoMode={handleEnterDemoMode}
-          onLogout={handleLogout}
-          onLogoutAll={handleLogoutAll}
-        />
+        <ChunkErrorBoundary
+          resetKey={`landing-${contextGeneration}-${isAuthenticated ? 'auth' : 'guest'}`}
+          variant="fullscreen"
+          sectionLabel="trang Aura of Intimacy"
+          onRetry={landingScreenLazy.reset}
+        >
+          <Suspense fallback={<RouteLoadingFallback variant="fullscreen" label="Aura of Intimacy" />}>
+            <LandingScreen
+              couple={effectiveCouple}
+              currentUser={profile?.userName ?? null}
+              currentUserId={profile?.id ?? null}
+              isAuthenticated={isAuthenticated}
+              coupleHistory={coupleHistory}
+              contextGeneration={contextGeneration}
+              externalNotice={sessionNotice}
+              externalAuthTransition={authTransition}
+              isDemoMode={isDemoMode}
+              onEnterApp={handleEnterApp}
+              onEnterHistoryCouple={(histId) => {
+                setActiveTab('dashboard');
+                setHasEntered(true);
+                sessionStorage.setItem('aura_ui_entered', 'true');
+                void handleSelectCoupleScope(histId);
+              }}
+              onAuthenticated={handleAuthenticated}
+              onRefreshCoupleState={() => handleRefreshCoupleState('local')}
+              onEnterDemoMode={handleEnterDemoMode}
+              onLogout={handleLogout}
+              onLogoutAll={handleLogoutAll}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
       </div>
     );
   }
@@ -1469,7 +1645,23 @@ export default function App() {
 
         {/* CONTAINER VIEWPORTS */}
         <div className="flex-1 overflow-y-auto custom-scrollbar px-6 md:px-10 pb-28 md:pb-12 pt-2">
-          {renderTabContent()}
+          <ChunkErrorBoundary
+            resetKey={`${workspaceMode}-${activeTab}-${appContextKey}`}
+            variant="embedded"
+            sectionLabel={TAB_SECTION_LABELS[activeTab] ?? 'màn hình này'}
+            onRetry={resetFailedAppTabChunks}
+          >
+            <Suspense
+              fallback={
+                <RouteLoadingFallback
+                  variant="embedded"
+                  label={TAB_SECTION_LABELS[activeTab] ?? 'màn hình'}
+                />
+              }
+            >
+              {renderTabContent()}
+            </Suspense>
+          </ChunkErrorBoundary>
         </div>
 
         {/* 3. MOBILE FLOATING BOTTOM NAVBAR */}
@@ -1503,54 +1695,92 @@ export default function App() {
       </main>
 
       {/* CENTRAL CREATE / EDIT MEMORY MODAL */}
-      <MemoryFormModal
-        isOpen={showAddMemoryModal}
-        isDemoMode={isDemoMode}
-        editingMemory={editingMemory}
-        contextGeneration={contextGeneration}
-        onClose={() => {
-          setShowAddMemoryModal(false);
-          setEditingMemory(null);
-        }}
-        onSavedServerMemory={async () => {
-          setMemoryRefreshNonce((n) => n + 1);
-          await loadAuthenticatedOverview(selectedHistoryCoupleId);
-          setActiveTab('map');
-        }}
-        onSaveDemoMemory={(mem) => {
-          setDemoMemories((prev) =>
-            editingMemory ? prev.map((m) => (m.id === mem.id ? mem : m)) : [mem, ...prev],
-          );
-          setActiveTab('map');
-        }}
-      />
+      {showAddMemoryModal && (
+        <ChunkErrorBoundary
+          resetKey={`memory-modal-${editingMemory?.id ?? 'new'}-${appContextKey}`}
+          variant="modal"
+          sectionLabel="Biểu mẫu Kỷ niệm"
+          onRetry={memoryFormModalLazy.reset}
+          onEscape={() => {
+            setShowAddMemoryModal(false);
+            setEditingMemory(null);
+          }}
+          escapeLabel="Đóng"
+        >
+          <Suspense fallback={<RouteLoadingFallback variant="modal" label="Biểu mẫu Kỷ niệm" />}>
+            <MemoryFormModal
+              isOpen={showAddMemoryModal}
+              isDemoMode={isDemoMode}
+              editingMemory={editingMemory}
+              contextGeneration={contextGeneration}
+              onClose={() => {
+                setShowAddMemoryModal(false);
+                setEditingMemory(null);
+              }}
+              onSavedServerMemory={async () => {
+                setMemoryRefreshNonce((n) => n + 1);
+                await loadAuthenticatedOverview(selectedHistoryCoupleId);
+                setActiveTab('map');
+              }}
+              onSaveDemoMemory={(mem) => {
+                setDemoMemories((prev) =>
+                  editingMemory ? prev.map((m) => (m.id === mem.id ? mem : m)) : [mem, ...prev],
+                );
+                setActiveTab('map');
+              }}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
 
       {/* REPORT CONTENT MODAL (Phase 3 UC-16) */}
       {isAuthenticated && reportTarget && (
-        <ReportContentModal
-          isOpen={Boolean(reportTarget)}
-          targetType={reportTarget.targetType}
-          targetId={reportTarget.targetId}
-          targetTitle={reportTarget.title}
-          onClose={() => setReportTarget(null)}
-        />
+        <ChunkErrorBoundary
+          resetKey={`report-modal-${reportTarget.targetType}-${reportTarget.targetId}`}
+          variant="modal"
+          sectionLabel="Báo cáo nội dung"
+          onRetry={reportContentModalLazy.reset}
+          onEscape={() => setReportTarget(null)}
+          escapeLabel="Đóng"
+        >
+          <Suspense fallback={<RouteLoadingFallback variant="modal" label="Báo cáo nội dung" />}>
+            <ReportContentModal
+              isOpen={Boolean(reportTarget)}
+              targetType={reportTarget.targetType}
+              targetId={reportTarget.targetId}
+              targetTitle={reportTarget.title}
+              onClose={() => setReportTarget(null)}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
       )}
 
       {/* NOTIFICATIONS DRAWER */}
-      {isAuthenticated && (
-        <NotificationsPanel
-          isOpen={isNotificationsOpen}
-          onClose={() => setIsNotificationsOpen(false)}
-          contextGeneration={contextGeneration}
-          onUnreadCountChange={setUnreadNotificationsCount}
-          onNavigateFromNotification={(target) => {
-            if (target === 'pairing') {
-              handleReturnToPairing();
-            } else {
-              setActiveTab(target);
-            }
-          }}
-        />
+      {isAuthenticated && isNotificationsOpen && (
+        <ChunkErrorBoundary
+          resetKey={`notif-app-${appContextKey}`}
+          variant="modal"
+          sectionLabel="Thông báo"
+          onRetry={notificationsPanelLazy.reset}
+          onEscape={() => setIsNotificationsOpen(false)}
+          escapeLabel="Đóng"
+        >
+          <Suspense fallback={<RouteLoadingFallback variant="modal" label="Thông báo" />}>
+            <NotificationsPanel
+              isOpen={isNotificationsOpen}
+              onClose={() => setIsNotificationsOpen(false)}
+              contextGeneration={contextGeneration}
+              onUnreadCountChange={setUnreadNotificationsCount}
+              onNavigateFromNotification={(target) => {
+                if (target === 'pairing') {
+                  handleReturnToPairing();
+                } else {
+                  setActiveTab(target);
+                }
+              }}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
       )}
     </div>
   );
