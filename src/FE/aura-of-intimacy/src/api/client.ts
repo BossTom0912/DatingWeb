@@ -23,20 +23,78 @@ interface ValidationProblemDetails {
   errors?: Record<string, string[]>;
 }
 
+function extractRetryAfterSeconds(
+  response: Response,
+  details?: Record<string, unknown> | null,
+): number | null {
+  if (response.status !== 429 && !response.headers.has('Retry-After')) {
+    return null;
+  }
+
+  const headerValue = response.headers.get('Retry-After')?.trim();
+  if (headerValue) {
+    if (/^[+-]?\d+(\.\d+)?$/.test(headerValue)) {
+      const numericSeconds = Number(headerValue);
+      if (Number.isFinite(numericSeconds) && numericSeconds > 0) {
+        return Math.max(1, Math.ceil(numericSeconds));
+      }
+    } else {
+      const parsedDateMs = Date.parse(headerValue);
+      if (!Number.isNaN(parsedDateMs)) {
+        const deltaSeconds = Math.ceil((parsedDateMs - Date.now()) / 1000);
+        return Math.max(1, deltaSeconds);
+      }
+    }
+  }
+
+  const detailValue = details?.retryAfterSeconds;
+  if (typeof detailValue === 'number' && Number.isFinite(detailValue) && detailValue > 0) {
+    return Math.max(1, Math.ceil(detailValue));
+  }
+  if (typeof detailValue === 'string' && detailValue.trim() !== '') {
+    const parsedDetail = Number(detailValue.trim());
+    if (Number.isFinite(parsedDetail) && parsedDetail > 0) {
+      return Math.max(1, Math.ceil(parsedDetail));
+    }
+  }
+
+  return null;
+}
+
+function mergeRetryAfterDetails(
+  details: Record<string, unknown> | null | undefined,
+  retryAfterSeconds: number | null,
+): Record<string, unknown> | null {
+  if (retryAfterSeconds === null) {
+    return details ?? null;
+  }
+  return {
+    ...(details ?? {}),
+    retryAfterSeconds,
+  };
+}
+
 async function parseErrorResponse(response: Response): Promise<ApiRequestError> {
+  const isRateLimited = response.status === 429;
   const rawJson = (await response.json().catch(() => null)) as
     | (ApiEnvelope<unknown> & ValidationProblemDetails)
     | null;
 
   if (rawJson && Array.isArray(rawJson.errors) && rawJson.errors.length > 0) {
     const first = rawJson.errors[0];
+    const retryAfterSeconds = isRateLimited
+      ? extractRetryAfterSeconds(response, first.details ?? null)
+      : null;
+    const defaultCode = isRateLimited ? 'COMMON_RATE_LIMITED' : `API_HTTP_${response.status}`;
+
     return new ApiRequestError(
-      first.code || `API_HTTP_${response.status}`,
+      first.code || defaultCode,
       first.message || rawJson.message || `Yêu cầu thất bại (${response.status}).`,
       response.status,
       first.field ?? null,
-      first.details ?? null,
+      mergeRetryAfterDetails(first.details, retryAfterSeconds),
       response.status >= 500,
+      retryAfterSeconds,
     );
   }
 
@@ -45,23 +103,28 @@ async function parseErrorResponse(response: Response): Promise<ApiRequestError> 
     const firstEntry = Object.entries(rawJson.errors)[0];
     const firstField = firstEntry?.[0] ?? null;
     const firstMsg = firstEntry?.[1]?.[0] ?? rawJson.title ?? 'Dữ liệu không hợp lệ.';
+    const retryAfterSeconds = isRateLimited ? extractRetryAfterSeconds(response, null) : null;
+
     return new ApiRequestError(
-      `VALIDATION_HTTP_${response.status}`,
+      isRateLimited ? 'COMMON_RATE_LIMITED' : `VALIDATION_HTTP_${response.status}`,
       firstMsg,
       response.status,
       firstField,
-      null,
+      mergeRetryAfterDetails(null, retryAfterSeconds),
       false,
+      retryAfterSeconds,
     );
   }
 
+  const retryAfterSeconds = isRateLimited ? extractRetryAfterSeconds(response, null) : null;
   return new ApiRequestError(
-    `API_HTTP_${response.status}`,
+    isRateLimited ? 'COMMON_RATE_LIMITED' : `API_HTTP_${response.status}`,
     rawJson?.message || `Máy chủ trả về mã lỗi ${response.status}.`,
     response.status,
     null,
-    null,
+    mergeRetryAfterDetails(null, retryAfterSeconds),
     response.status >= 500,
+    retryAfterSeconds,
   );
 }
 

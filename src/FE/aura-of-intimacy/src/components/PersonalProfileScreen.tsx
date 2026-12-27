@@ -4,14 +4,16 @@ import {
   Camera,
   Check,
   Heart,
+  KeyRound,
   Loader2,
   LogOut,
   RefreshCw,
+  ShieldCheck,
   Upload,
   UserRound,
 } from 'lucide-react';
 import { Couple } from '../types';
-import { authApi, filesApi, profileApi } from '../api/endpoints';
+import { filesApi, profileApi } from '../api/endpoints';
 import {
   DEFAULT_USER_AVATAR_FALLBACK,
   formatApiErrorMessage,
@@ -21,6 +23,7 @@ import { sessionManager } from '../api/sessionManager';
 import { CurrentProfileResponse } from '../api/types';
 import { getLocalDateOnlyToday } from '../utils/dateTime';
 import AuthImage from './AuthImage';
+import ChangePasswordModal from './ChangePasswordModal';
 
 interface PersonalProfileScreenProps {
   couple: Couple;
@@ -30,6 +33,7 @@ interface PersonalProfileScreenProps {
   contextGeneration: number;
   profile: CurrentProfileResponse | null;
   onProfileUpdated: (updated: CurrentProfileResponse) => void;
+  onPasswordChanged: () => Promise<void> | void;
   onLogout: () => Promise<void> | void;
   onLogoutAll: () => Promise<void> | void;
 }
@@ -42,6 +46,7 @@ export default function PersonalProfileScreen({
   contextGeneration,
   profile,
   onProfileUpdated,
+  onPasswordChanged,
   onLogout,
   onLogoutAll,
 }: PersonalProfileScreenProps) {
@@ -60,6 +65,7 @@ export default function PersonalProfileScreen({
   const [isRegenerating, setIsRegenerating] = useState(false);
   const [isSaved, setIsSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
 
   const isDirtyRef = useRef(false);
   const lastIdentityKeyRef = useRef<string | null>(null);
@@ -73,6 +79,7 @@ export default function PersonalProfileScreen({
   useEffect(() => {
     setIsSaved(false);
     setError(null);
+    setIsChangePasswordOpen(false);
   }, [contextGeneration, profile?.id, isDemoMode]);
 
   useEffect(() => {
@@ -397,6 +404,37 @@ export default function PersonalProfileScreen({
         </form>
       </section>
 
+      <section className="rounded-3xl border border-outline-variant/30 bg-white p-6 shadow-sm flex flex-col sm:flex-row gap-4 justify-between sm:items-center">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 text-primary">
+            <ShieldCheck className="h-4 w-4 shrink-0" />
+            <h3 className="font-headline text-base font-bold">Bảo mật tài khoản</h3>
+          </div>
+          {isDemoMode ? (
+            <p className="font-body text-xs leading-relaxed text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+              Bạn đang trải nghiệm <strong>Chế độ xem thử (Demo)</strong> không gắn với tài khoản thật nên tính năng đổi
+              mật khẩu được vô hiệu hóa. Hãy đăng ký hoặc đăng nhập để thiết lập mật khẩu bảo mật.
+            </p>
+          ) : (
+            <p className="font-body text-xs text-on-surface-variant">
+              Cập nhật mật khẩu bảo mật định kỳ. Sau khi đổi mật khẩu, tất cả thiết bị đang đăng nhập sẽ cần đăng nhập
+              lại.
+            </p>
+          )}
+        </div>
+        <button
+          type="button"
+          disabled={isDemoMode}
+          onClick={() => {
+            if (isDemoMode) return;
+            setIsChangePasswordOpen(true);
+          }}
+          className="inline-flex items-center justify-center gap-1.5 rounded-full border border-primary/35 bg-primary-container/25 px-4 py-2.5 text-xs font-bold text-primary hover:bg-primary-container/50 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0 self-start sm:self-auto"
+        >
+          <KeyRound className="h-3.5 w-3.5" /> Đổi mật khẩu
+        </button>
+      </section>
+
       {!isDemoMode && (
         <section className="rounded-3xl border border-outline-variant/30 bg-white p-6 shadow-sm flex flex-col sm:flex-row gap-3 justify-between items-center">
           <div>
@@ -422,6 +460,15 @@ export default function PersonalProfileScreen({
             </button>
           </div>
         </section>
+      )}
+
+      {!isDemoMode && (
+        <ChangePasswordModal
+          isOpen={isChangePasswordOpen}
+          onClose={() => setIsChangePasswordOpen(false)}
+          onPasswordChanged={onPasswordChanged}
+          isDemoMode={isDemoMode}
+        />
       )}
     </div>
   );

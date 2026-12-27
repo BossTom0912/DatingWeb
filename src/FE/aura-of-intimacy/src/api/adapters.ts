@@ -17,6 +17,38 @@ export const DEFAULT_PARTNER_AVATAR_FALLBACK =
 
 export function formatApiErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiRequestError) {
+    if (error.code === 'COMMON_RATE_LIMITED' || error.status === 429) {
+      const detailSeconds = error.details?.retryAfterSeconds;
+      const parsedDetailSeconds =
+        typeof detailSeconds === 'number' && Number.isFinite(detailSeconds) && detailSeconds > 0
+          ? Math.ceil(detailSeconds)
+          : typeof detailSeconds === 'string' && Number.isFinite(Number(detailSeconds)) && Number(detailSeconds) > 0
+            ? Math.ceil(Number(detailSeconds))
+            : null;
+      const waitSeconds = error.retryAfterSeconds ?? parsedDetailSeconds;
+      if (waitSeconds && waitSeconds > 0) {
+        return `Bạn thao tác quá nhanh. Vui lòng đợi ${waitSeconds} giây rồi thử lại nhé.`;
+      }
+      return 'Bạn thao tác quá nhanh. Vui lòng đợi ít phút rồi thử lại nhé.';
+    }
+    if (error.code === 'AUTH_PASSWORD_RESET_CODE_INVALID') {
+      return 'Mã xác nhận đặt lại mật khẩu không chính xác. Vui lòng kiểm tra lại 6 chữ số trong email.';
+    }
+    if (error.code === 'AUTH_PASSWORD_RESET_CODE_EXPIRED') {
+      return 'Mã xác nhận đã hết hiệu lực. Vui lòng bấm gửi lại mã mới để tiếp tục.';
+    }
+    if (error.code === 'AUTH_PASSWORD_RESET_TOO_MANY_ATTEMPTS') {
+      return 'Bạn đã nhập sai mã xác nhận quá nhiều lần. Vui lòng yêu cầu gửi mã mới để đặt lại mật khẩu.';
+    }
+    if (error.code === 'AUTH_PASSWORD_RESET_RESEND_TOO_SOON') {
+      return 'Mã xác nhận vừa được gửi gần đây. Vui lòng đợi thêm ít giây trước khi yêu cầu gửi lại.';
+    }
+    if (error.code === 'AUTH_CURRENT_PASSWORD_INVALID') {
+      return 'Mật khẩu hiện tại chưa chính xác. Vui lòng kiểm tra và nhập lại.';
+    }
+    if (error.code === 'AUTH_NEW_PASSWORD_SAME_AS_CURRENT') {
+      return 'Mật khẩu mới phải khác với mật khẩu bạn đang sử dụng.';
+    }
     if (error.code === 'COUPLE_DISCONNECTION_COOLDOWN_ACTIVE' && error.details?.nextAllowedAt) {
       const nextTime = formatUtcDateTime(String(error.details.nextAllowedAt));
       return `[${error.code}] Bạn đang trong thời gian chờ sau lần từ chối trước. Có thể gửi lại sau: ${nextTime}.`;

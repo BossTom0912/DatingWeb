@@ -43,6 +43,33 @@ class SessionContextManager {
   private refreshPromise: Promise<StoredAuthSession> | null = null;
   private refreshGeneration = 0;
   private sessionExpiredListener: SessionInvalidationListener | null = null;
+  private passwordChangeInFlightCount = 0;
+  private deferredSessionRevokeReason: string | null = null;
+
+  beginPasswordChange(): void {
+    this.passwordChangeInFlightCount += 1;
+  }
+
+  deferSessionRevoke(reason: string): void {
+    this.deferredSessionRevokeReason = reason;
+  }
+
+  endPasswordChange(succeeded: boolean): void {
+    this.passwordChangeInFlightCount = Math.max(0, this.passwordChangeInFlightCount - 1);
+    if (succeeded) {
+      this.deferredSessionRevokeReason = null;
+      return;
+    }
+    if (this.passwordChangeInFlightCount === 0 && this.deferredSessionRevokeReason) {
+      const pendingReason = this.deferredSessionRevokeReason;
+      this.deferredSessionRevokeReason = null;
+      this.clearAuthSession(pendingReason);
+    }
+  }
+
+  isPasswordChangeInFlight(): boolean {
+    return this.passwordChangeInFlightCount > 0;
+  }
 
   getGeneration(): number {
     return this.generation;

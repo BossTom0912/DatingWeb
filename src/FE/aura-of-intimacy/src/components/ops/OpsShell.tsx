@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Heart,
+  KeyRound,
   LogOut,
   Menu,
   Shield,
@@ -17,6 +18,7 @@ import {
   canUseUserApp,
   WorkspaceMode,
 } from '../../utils/permissions';
+import ChangePasswordModal from '../ChangePasswordModal';
 
 export interface OpsNavItem {
   id: string;
@@ -35,6 +37,7 @@ interface OpsShellProps {
   unreadNotificationsCount: number;
   onSwitchWorkspace: (mode: WorkspaceMode) => void;
   onOpenNotifications: () => void;
+  onPasswordChanged: () => Promise<void> | void;
   onLogout: () => void;
   children: React.ReactNode;
 }
@@ -49,11 +52,13 @@ export default function OpsShell({
   unreadNotificationsCount,
   onSwitchWorkspace,
   onOpenNotifications,
+  onPasswordChanged,
   onLogout,
   children,
 }: OpsShellProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
 
   const activeNav = navItems.find((n) => n.id === activeTab) ?? navItems[0];
   const showUserSwitch = canUseUserApp(currentAuthUser);
@@ -152,7 +157,17 @@ export default function OpsShell({
           )}
           <button
             type="button"
+            onClick={() => setIsChangePasswordOpen(true)}
+            title={collapsed ? 'Đổi mật khẩu' : undefined}
+            className="w-full flex items-center justify-center gap-2 rounded-xl border border-[#e7e2df] py-2 text-xs font-semibold text-stone-600 hover:text-[#78555e] hover:border-[#78555e]/40 hover:bg-[#faf9f7] transition cursor-pointer"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            {!collapsed && <span>Đổi mật khẩu</span>}
+          </button>
+          <button
+            type="button"
             onClick={onLogout}
+            title={collapsed ? 'Đăng xuất' : undefined}
             className="w-full flex items-center justify-center gap-2 rounded-xl border border-[#e7e2df] py-2 text-xs font-semibold text-stone-600 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50/50 transition cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -180,7 +195,17 @@ export default function OpsShell({
               </button>
             </div>
             {renderNavList(true)}
-            <div className="p-3 border-t border-[#e7e2df]">
+            <div className="p-3 border-t border-[#e7e2df] space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileOpen(false);
+                  setIsChangePasswordOpen(true);
+                }}
+                className="w-full flex items-center justify-center gap-2 rounded-xl border border-[#e7e2df] py-2 text-xs font-semibold text-stone-700 hover:text-[#78555e]"
+              >
+                <KeyRound className="w-3.5 h-3.5" /> Đổi mật khẩu
+              </button>
               <button
                 type="button"
                 onClick={onLogout}
@@ -259,6 +284,16 @@ export default function OpsShell({
 
             <button
               type="button"
+              onClick={() => setIsChangePasswordOpen(true)}
+              aria-label="Đổi mật khẩu"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#e7e2df] px-3 py-1.5 text-xs font-semibold text-stone-600 hover:text-[#78555e] hover:border-[#78555e]/40 hover:bg-stone-50 cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Đổi mật khẩu</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onOpenNotifications}
               aria-label="Thông báo"
               className="relative p-2 rounded-xl border border-[#e7e2df] text-stone-600 hover:text-[#78555e] hover:bg-stone-50 cursor-pointer"
@@ -276,6 +311,12 @@ export default function OpsShell({
         {/* Scrollable Workspace Content */}
         <main className="flex-1 overflow-y-auto p-4 lg:p-6">{children}</main>
       </div>
+
+      <ChangePasswordModal
+        isOpen={isChangePasswordOpen}
+        onClose={() => setIsChangePasswordOpen(false)}
+        onPasswordChanged={onPasswordChanged}
+      />
     </div>
   );
 }

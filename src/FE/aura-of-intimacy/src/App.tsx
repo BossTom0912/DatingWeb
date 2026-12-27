@@ -68,7 +68,7 @@ import {
 } from './utils/permissions';
 import { formatDateOnlyDisplay } from './utils/dateTime';
 import Sidebar from './components/Sidebar';
-import LandingScreen from './components/LandingScreen';
+import LandingScreen, { LandingAuthTransition } from './components/LandingScreen';
 import DashboardScreen from './components/DashboardScreen';
 import MemoryMapScreen from './components/MemoryMapScreen';
 import FoodRouletteScreen from './components/FoodRouletteScreen';
@@ -84,6 +84,11 @@ import AdminConsole from './components/admin/AdminConsole';
 import AuthImage from './components/AuthImage';
 
 // PRESET DEMO DATA (Strictly isolated to Demo mode; NEVER imported to server or used for authenticated sessions)
+const PASSWORD_CHANGED_NOTICE =
+  'Đổi mật khẩu thành công. Vì lý do bảo mật, vui lòng đăng nhập lại bằng mật khẩu mới.';
+const SESSION_REVOKED_NOTICE =
+  'Phiên đăng nhập đã hết hiệu lực do mật khẩu vừa được thay đổi/đặt lại hoặc phiên bị thu hồi. Vui lòng đăng nhập lại.';
+
 const DEMO_DEFAULT_COUPLE: Couple = {
   name1: 'Minh',
   name2: 'Thảo',
@@ -159,6 +164,16 @@ export default function App() {
   const [isRestoringSession, setIsRestoringSession] = useState(() => Boolean(sessionManager.getAuthSession()));
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
+  const [authTransition, setAuthTransition] = useState<LandingAuthTransition | null>(null);
+  const authTransitionNonceRef = useRef(0);
+  const pushAuthTransition = useCallback(
+    (transition: Omit<LandingAuthTransition, 'nonce'>) => {
+      authTransitionNonceRef.current += 1;
+      setSessionNotice(null);
+      setAuthTransition({ ...transition, nonce: authTransitionNonceRef.current });
+    },
+    [],
+  );
   const [contextGeneration, setContextGeneration] = useState(() => sessionManager.getGeneration());
 
   // Authenticated Server Identity & Couple State
@@ -211,6 +226,12 @@ export default function App() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
 
+  const clearWindowHash = useCallback(() => {
+    if (typeof window !== 'undefined' && window.location.hash) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+  }, []);
+
   const resetAuthenticatedCaches = useCallback(() => {
     selectedHistoryCoupleIdRef.current = null;
     coupleRefreshPendingRef.current = false;
@@ -230,7 +251,10 @@ export default function App() {
     setFocusedPiggyGoalId(null);
     setShowAddMemoryModal(false);
     setEditingMemory(null);
+    setReportTarget(null);
+    setIsMobileMenuOpen(false);
     setIsNotificationsOpen(false);
+    setInitialConsoleSubTab(undefined);
   }, []);
 
   // Listen for forced session expiration (e.g. refresh token expired or reused)
@@ -238,15 +262,24 @@ export default function App() {
     sessionManager.purgeLegacySharedLocalStorage();
     sessionManager.setSessionExpiredListener((reason) => {
       void realtimeClient.disconnect();
+      sessionStorage.removeItem('aura_ui_entered');
       setIsAuthenticated(false);
       setIsDemoMode(false);
       setHasEntered(false);
+      setActiveTab('dashboard');
       resetAuthenticatedCaches();
+      setCurrentAuthUser(null);
+      setWorkspaceMode('app');
+      clearWindowHash();
       setContextGeneration(sessionManager.getGeneration());
-      setSessionNotice(reason || 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+      pushAuthTransition({
+        mode: 'login',
+        tone: 'error',
+        text: reason || 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
+      });
     });
     return () => sessionManager.setSessionExpiredListener(null);
-  }, [resetAuthenticatedCaches]);
+  }, [resetAuthenticatedCaches, clearWindowHash, pushAuthTransition]);
 
   const refreshUnreadCount = useCallback(async () => {
     const gen = sessionManager.getGeneration();
@@ -400,6 +433,7 @@ export default function App() {
           setIsAuthenticated(false);
           setHasEntered(false);
           setRestoreError(null);
+          setAuthTransition(null);
           setSessionNotice(
             formatApiErrorMessage(err, 'Phiên đăng nhập đã hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại.'),
           );
@@ -463,17 +497,10 @@ export default function App() {
     demoLastEaten,
   ]);
 
-  const handleAuthenticated = async (_tokens: AuthTokenResponse, loadedProfile: CurrentProfileResponse) => {
+  const handleAuthenticated = async (_tokens: AuthTokenResponse, loadedProfile: CurrentProfileResponse | null) => {
     const newGen = sessionManager.invalidateContext('user-authenticated');
-    setContextGeneration(newGen);
-    resetAuthenticatedCaches();
-    setRestoreError(null);
-    setSessionNotice(null);
-    setIsDemoMode(false);
-    setIsAuthenticated(true);
-    setProfile(loadedProfile);
 
-    let meAuth: CurrentUserResponse | null = null;
+    let meAuth: CurrentUserResponse;
     try {
       meAuth = await authApi.me();
     } catch {
@@ -485,10 +512,19 @@ export default function App() {
         permissions: [],
       };
     }
-    setCurrentAuthUser(meAuth);
 
     const defaultWs = resolveDefaultWorkspace(meAuth);
+    setContextGeneration(newGen);
+    resetAuthenticatedCaches();
+    setRestoreError(null);
+    setSessionNotice(null);
+    setAuthTransition(null);
+    setIsDemoMode(false);
+    setProfile(loadedProfile);
+    setCurrentAuthUser(meAuth);
     setWorkspaceMode(defaultWs);
+    setIsAuthenticated(true);
+
     if (defaultWs !== 'app') {
       setHasEntered(true);
       sessionStorage.setItem('aura_ui_entered', 'true');
@@ -583,6 +619,7 @@ export default function App() {
 
   useEffect(() => {
     if (!isAuthenticated || !(profile?.id || currentAuthUser?.id)) return;
+    const subscribedAuthEpoch = sessionManager.getAuthEpoch();
 
     const refreshHeroDashboardSilently = async () => {
       if (selectedHistoryCoupleIdRef.current) return;
@@ -614,18 +651,32 @@ export default function App() {
       }
     };
 
+    const revokeLocalSession = () => {
+      // Ignore late events after this tab already ended the session (e.g. own password change cleanup).
+      if (sessionManager.getAuthEpoch() !== subscribedAuthEpoch) return;
+      // This tab is the one changing the password: let the HTTP result decide (success banner vs. revoke notice).
+      if (sessionManager.isPasswordChangeInFlight()) {
+        sessionManager.deferSessionRevoke(SESSION_REVOKED_NOTICE);
+        return;
+      }
+      void realtimeClient.disconnect();
+      sessionManager.clearAuthSession();
+      sessionStorage.removeItem('aura_ui_entered');
+      setContextGeneration(sessionManager.getGeneration());
+      resetAuthenticatedCaches();
+      setCurrentAuthUser(null);
+      setWorkspaceMode('app');
+      setIsAuthenticated(false);
+      setIsDemoMode(false);
+      setHasEntered(false);
+      setActiveTab('dashboard');
+      clearWindowHash();
+      pushAuthTransition({ mode: 'login', tone: 'error', text: SESSION_REVOKED_NOTICE });
+    };
+
     const handleRealtimeEvent = (event: RealtimeCoupleEventMessage) => {
       if (event.eventType === 'SessionRevoked') {
-        void realtimeClient.disconnect();
-        sessionManager.clearAuthSession();
-        resetAuthenticatedCaches();
-        setCurrentAuthUser(null);
-        setWorkspaceMode('app');
-        setIsAuthenticated(false);
-        setHasEntered(false);
-        setSessionNotice(
-          'Phiên đăng nhập đã bị quản trị viên thu hồi hoặc quyền tài khoản vừa thay đổi. Vui lòng đăng nhập lại.',
-        );
+        revokeLocalSession();
         return;
       }
 
@@ -675,14 +726,21 @@ export default function App() {
         void latestRefreshUnreadRef.current();
       }
     };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === 'aura_auth_session_v1' && event.newValue === null) {
+        revokeLocalSession();
+      }
+    };
     document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('storage', handleStorage);
 
     return () => {
       unsubEvent();
       unsubReconnect();
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('storage', handleStorage);
     };
-  }, [isAuthenticated, profile?.id]);
+  }, [isAuthenticated, profile?.id, currentAuthUser?.id, resetAuthenticatedCaches, clearWindowHash, pushAuthTransition]);
 
   const handleSelectCoupleScope = async (coupleId: string | null) => {
     if (coupleId === selectedHistoryCoupleIdRef.current) return;
@@ -703,6 +761,8 @@ export default function App() {
     setContextGeneration(newGen);
     resetAuthenticatedCaches();
     sessionManager.setDemoModeActive(true);
+    setAuthTransition(null);
+    setSessionNotice(null);
     const snap = sessionManager.loadDemoState(DEMO_INITIAL_SNAPSHOT);
     setDemoCouple(snap.couple);
     setDemoMemories(snap.memories);
@@ -740,10 +800,48 @@ export default function App() {
     setIsDemoMode(false);
     setHasEntered(false);
     setActiveTab('dashboard');
-    if (typeof window !== 'undefined' && window.location.hash) {
-      window.history.replaceState(null, '', window.location.pathname + window.location.search);
-    }
+    setAuthTransition(null);
+    clearWindowHash();
   };
+
+  const handlePasswordChanged = useCallback(async () => {
+    // BE already revoked every refresh token and rotated SecurityStamp, so no server logout call is needed.
+    const storedSession = sessionManager.getAuthSession();
+    const prefillLogin =
+      currentAuthUser?.email ??
+      profile?.email ??
+      currentAuthUser?.userName ??
+      storedSession?.user.email ??
+      storedSession?.user.userName ??
+      undefined;
+    void realtimeClient.disconnect();
+    sessionManager.clearAuthSession();
+    sessionManager.setDemoModeActive(false);
+    sessionStorage.removeItem('aura_ui_entered');
+    setContextGeneration(sessionManager.getGeneration());
+    resetAuthenticatedCaches();
+    setCurrentAuthUser(null);
+    setWorkspaceMode('app');
+    setRestoreError(null);
+    setIsAuthenticated(false);
+    setIsDemoMode(false);
+    setHasEntered(false);
+    setActiveTab('dashboard');
+    clearWindowHash();
+    pushAuthTransition({
+      mode: 'login',
+      tone: 'success',
+      text: PASSWORD_CHANGED_NOTICE,
+      prefillLogin: prefillLogin || undefined,
+    });
+  }, [
+    currentAuthUser?.email,
+    currentAuthUser?.userName,
+    profile?.email,
+    resetAuthenticatedCaches,
+    clearWindowHash,
+    pushAuthTransition,
+  ]);
 
   const handleSwitchWorkspace = useCallback((mode: WorkspaceMode) => {
     setWorkspaceMode(mode);
@@ -770,11 +868,15 @@ export default function App() {
     sessionStorage.removeItem('aura_ui_entered');
     setContextGeneration(sessionManager.getGeneration());
     resetAuthenticatedCaches();
+    setCurrentAuthUser(null);
+    setWorkspaceMode('app');
     setRestoreError(null);
     setIsAuthenticated(false);
     setIsDemoMode(false);
     setHasEntered(false);
     setActiveTab('dashboard');
+    setAuthTransition(null);
+    clearWindowHash();
     setSessionNotice('Đã đăng xuất khỏi tất cả thiết bị.');
   };
 
@@ -890,6 +992,7 @@ export default function App() {
           initialSubTab={initialConsoleSubTab}
           onSwitchWorkspace={handleSwitchWorkspace}
           onOpenNotifications={() => setIsNotificationsOpen(true)}
+          onPasswordChanged={handlePasswordChanged}
           onLogout={() => void handleLogout()}
         />
         <NotificationsPanel
@@ -917,6 +1020,7 @@ export default function App() {
           initialSubTab={initialConsoleSubTab}
           onSwitchWorkspace={handleSwitchWorkspace}
           onOpenNotifications={() => setIsNotificationsOpen(true)}
+          onPasswordChanged={handlePasswordChanged}
           onLogout={() => void handleLogout()}
         />
         <NotificationsPanel
@@ -964,6 +1068,8 @@ export default function App() {
           coupleHistory={coupleHistory}
           contextGeneration={contextGeneration}
           externalNotice={sessionNotice}
+          externalAuthTransition={authTransition}
+          isDemoMode={isDemoMode}
           onEnterApp={handleEnterApp}
           onEnterHistoryCouple={(histId) => {
             setActiveTab('dashboard');
@@ -1120,6 +1226,7 @@ export default function App() {
               setProfile(updated);
               void loadAuthenticatedOverview(selectedHistoryCoupleId);
             }}
+            onPasswordChanged={handlePasswordChanged}
             onLogout={handleLogout}
             onLogoutAll={handleLogoutAll}
           />

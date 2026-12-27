@@ -4,6 +4,8 @@ import {
   ChevronLeft,
   Clock,
   Copy,
+  Eye,
+  EyeOff,
   Heart,
   History,
   KeyRound,
@@ -39,10 +41,19 @@ import {
 import { formatDateOnlyDisplay, formatUtcDateTime, getLocalDateOnlyToday } from '../utils/dateTime';
 import AuthImage from './AuthImage';
 
-type AuthMode = 'connect' | 'login' | 'register' | 'verify';
+export type AuthMode = 'connect' | 'login' | 'register' | 'verify' | 'forgot' | 'reset';
 type Notice = { tone: 'error' | 'success'; text: string } | null;
 
+export interface LandingAuthTransition {
+  nonce: number;
+  mode: AuthMode;
+  tone: 'error' | 'success';
+  text: string;
+  prefillLogin?: string;
+}
+
 const PENDING_OTP_STORAGE_KEY = 'aura_pending_otp_v1';
+const PENDING_RESET_OTP_STORAGE_KEY = 'aura_pending_reset_otp_v1';
 const INVITATION_PAGE_SIZE = 20;
 const DISCONNECTION_HISTORY_PAGE_SIZE = 10;
 
@@ -51,6 +62,14 @@ interface PendingOtpSession {
   expiresAt: string;
   resendAvailableAt: number;
   stayOnRegister?: boolean;
+}
+
+interface PendingResetOtpSession {
+  email: string;
+  expiresAt: string;
+  resendAvailableAt: number;
+  message?: string;
+  stayOnForgot?: boolean;
 }
 
 function loadPendingOtpSession(): PendingOtpSession | null {
@@ -93,6 +112,47 @@ function clearPendingOtpSession(): void {
   }
 }
 
+function loadPendingResetOtpSession(): PendingResetOtpSession | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_RESET_OTP_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingResetOtpSession>;
+    if (!parsed?.email) return null;
+    if (parsed.expiresAt) {
+      const expMs = Date.parse(parsed.expiresAt);
+      if (!Number.isNaN(expMs) && expMs <= Date.now()) {
+        sessionStorage.removeItem(PENDING_RESET_OTP_STORAGE_KEY);
+        return null;
+      }
+    }
+    return {
+      email: parsed.email,
+      expiresAt: parsed.expiresAt ?? '',
+      resendAvailableAt: typeof parsed.resendAvailableAt === 'number' ? parsed.resendAvailableAt : 0,
+      message: typeof parsed.message === 'string' ? parsed.message : undefined,
+      stayOnForgot: Boolean(parsed.stayOnForgot),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function savePendingResetOtpSession(session: PendingResetOtpSession): void {
+  try {
+    sessionStorage.setItem(PENDING_RESET_OTP_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearPendingResetOtpSession(): void {
+  try {
+    sessionStorage.removeItem(PENDING_RESET_OTP_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function mergeUniqueById<T extends { id: string }>(existing: T[], incoming: T[]): T[] {
   const seen = new Set(existing.map((item) => item.id));
   const merged = [...existing];
@@ -110,12 +170,14 @@ interface LandingScreenProps {
   currentUser: string | null;
   currentUserId: string | null;
   isAuthenticated: boolean;
+  isDemoMode?: boolean;
   coupleHistory: CoupleHistorySummaryResponse[];
   contextGeneration: number;
   externalNotice?: string | null;
+  externalAuthTransition?: LandingAuthTransition | null;
   onEnterApp: () => void;
   onEnterHistoryCouple: (coupleId: string) => void;
-  onAuthenticated: (tokens: AuthTokenResponse, profile: CurrentProfileResponse) => Promise<void>;
+  onAuthenticated: (tokens: AuthTokenResponse, profile: CurrentProfileResponse | null) => Promise<void>;
   onRefreshCoupleState: () => Promise<void>;
   onEnterDemoMode: () => void;
   onLogout: () => Promise<void> | void;
@@ -147,9 +209,11 @@ export default function LandingScreen({
   currentUser,
   currentUserId,
   isAuthenticated,
+  isDemoMode = false,
   coupleHistory,
   contextGeneration,
   externalNotice,
+  externalAuthTransition,
   onEnterApp,
   onEnterHistoryCouple,
   onAuthenticated,
@@ -158,11 +222,28 @@ export default function LandingScreen({
   onLogout,
   onLogoutAll,
 }: LandingScreenProps) {
-  const initialPendingOtp = !isAuthenticated ? loadPendingOtpSession() : null;
-  const [authMode, setAuthMode] = useState<AuthMode>(
-    initialPendingOtp && !initialPendingOtp.stayOnRegister ? 'verify' : 'connect',
-  );
-  const [notice, setNotice] = useState<Notice>(null);
+  const isGuestDemo = isDemoMode || sessionManager.isDemoModeActive();
+  const initialPendingOtp = !isAuthenticated && !isGuestDemo ? loadPendingOtpSession() : null;
+  const initialPendingResetOtp = !isAuthenticated && !isGuestDemo ? loadPendingResetOtpSession() : null;
+
+  const [authMode, setAuthMode] = useState<AuthMode>(() => {
+    if (externalAuthTransition?.mode) return externalAuthTransition.mode;
+    if (initialPendingResetOtp && !initialPendingResetOtp.stayOnForgot) return 'reset';
+    if (initialPendingOtp && !initialPendingOtp.stayOnRegister) return 'verify';
+    return 'connect';
+  });
+  const [notice, setNotice] = useState<Notice>(() => {
+    if (externalAuthTransition?.text) {
+      return { tone: externalAuthTransition.tone, text: externalAuthTransition.text };
+    }
+    if (externalNotice) {
+      return { tone: 'error', text: externalNotice };
+    }
+    if (initialPendingResetOtp && !initialPendingResetOtp.stayOnForgot && initialPendingResetOtp.message) {
+      return { tone: 'success', text: initialPendingResetOtp.message };
+    }
+    return null;
+  });
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [partnerAuraId, setPartnerAuraId] = useState('');
@@ -170,7 +251,7 @@ export default function LandingScreen({
   const [auraPreview, setAuraPreview] = useState<AuraLookupResponse | null>(null);
   const [isLookingUpAura, setIsLookingUpAura] = useState(false);
 
-  const [authLogin, setAuthLogin] = useState('');
+  const [authLogin, setAuthLogin] = useState(() => externalAuthTransition?.prefillLogin ?? '');
   const [authPassword, setAuthPassword] = useState('');
   const [regUserName, setRegUserName] = useState('');
   const [regPassword, setRegPassword] = useState('');
@@ -182,6 +263,21 @@ export default function LandingScreen({
   const [resendSeconds, setResendSeconds] = useState(() =>
     initialPendingOtp?.resendAvailableAt
       ? Math.max(0, Math.ceil((initialPendingOtp.resendAvailableAt - Date.now()) / 1000))
+      : 0,
+  );
+
+  // Forgot & Reset Password States (isolated under aura_pending_reset_otp_v1)
+  const [forgotEmail, setForgotEmail] = useState(initialPendingResetOtp?.email ?? '');
+  const [resetEmail, setResetEmail] = useState(initialPendingResetOtp?.email ?? '');
+  const [resetExpiresAt, setResetExpiresAt] = useState(initialPendingResetOtp?.expiresAt ?? '');
+  const [resetCode, setResetCode] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [showResetNewPassword, setShowResetNewPassword] = useState(false);
+  const [showResetConfirmPassword, setShowResetConfirmPassword] = useState(false);
+  const [resetResendSeconds, setResetResendSeconds] = useState(() =>
+    initialPendingResetOtp?.resendAvailableAt
+      ? Math.max(0, Math.ceil((initialPendingResetOtp.resendAvailableAt - Date.now()) / 1000))
       : 0,
   );
 
@@ -217,6 +313,8 @@ export default function LandingScreen({
   const [isDisconnectionSubmitting, setIsDisconnectionSubmitting] = useState(false);
 
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const authSubmitLockRef = useRef(false);
+  const lastAppliedTransitionNonceRef = useRef<number | null>(externalAuthTransition?.nonce ?? null);
   const acceptReqSeqRef = useRef(0);
   const disconnectionReqSeqRef = useRef(0);
   const inboxPageRef = useRef(inboxPage);
@@ -226,10 +324,28 @@ export default function LandingScreen({
   const today = getLocalDateOnlyToday();
 
   useEffect(() => {
-    if (externalNotice) {
+    if (
+      externalAuthTransition &&
+      externalAuthTransition.nonce !== lastAppliedTransitionNonceRef.current
+    ) {
+      lastAppliedTransitionNonceRef.current = externalAuthTransition.nonce;
+      setAuthMode(externalAuthTransition.mode);
+      setAuthPassword('');
+      if (externalAuthTransition.prefillLogin !== undefined) {
+        setAuthLogin(externalAuthTransition.prefillLogin);
+      }
+      setNotice({
+        tone: externalAuthTransition.tone,
+        text: externalAuthTransition.text,
+      });
+    }
+  }, [externalAuthTransition]);
+
+  useEffect(() => {
+    if (externalNotice && !externalAuthTransition) {
       setNotice({ tone: 'error', text: externalNotice });
     }
-  }, [externalNotice]);
+  }, [externalNotice, externalAuthTransition]);
 
   useEffect(() => {
     acceptReqSeqRef.current += 1;
@@ -263,9 +379,16 @@ export default function LandingScreen({
   useEffect(() => {
     if (isAuthenticated) {
       clearPendingOtpSession();
+      clearPendingResetOtpSession();
       setAuthMode('connect');
     }
   }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (!isGuestDemo) return;
+    setResetResendSeconds(0);
+    setAuthMode((current) => (current === 'forgot' || current === 'reset' ? 'connect' : current));
+  }, [isGuestDemo]);
 
   useEffect(() => {
     if (resendSeconds === 0) return;
@@ -276,6 +399,16 @@ export default function LandingScreen({
 
     return () => window.clearInterval(timerId);
   }, [resendSeconds]);
+
+  useEffect(() => {
+    if (isGuestDemo || resetResendSeconds === 0) return;
+
+    const timerId = window.setInterval(() => {
+      setResetResendSeconds((seconds) => Math.max(seconds - 1, 0));
+    }, 1000);
+
+    return () => window.clearInterval(timerId);
+  }, [isGuestDemo, resetResendSeconds]);
 
   useEffect(() => {
     if (authMode !== 'verify' || !verificationExpiresAt) return;
@@ -300,6 +433,30 @@ export default function LandingScreen({
 
     return () => window.clearTimeout(timeoutId);
   }, [authMode, verificationExpiresAt]);
+
+  useEffect(() => {
+    if (isGuestDemo || authMode !== 'reset' || !resetExpiresAt) return;
+
+    const delay = new Date(resetExpiresAt).getTime() - Date.now();
+    if (delay <= 0) {
+      clearPendingResetOtpSession();
+      setNotice({
+        tone: 'error',
+        text: 'Mã xác nhận đã hết hiệu lực. Vui lòng bấm gửi lại mã mới để tiếp tục.',
+      });
+      return;
+    }
+
+    const timeoutId = window.setTimeout(() => {
+      clearPendingResetOtpSession();
+      setNotice({
+        tone: 'error',
+        text: 'Mã xác nhận đã hết hiệu lực. Vui lòng bấm gửi lại mã mới để tiếp tục.',
+      });
+    }, delay);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [isGuestDemo, authMode, resetExpiresAt]);
 
   const fetchPagedInvitationBox = async (box: 'inbox' | 'sent', maxPage: number) => {
     const pages = Array.from({ length: Math.max(1, maxPage) }, (_, idx) => idx + 1);
@@ -385,7 +542,7 @@ export default function LandingScreen({
   };
 
   useEffect(() => {
-    if (!isAuthenticated || couple.isConnected) return;
+    if (!isAuthenticated || !currentUserId || couple.isConnected) return;
 
     void loadInvitations();
     const pollId = window.setInterval(() => void loadInvitations(), 15000);
@@ -501,15 +658,21 @@ export default function LandingScreen({
     };
   }, [isAuthenticated, couple.isConnected, couple.coupleId, contextGeneration]);
 
-  const selectMode = (mode: Exclude<AuthMode, 'verify'>) => {
+  const selectMode = (mode: 'connect' | 'login' | 'register') => {
     setAuthMode(mode);
     setNotice(null);
   };
 
   const completeAuthentication = async (tokens: AuthTokenResponse, successText: string) => {
     clearPendingOtpSession();
+    clearPendingResetOtpSession();
     sessionManager.setAuthSession(tokens);
-    const profile = await profileApi.getMe();
+    const profile = await profileApi.getMe().catch((err) => {
+      if (err instanceof ApiRequestError && err.status === 403) {
+        return null;
+      }
+      throw err;
+    });
     await onAuthenticated(tokens, profile);
     setNotice({ tone: 'success', text: successText });
     setAuthMode('connect');
@@ -761,11 +924,13 @@ export default function LandingScreen({
 
   const handleLogin = async (event: FormEvent) => {
     event.preventDefault();
+    if (authSubmitLockRef.current || isSubmitting) return;
     if (!authLogin.trim() || !authPassword) {
       setNotice({ tone: 'error', text: 'Nhập tên đăng nhập hoặc Gmail và mật khẩu.' });
       return;
     }
 
+    authSubmitLockRef.current = true;
     setIsSubmitting(true);
     setNotice(null);
     try {
@@ -774,6 +939,210 @@ export default function LandingScreen({
     } catch (err) {
       setNotice({ tone: 'error', text: formatApiErrorMessage(err, 'Không thể đăng nhập.') });
     } finally {
+      authSubmitLockRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleOpenForgotPassword = () => {
+    if (isGuestDemo) return;
+    const candidate = authLogin.trim();
+    if (candidate.includes('@')) {
+      setForgotEmail(candidate);
+    }
+    setNotice(null);
+    setAuthMode('forgot');
+  };
+
+  const handleForgotPassword = async (event: FormEvent) => {
+    event.preventDefault();
+    if (isDemoMode || sessionManager.isDemoModeActive()) return;
+    if (authSubmitLockRef.current || isSubmitting) return;
+
+    const email = forgotEmail.trim();
+    if (!email) {
+      setNotice({ tone: 'error', text: 'Vui lòng nhập email tài khoản của bạn.' });
+      return;
+    }
+    if (!/^\S+@\S+\.\S+$/.test(email)) {
+      setNotice({ tone: 'error', text: 'Email chưa đúng định dạng.' });
+      return;
+    }
+
+    authSubmitLockRef.current = true;
+    setIsSubmitting(true);
+    setNotice(null);
+    try {
+      const dispatch = await authApi.forgotPassword({ email });
+      const cooldownSec = Math.max(0, dispatch.resendCooldownSeconds ?? 60);
+      const expiryMin = Math.max(1, dispatch.expiresInMinutes ?? 15);
+      const expiresAt = new Date(Date.now() + expiryMin * 60_000).toISOString();
+      const neutralMessage =
+        dispatch.message ||
+        'Nếu email hợp lệ và tài khoản đang hoạt động, mã đặt lại mật khẩu đã được gửi. Vui lòng kiểm tra hộp thư của bạn.';
+
+      savePendingResetOtpSession({
+        email,
+        expiresAt,
+        resendAvailableAt: cooldownSec > 0 ? Date.now() + cooldownSec * 1000 : 0,
+        message: neutralMessage,
+        stayOnForgot: false,
+      });
+
+      setResetEmail(email);
+      setResetExpiresAt(expiresAt);
+      setResetCode('');
+      setResetNewPassword('');
+      setResetConfirmPassword('');
+      setShowResetNewPassword(false);
+      setShowResetConfirmPassword(false);
+      setResetResendSeconds(cooldownSec);
+      setAuthMode('reset');
+      setNotice({ tone: 'success', text: neutralMessage });
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: formatApiErrorMessage(err, 'Không thể gửi yêu cầu đặt lại mật khẩu.'),
+      });
+    } finally {
+      authSubmitLockRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResendResetCode = async () => {
+    if (isDemoMode || sessionManager.isDemoModeActive()) return;
+    if (resetResendSeconds > 0 || !resetEmail.trim() || authSubmitLockRef.current || isSubmitting) return;
+
+    authSubmitLockRef.current = true;
+    setIsSubmitting(true);
+    setNotice(null);
+    try {
+      const email = resetEmail.trim();
+      const dispatch = await authApi.forgotPassword({ email });
+      const cooldownSec = Math.max(0, dispatch.resendCooldownSeconds ?? 60);
+      const expiryMin = Math.max(1, dispatch.expiresInMinutes ?? 15);
+      const expiresAt = new Date(Date.now() + expiryMin * 60_000).toISOString();
+      const neutralMessage =
+        dispatch.message ||
+        'Nếu email hợp lệ và tài khoản đang hoạt động, mã đặt lại mật khẩu đã được gửi. Vui lòng kiểm tra hộp thư của bạn.';
+
+      savePendingResetOtpSession({
+        email,
+        expiresAt,
+        resendAvailableAt: cooldownSec > 0 ? Date.now() + cooldownSec * 1000 : 0,
+        message: neutralMessage,
+        stayOnForgot: false,
+      });
+
+      setResetExpiresAt(expiresAt);
+      setResetCode('');
+      setResetResendSeconds(cooldownSec);
+      setNotice({ tone: 'success', text: neutralMessage });
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.code === 'AUTH_PASSWORD_RESET_RESEND_TOO_SOON') {
+        setResetResendSeconds(60);
+        savePendingResetOtpSession({
+          email: resetEmail,
+          expiresAt: resetExpiresAt,
+          resendAvailableAt: Date.now() + 60_000,
+          stayOnForgot: false,
+        });
+      }
+      setNotice({
+        tone: 'error',
+        text: formatApiErrorMessage(err, 'Không thể gửi lại mã đặt lại mật khẩu.'),
+      });
+    } finally {
+      authSubmitLockRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResetCodeChange = (rawValue: string) => {
+    const cleaned = rawValue.trim().replace(/[^0-9]/g, '').slice(0, 6);
+    setResetCode(cleaned);
+  };
+
+  const handleResetCodePaste = (event: ClipboardEvent<HTMLInputElement>) => {
+    event.preventDefault();
+    const pasted = event.clipboardData.getData('text').trim().replace(/[^0-9]/g, '').slice(0, 6);
+    if (!pasted) return;
+    setResetCode(pasted);
+  };
+
+  const handleResetPassword = async (event: FormEvent) => {
+    event.preventDefault();
+    if (isDemoMode || sessionManager.isDemoModeActive()) return;
+    if (authSubmitLockRef.current || isSubmitting) return;
+
+    const email = resetEmail.trim();
+    const cleanCode = resetCode.trim().replace(/[^0-9]/g, '');
+
+    if (!email) {
+      setNotice({ tone: 'error', text: 'Không tìm thấy email cần khôi phục. Vui lòng nhập lại email.' });
+      setAuthMode('forgot');
+      return;
+    }
+    if (cleanCode.length !== 6) {
+      setNotice({ tone: 'error', text: 'Vui lòng nhập đủ 6 chữ số mã xác nhận.' });
+      return;
+    }
+    if (!resetNewPassword || !resetNewPassword.trim()) {
+      setNotice({ tone: 'error', text: 'Mật khẩu mới không được để trống hoặc chỉ chứa khoảng trắng.' });
+      return;
+    }
+    if (resetNewPassword.length < 8) {
+      setNotice({ tone: 'error', text: 'Mật khẩu mới phải có ít nhất 8 ký tự.' });
+      return;
+    }
+    if (resetNewPassword.length > 128) {
+      setNotice({ tone: 'error', text: 'Mật khẩu mới không được vượt quá 128 ký tự.' });
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setNotice({ tone: 'error', text: 'Xác nhận mật khẩu mới chưa khớp.' });
+      return;
+    }
+
+    authSubmitLockRef.current = true;
+    setIsSubmitting(true);
+    setNotice(null);
+    try {
+      const res = await authApi.resetPassword({
+        email,
+        code: cleanCode,
+        newPassword: resetNewPassword,
+      });
+
+      clearPendingResetOtpSession();
+      setResetCode('');
+      setResetNewPassword('');
+      setResetConfirmPassword('');
+      setShowResetNewPassword(false);
+      setShowResetConfirmPassword(false);
+      setResetExpiresAt('');
+      setResetResendSeconds(0);
+      setAuthLogin(email);
+      setAuthPassword('');
+      setAuthMode('login');
+      setNotice({
+        tone: 'success',
+        text: res.message || 'Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại bằng mật khẩu mới.',
+      });
+    } catch (err) {
+      if (
+        err instanceof ApiRequestError &&
+        (err.code === 'AUTH_PASSWORD_RESET_CODE_EXPIRED' || err.code === 'AUTH_PASSWORD_RESET_TOO_MANY_ATTEMPTS')
+      ) {
+        clearPendingResetOtpSession();
+      }
+      setNotice({
+        tone: 'error',
+        text: formatApiErrorMessage(err, 'Không thể đặt lại mật khẩu.'),
+      });
+    } finally {
+      authSubmitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -1002,7 +1371,10 @@ export default function LandingScreen({
             </p>
           </header>
 
-          {!isAuthenticated && authMode !== 'verify' && (
+          {!isAuthenticated &&
+            authMode !== 'verify' &&
+            authMode !== 'forgot' &&
+            authMode !== 'reset' && (
             <div className="mb-7 grid grid-cols-3 rounded-full border border-outline-variant/35 bg-surface-container p-1">
               <button
                 type="button"
@@ -1217,7 +1589,17 @@ export default function LandingScreen({
                     </div>
                   </div>
                   <div>
-                    <FieldLabel>Mật khẩu</FieldLabel>
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <label className="block font-body text-xs font-bold text-secondary">Mật khẩu</label>
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={handleOpenForgotPassword}
+                        className="text-xs font-bold text-primary underline-offset-4 hover:underline disabled:opacity-50 cursor-pointer"
+                      >
+                        Quên mật khẩu?
+                      </button>
+                    </div>
                     <div className="relative">
                       <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" />
                       <input
@@ -1238,6 +1620,213 @@ export default function LandingScreen({
                     <LogIn className="h-4 w-4" />
                     {isSubmitting ? 'Đang đăng nhập...' : 'Đăng Nhập'}
                   </button>
+                </form>
+              )}
+
+              {authMode === 'forgot' && !isAuthenticated && (
+                <form onSubmit={handleForgotPassword} className="space-y-4" noValidate>
+                  <div className="text-center">
+                    <h2 className="font-headline text-2xl font-bold text-primary">Quên mật khẩu</h2>
+                    <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-on-surface-variant">
+                      Nhập email đã đăng ký tài khoản. Chúng mình sẽ gửi mã xác nhận 6 chữ số để bạn đặt lại mật khẩu
+                      mới.
+                    </p>
+                  </div>
+                  <div>
+                    <FieldLabel>Email khôi phục mật khẩu</FieldLabel>
+                    <div className="relative">
+                      <Mail className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" />
+                      <input
+                        id="forgot-password-email"
+                        type="email"
+                        autoComplete="email"
+                        disabled={isSubmitting}
+                        value={forgotEmail}
+                        onChange={(event) => setForgotEmail(event.target.value)}
+                        placeholder="you@gmail.com"
+                        className="w-full rounded-full border border-outline-variant bg-white py-3 pl-10 pr-4 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:opacity-60"
+                      />
+                    </div>
+                  </div>
+                  <NoticeMessage notice={notice} />
+                  <button
+                    disabled={isSubmitting}
+                    type="submit"
+                    className="flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-primary px-5 py-3 text-sm font-bold text-on-primary shadow-md transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-65 cursor-pointer"
+                  >
+                    <Mail className="h-4 w-4" />
+                    {isSubmitting ? 'Đang gửi mã xác nhận...' : 'Gửi mã xác nhận'}
+                  </button>
+                  <div className="flex items-center justify-center pt-1">
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={() => {
+                        setAuthMode('login');
+                        setNotice(null);
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-bold text-on-surface-variant hover:text-primary disabled:opacity-50 cursor-pointer"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      Quay lại đăng nhập
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {authMode === 'reset' && !isAuthenticated && (
+                <form onSubmit={handleResetPassword} className="space-y-4" noValidate>
+                  <div className="text-center">
+                    <h2 className="font-headline text-2xl font-bold text-primary">Đặt lại mật khẩu mới</h2>
+                    <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-on-surface-variant">
+                      Đang khôi phục mật khẩu cho tài khoản{' '}
+                      <strong className="font-bold text-primary break-all">{resetEmail}</strong>
+                    </p>
+                    <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs font-bold">
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={() => {
+                          if (resetEmail) {
+                            const current = loadPendingResetOtpSession();
+                            savePendingResetOtpSession({
+                              email: resetEmail,
+                              expiresAt: resetExpiresAt,
+                              resendAvailableAt:
+                                resetResendSeconds > 0
+                                  ? Date.now() + resetResendSeconds * 1000
+                                  : current?.resendAvailableAt ?? 0,
+                              message: current?.message,
+                              stayOnForgot: true,
+                            });
+                          }
+                          setForgotEmail(resetEmail);
+                          setResetCode('');
+                          setResetNewPassword('');
+                          setResetConfirmPassword('');
+                          setShowResetNewPassword(false);
+                          setShowResetConfirmPassword(false);
+                          setAuthMode('forgot');
+                          setNotice(null);
+                        }}
+                        className="text-primary underline-offset-4 hover:underline disabled:opacity-50 cursor-pointer"
+                      >
+                        Đổi email
+                      </button>
+                      <span className="text-outline-variant">•</span>
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={() => {
+                          clearPendingResetOtpSession();
+                          setResetCode('');
+                          setResetNewPassword('');
+                          setResetConfirmPassword('');
+                          setShowResetNewPassword(false);
+                          setShowResetConfirmPassword(false);
+                          setResetExpiresAt('');
+                          setResetResendSeconds(0);
+                          setAuthMode('login');
+                          setNotice(null);
+                        }}
+                        className="inline-flex items-center gap-1 text-on-surface-variant hover:text-primary disabled:opacity-50 cursor-pointer"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                        Quay lại đăng nhập
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <FieldLabel>Mã xác nhận (6 chữ số)</FieldLabel>
+                    <input
+                      id="reset-password-otp"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      disabled={isSubmitting}
+                      value={resetCode}
+                      onChange={(event) => handleResetCodeChange(event.target.value)}
+                      onPaste={handleResetCodePaste}
+                      placeholder="Nhập 6 chữ số từ email"
+                      aria-label="Mã xác nhận OTP 6 chữ số"
+                      className="w-full rounded-full border border-outline-variant bg-white px-5 py-3 text-center text-base font-bold tracking-[0.35em] text-primary placeholder:tracking-normal placeholder:font-normal outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:opacity-60"
+                    />
+                  </div>
+
+                  <div>
+                    <FieldLabel>Mật khẩu mới</FieldLabel>
+                    <div className="relative">
+                      <Lock className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" />
+                      <input
+                        id="reset-new-password"
+                        type={showResetNewPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        disabled={isSubmitting}
+                        value={resetNewPassword}
+                        onChange={(event) => setResetNewPassword(event.target.value)}
+                        placeholder="Tối thiểu 8 ký tự"
+                        className="w-full rounded-full border border-outline-variant bg-white py-3 pl-10 pr-11 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:opacity-60"
+                      />
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={() => setShowResetNewPassword((v) => !v)}
+                        aria-label={showResetNewPassword ? 'Ẩn mật khẩu mới' : 'Hiện mật khẩu mới'}
+                        className="absolute right-3.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-outline hover:text-primary cursor-pointer"
+                      >
+                        {showResetNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <FieldLabel>Xác nhận mật khẩu mới</FieldLabel>
+                    <div className="relative">
+                      <Lock className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" />
+                      <input
+                        id="reset-confirm-password"
+                        type={showResetConfirmPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        disabled={isSubmitting}
+                        value={resetConfirmPassword}
+                        onChange={(event) => setResetConfirmPassword(event.target.value)}
+                        placeholder="Nhập lại mật khẩu mới"
+                        className="w-full rounded-full border border-outline-variant bg-white py-3 pl-10 pr-11 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:opacity-60"
+                      />
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={() => setShowResetConfirmPassword((v) => !v)}
+                        aria-label={showResetConfirmPassword ? 'Ẩn xác nhận mật khẩu mới' : 'Hiện xác nhận mật khẩu mới'}
+                        className="absolute right-3.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-outline hover:text-primary cursor-pointer"
+                      >
+                        {showResetConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <NoticeMessage notice={notice} />
+
+                  <button
+                    disabled={isSubmitting}
+                    type="submit"
+                    className="flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-primary px-5 py-3 text-sm font-bold text-on-primary shadow-md transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-65 cursor-pointer"
+                  >
+                    <Check className="h-4 w-4" />
+                    {isSubmitting ? 'Đang đặt lại mật khẩu...' : 'Xác nhận đặt lại mật khẩu'}
+                  </button>
+
+                  <div className="flex items-center justify-center pt-1 text-xs font-bold">
+                    <button
+                      type="button"
+                      disabled={resetResendSeconds > 0 || isSubmitting}
+                      onClick={() => void handleResendResetCode()}
+                      className="text-primary hover:underline disabled:no-underline disabled:text-outline disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      {resetResendSeconds > 0 ? `Gửi lại mã sau ${resetResendSeconds}s` : 'Gửi lại mã'}
+                    </button>
+                  </div>
                 </form>
               )}
 

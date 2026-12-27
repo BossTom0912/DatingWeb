@@ -12,6 +12,8 @@ import {
   AuraIdResponse,
   AuraLookupResponse,
   AuthTokenResponse,
+  ChangePasswordRequest,
+  ChangePasswordResponse,
   CoupleDetailResponse,
   CoupleDisconnectionRequestResponse,
   CoupleHistorySummaryResponse,
@@ -46,6 +48,7 @@ import {
   FoodRouletteSpinHistoryResponse,
   FoodRouletteSpinOutcome,
   FoodRouletteSpinResultResponse,
+  ForgotPasswordRequest,
   LogoutAllResponse,
   LogoutResponse,
   ManagerDashboardResponse,
@@ -60,6 +63,8 @@ import {
   NotificationResponse,
   NotificationSettingsResponse,
   PagedResult,
+  PasswordResetDispatchResponse,
+  PasswordResetResponse,
   PiggyBankAdjustmentDirection,
   PiggyBankGoalDetailResponse,
   PiggyBankGoalStatus,
@@ -70,6 +75,7 @@ import {
   PiggyBankTransactionType,
   ReplySupportTicketRequest,
   ReportNoteResponse,
+  ResetPasswordRequest,
   SupportTicketDetailResponse,
   SupportTicketMessageResponse,
   SupportTicketSummaryResponse,
@@ -133,6 +139,28 @@ export const authApi = {
   logoutAll: () =>
     apiRequest<LogoutAllResponse>('/api/auth/logout-all', {
       method: 'POST',
+    }),
+
+  forgotPassword: (body: ForgotPasswordRequest) =>
+    apiRequest<PasswordResetDispatchResponse>('/api/auth/forgot-password', {
+      method: 'POST',
+      requireAuth: false,
+      body: JSON.stringify(body),
+    }),
+
+  resetPassword: (body: ResetPasswordRequest) =>
+    apiRequest<PasswordResetResponse>('/api/auth/reset-password', {
+      method: 'POST',
+      requireAuth: false,
+      body: JSON.stringify(body),
+    }),
+
+  changePassword: (body: ChangePasswordRequest) =>
+    apiRequest<ChangePasswordResponse>('/api/auth/change-password', {
+      method: 'POST',
+      requireAuth: true,
+      abortOnContextInvalidation: false,
+      body: JSON.stringify(body),
     }),
 
   me: (signal?: AbortSignal) => apiRequest<CurrentUserResponse>('/api/auth/me', { signal }),

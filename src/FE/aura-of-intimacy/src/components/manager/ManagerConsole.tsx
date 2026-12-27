@@ -16,6 +16,7 @@ interface ManagerConsoleProps {
   initialSubTab?: string;
   onSwitchWorkspace: (mode: WorkspaceMode) => void;
   onOpenNotifications: () => void;
+  onPasswordChanged: () => Promise<void> | void;
   onLogout: () => void;
 }
 
@@ -27,6 +28,7 @@ export default function ManagerConsole({
   initialSubTab,
   onSwitchWorkspace,
   onOpenNotifications,
+  onPasswordChanged,
   onLogout,
 }: ManagerConsoleProps) {
   const navItems = useMemo<OpsNavItem[]>(() => {
@@ -74,6 +76,7 @@ export default function ManagerConsole({
       unreadNotificationsCount={unreadNotificationsCount}
       onSwitchWorkspace={onSwitchWorkspace}
       onOpenNotifications={onOpenNotifications}
+      onPasswordChanged={onPasswordChanged}
       onLogout={onLogout}
     >
       {activeTab === 'dashboard' && (

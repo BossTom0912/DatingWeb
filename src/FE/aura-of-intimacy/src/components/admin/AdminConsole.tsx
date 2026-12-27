@@ -24,6 +24,7 @@ interface AdminConsoleProps {
   initialSubTab?: string;
   onSwitchWorkspace: (mode: WorkspaceMode) => void;
   onOpenNotifications: () => void;
+  onPasswordChanged: () => Promise<void> | void;
   onLogout: () => void;
 }
 
@@ -34,6 +35,7 @@ export default function AdminConsole({
   initialSubTab,
   onSwitchWorkspace,
   onOpenNotifications,
+  onPasswordChanged,
   onLogout,
 }: AdminConsoleProps) {
   const navItems = useMemo<OpsNavItem[]>(() => {
@@ -81,6 +83,7 @@ export default function AdminConsole({
       unreadNotificationsCount={unreadNotificationsCount}
       onSwitchWorkspace={onSwitchWorkspace}
       onOpenNotifications={onOpenNotifications}
+      onPasswordChanged={onPasswordChanged}
       onLogout={onLogout}
     >
       {activeTab === 'overview' && <AdminOverviewView onNavigateTab={(tab) => setActiveTab(tab)} />}

@@ -30,6 +30,7 @@ export class ApiRequestError extends Error {
     public readonly field?: string | null,
     public readonly details?: Record<string, unknown> | null,
     public readonly isAmbiguousNetworkOrServer = false,
+    public readonly retryAfterSeconds: number | null = null,
   ) {
     super(message);
     this.name = 'ApiRequestError';
@@ -71,6 +72,36 @@ export interface LogoutResponse {
 
 export interface LogoutAllResponse {
   revokedTokenCount: number;
+}
+
+export interface ForgotPasswordRequest {
+  email: string;
+}
+
+export interface PasswordResetDispatchResponse {
+  message: string;
+  expiresInMinutes: number;
+  resendCooldownSeconds: number;
+}
+
+export interface ResetPasswordRequest {
+  email: string;
+  code: string;
+  newPassword: string;
+}
+
+export interface PasswordResetResponse {
+  message: string;
+}
+
+export interface ChangePasswordRequest {
+  currentPassword: string;
+  newPassword: string;
+}
+
+export interface ChangePasswordResponse {
+  message: string;
+  revokedRefreshTokenCount: number;
 }
 
 // Profile & Aura ID
