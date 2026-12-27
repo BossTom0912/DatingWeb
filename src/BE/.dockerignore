@@ -1,0 +1,48 @@
+# Build outputs
+bin/
+obj/
+**/[Bb]in/
+**/[Oo]bj/
+
+# Version control & IDE metadata
+.git/
+.gitignore
+.vs/
+.idea/
+.vscode/
+**/*.user
+**/*.suo
+**/*.userosscache
+**/*.sln.docstates
+
+# Local runtime data & secrets (NEVER bake into image)
+App_Data/
+**/App_Data/
+**/appsettings.Local.json
+**/appsettings.*.Local.json
+**/appsettings.*.local.json
+**/appsettings.Local.example.json
+**/*.Development.local.json
+.env*
+**/*.env
+
+# Reports, tests, logs, and non-runtime files
+AgentReport/
+tests/
+TestResults/
+coverage/
+logs/
+**/*.log
+README.md
+Dockerfile
+.dockerignore
+
+# Non-DB docs (keep docs/DB/ and all SQL scripts!)
+docs/implementation/
+docs/requirement/
+docs/*.md
+docs/*.py
+
+# OS junk
+.DS_Store
+Thumbs.db

@@ -1,0 +1,126 @@
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "${SQL_SA_PASSWORD:?SQL_SA_PASSWORD is required in .env}"
+    volumes:
+      - sql_data:/var/opt/mssql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          if [ -x /opt/mssql-tools18/bin/sqlcmd ]; then
+            /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$${MSSQL_SA_PASSWORD}" -C -Q "SELECT 1" -b -o /dev/null;
+          else
+            /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P "$${MSSQL_SA_PASSWORD}" -Q "SELECT 1" -b -o /dev/null;
+          fi
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - datingweb_net
+
+  migrator:
+    build:
+      context: ./src/BE
+      dockerfile: Dockerfile
+      target: runtime-migrator
+    restart: "no"
+    environment:
+      ConnectionStrings__DefaultConnection: "Server=sqlserver,1433;Database=${SQL_DB_NAME:-DatingWebDb};User Id=sa;Password=${SQL_SA_PASSWORD:?SQL_SA_PASSWORD is required in .env};Encrypt=True;TrustServerCertificate=True;"
+      MIGRATOR_SCRIPTS_PATH: "/app/db-scripts"
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+    networks:
+      - datingweb_net
+
+  api:
+    build:
+      context: ./src/BE
+      dockerfile: Dockerfile
+      target: runtime-api
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: "Production"
+      ASPNETCORE_URLS: "http://+:8080"
+      ConnectionStrings__DefaultConnection: "Server=sqlserver,1433;Database=${SQL_DB_NAME:-DatingWebDb};User Id=sa;Password=${SQL_SA_PASSWORD:?SQL_SA_PASSWORD is required in .env};Encrypt=True;TrustServerCertificate=True;"
+      Jwt__SigningKey: "${JWT_SIGNING_KEY:?JWT_SIGNING_KEY is required in .env}"
+      Jwt__Issuer: "${JWT_ISSUER:-DatingWeb}"
+      Jwt__Audience: "${JWT_AUDIENCE:-DatingWeb.Client}"
+      EmailVerification__SmtpHost: "${SMTP_HOST:-}"
+      EmailVerification__SmtpPort: "${SMTP_PORT:-587}"
+      EmailVerification__UseSsl: "${SMTP_USE_SSL:-true}"
+      EmailVerification__SmtpUserName: "${SMTP_USERNAME:-}"
+      EmailVerification__SmtpPassword: "${SMTP_PASSWORD:-}"
+      EmailVerification__SenderEmail: "${SMTP_SENDER_EMAIL:-}"
+      EmailVerification__SenderName: "${SMTP_SENDER_NAME:-Aura of Intimacy}"
+      AdminBootstrap__Enabled: "${ADMIN_BOOTSTRAP_ENABLED:-false}"
+      AdminBootstrap__Email: "${ADMIN_BOOTSTRAP_EMAIL:-}"
+      AdminBootstrap__UserName: "${ADMIN_BOOTSTRAP_USERNAME:-}"
+      AdminBootstrap__Password: "${ADMIN_BOOTSTRAP_PASSWORD:-}"
+      AdminBootstrap__DisplayName: "${ADMIN_BOOTSTRAP_DISPLAY_NAME:-System Administrator}"
+      Cors__AllowedOrigins__0: "${CORS_ALLOWED_ORIGINS:-http://localhost:8080}"
+      ReverseProxy__Enabled: "true"
+      ReverseProxy__ForwardLimit: "1"
+      ReverseProxy__KnownNetworks__0: "${REVERSE_PROXY_KNOWN_NETWORK:-172.28.0.0/24}"
+      DataProtection__KeysPath: "/app/App_Data/DataProtectionKeys"
+      DataProtection__ApplicationName: "DatingWeb"
+      FileStorage__Provider: "Local"
+      FileStorage__LocalRootPath: "/app/App_Data/Uploads"
+    volumes:
+      - app_uploads:/app/App_Data/Uploads
+      - dataprotection_keys:/app/App_Data/DataProtectionKeys
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+      migrator:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "curl -fsS http://127.0.0.1:8080/api/health/ready > /dev/null || exit 1"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - datingweb_net
+
+  web:
+    build:
+      context: ./src/FE/aura-of-intimacy
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ""
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "wget -q --spider http://127.0.0.1:80/ || exit 1"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - datingweb_net
+
+volumes:
+  sql_data:
+  app_uploads:
+  dataprotection_keys:
+
+networks:
+  datingweb_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
