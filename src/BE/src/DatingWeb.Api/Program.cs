@@ -1,3 +1,5 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
 using DatingWeb.Api.Extensions;
 using DatingWeb.Api.Hubs;
 using DatingWeb.Api.Middleware;
@@ -7,7 +9,12 @@ using DatingWeb.Application.Auth;
 using DatingWeb.Application.Common;
 using DatingWeb.Contracts.Common;
 using DatingWeb.Infrastructure;
+using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.OpenApi.Models;
+using Serilog;
+using Serilog.Context;
+using Serilog.Events;
+using Serilog.Formatting.Compact;
 
 const string FrontendCorsPolicy = "FrontendCorsPolicy";
 
@@ -18,15 +25,28 @@ builder.WebHost.ConfigureKestrel(options =>
     options.AddServerHeader = false;
 });
 
-builder.Logging.ClearProviders();
-builder.Logging.AddConsole();
-builder.Logging.AddDebug();
-
 if (builder.Environment.IsDevelopment())
 {
     builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true);
     builder.Configuration.AddEnvironmentVariables();
 }
+
+builder.Logging.ClearProviders();
+builder.Host.UseSerilog(
+    (context, services, loggerConfiguration) =>
+    {
+        loggerConfiguration
+            .ReadFrom.Configuration(context.Configuration)
+            .ReadFrom.Services(services)
+            .Enrich.FromLogContext();
+
+        if (!context.Configuration.GetSection("Serilog:WriteTo").GetChildren().Any())
+        {
+            loggerConfiguration.WriteTo.Console(new CompactJsonFormatter());
+        }
+    },
+    preserveStaticLogger: true,
+    writeToProviders: true);
 
 builder.Services.AddDatingWebSecurityHardening(builder.Configuration, builder.Environment);
 builder.Services.AddHttpContextAccessor();
@@ -94,7 +114,7 @@ builder.Services.AddCors(options =>
             .WithOrigins(allowedOrigins)
             .AllowAnyHeader()
             .AllowAnyMethod()
-            .WithExposedHeaders("X-Cache-Lookup", "Retry-After");
+            .WithExposedHeaders("X-Cache-Lookup", "Retry-After", CorrelationIdConstants.HeaderName);
 
         if (allowedOrigins.Length > 0)
         {
@@ -112,7 +132,53 @@ builder.Services.AddInfrastructure(builder.Configuration);
 var app = builder.Build();
 
 app.UseForwardedHeaders();
+app.UseDatingWebCorrelationId();
 app.UseDatingWebSecurityHeaders();
+
+app.UseSerilogRequestLogging(options =>
+{
+    options.Logger = app.Services.GetRequiredService<Serilog.ILogger>();
+    options.MessageTemplate = "HTTP {RequestMethod} {RequestPath} responded {StatusCode} in {Elapsed:0.0000} ms";
+    options.GetLevel = (httpContext, _, ex) =>
+    {
+        if (ex is not null || httpContext.Response.StatusCode >= StatusCodes.Status500InternalServerError)
+        {
+            return LogEventLevel.Error;
+        }
+
+        if (httpContext.Response.StatusCode >= StatusCodes.Status400BadRequest)
+        {
+            return LogEventLevel.Warning;
+        }
+
+        if (HttpMethods.IsGet(httpContext.Request.Method)
+            && httpContext.Request.Path.Equals("/api/health", StringComparison.OrdinalIgnoreCase))
+        {
+            return LogEventLevel.Verbose;
+        }
+
+        return LogEventLevel.Information;
+    };
+    options.EnrichDiagnosticContext = (diagnosticContext, httpContext) =>
+    {
+        if (httpContext.Items.TryGetValue(CorrelationIdConstants.HttpContextItemKey, out var correlationIdObj)
+            && correlationIdObj is Guid correlationId
+            && correlationId != Guid.Empty)
+        {
+            diagnosticContext.Set(CorrelationIdConstants.LogPropertyName, correlationId.ToString("D"));
+        }
+
+        var rawUserId = httpContext.User.FindFirst(JwtRegisteredClaimNames.Sub)?.Value
+            ?? httpContext.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        if (httpContext.User.Identity?.IsAuthenticated == true && Guid.TryParse(rawUserId, out var userId))
+        {
+            diagnosticContext.Set("UserId", userId.ToString("D"));
+        }
+
+        diagnosticContext.Set("RequestMethod", httpContext.Request.Method);
+        diagnosticContext.Set("RequestPath", httpContext.Request.Path.Value ?? string.Empty);
+    };
+});
 
 app.UseExceptionHandler(exceptionHandlerApp =>
 {
@@ -123,9 +189,35 @@ app.UseExceptionHandler(exceptionHandlerApp =>
             return;
         }
 
+        var correlationId = CorrelationIdMiddleware.ResolveOrCreate(context);
+        var correlationIdString = correlationId.ToString("D");
+        var exceptionFeature = context.Features.Get<IExceptionHandlerFeature>();
+        var logger = context.RequestServices.GetRequiredService<ILoggerFactory>()
+            .CreateLogger("DatingWeb.Api.ExceptionHandler");
+
+        using (LogContext.PushProperty(CorrelationIdConstants.LogPropertyName, correlationIdString))
+        {
+            if (exceptionFeature?.Error is not null)
+            {
+                logger.LogError(
+                    exceptionFeature.Error,
+                    "Unhandled exception occurred for {RequestMethod} {RequestPath}.",
+                    context.Request.Method,
+                    context.Request.Path.Value ?? string.Empty);
+            }
+            else
+            {
+                logger.LogError(
+                    "Unhandled exception occurred for {RequestMethod} {RequestPath}.",
+                    context.Request.Method,
+                    context.Request.Path.Value ?? string.Empty);
+            }
+        }
+
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
         context.Response.ContentType = "application/json";
         SecurityHeadersMiddleware.ApplySecurityHeaders(context.Response.Headers);
+        CorrelationIdMiddleware.ApplyCorrelationIdHeader(context, correlationId);
         const string message = "An unexpected error occurred.";
         await context.Response.WriteAsJsonAsync(
             ApiResponse<object>.Failure(

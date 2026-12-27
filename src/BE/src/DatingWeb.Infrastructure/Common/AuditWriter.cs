@@ -9,7 +9,6 @@ namespace DatingWeb.Infrastructure.Common;
 
 public sealed class AuditWriter : IAuditWriter
 {
-    private const string CorrelationIdItemKey = "DatingWeb.Audit.CorrelationId";
     private const int MaxRequestPathLength = 500;
     private const int MaxHttpMethodLength = 10;
     private const int MaxIpAddressLength = 64;
@@ -24,6 +23,7 @@ public sealed class AuditWriter : IAuditWriter
         "otp",
         "password",
         "passwordhash",
+        "password_hash",
         "oldpassword",
         "newpassword",
         "confirmpassword",
@@ -31,12 +31,25 @@ public sealed class AuditWriter : IAuditWriter
         "token",
         "rawtoken",
         "refreshtoken",
+        "refresh_token",
         "accesstoken",
+        "access_token",
+        "id_token",
+        "jwt",
+        "securitystamp",
+        "security_stamp",
         "secret",
         "clientsecret",
         "signingkey",
+        "signing_key",
         "smtppassword",
+        "smtp_password",
+        "apikey",
+        "api_key",
+        "connectionstring",
         "authorization",
+        "cookie",
+        "set-cookie",
         "pin",
         "cvv"
     };
@@ -45,11 +58,18 @@ public sealed class AuditWriter : IAuditWriter
     {
         "password",
         "passwordhash",
+        "password_hash",
         "token",
+        "_token",
         "secret",
+        "_secret",
         "otp",
+        "_otp",
         "codehash",
-        "verificationcode"
+        "verificationcode",
+        "apikey",
+        "api_key",
+        "connectionstring"
     };
 
     private readonly DatingWebDbContext _dbContext;
@@ -120,18 +140,21 @@ public sealed class AuditWriter : IAuditWriter
 
     private static Guid ResolveCorrelationId(HttpContext httpContext)
     {
-        if (httpContext.Items.TryGetValue(CorrelationIdItemKey, out var existing) && existing is Guid existingGuid)
+        if (httpContext.Items.TryGetValue(CorrelationIdConstants.HttpContextItemKey, out var existing)
+            && existing is Guid existingGuid
+            && existingGuid != Guid.Empty)
         {
             return existingGuid;
         }
 
         Guid resolved;
-        if (httpContext.Request.Headers.TryGetValue("X-Correlation-Id", out var headerValues)
-            && Guid.TryParse(headerValues.FirstOrDefault(), out var headerGuid))
+        if (httpContext.Request.Headers.TryGetValue(CorrelationIdConstants.HeaderName, out var headerValues)
+            && headerValues.Count == 1
+            && CorrelationIdConstants.TryParseValid(headerValues[0], out var headerGuid))
         {
             resolved = headerGuid;
         }
-        else if (Guid.TryParse(httpContext.TraceIdentifier, out var traceGuid))
+        else if (CorrelationIdConstants.TryParseValid(httpContext.TraceIdentifier, out var traceGuid))
         {
             resolved = traceGuid;
         }
@@ -140,7 +163,7 @@ public sealed class AuditWriter : IAuditWriter
             resolved = Guid.NewGuid();
         }
 
-        httpContext.Items[CorrelationIdItemKey] = resolved;
+        httpContext.Items[CorrelationIdConstants.HttpContextItemKey] = resolved;
         return resolved;
     }
 
