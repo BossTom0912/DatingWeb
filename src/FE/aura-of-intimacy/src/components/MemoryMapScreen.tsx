@@ -542,9 +542,9 @@ export default function MemoryMapScreen({
       )}
 
       {/* Grid Layout: Left Map, Right Feed */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 max-w-7xl mx-auto h-[620px]">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 max-w-7xl mx-auto lg:h-[620px]">
         {/* LEFT CANVAS: MAP AREA (8 Columns) */}
-        <div className="lg:col-span-8 relative bg-surface-container-low rounded-3xl overflow-hidden shadow-md flex flex-col border border-outline-variant/30 h-full">
+        <div className="lg:col-span-8 relative bg-surface-container-low rounded-3xl overflow-hidden shadow-md flex flex-col border border-outline-variant/30 h-[420px] sm:h-[480px] lg:h-full">
           {/* MAP STATE TABS Overlay */}
           <div className="absolute top-4 left-4 z-20 flex bg-white/70 backdrop-blur-md p-1.5 rounded-full shadow-md border border-white/40">
             <button
@@ -794,7 +794,7 @@ export default function MemoryMapScreen({
         </div>
 
         {/* RIGHT COLUMN: SPOT JOURNAL / RECENT LIST (4 Columns) */}
-        <div className="lg:col-span-4 flex flex-col h-full overflow-hidden space-y-4">
+        <div className="lg:col-span-4 flex flex-col lg:h-full lg:overflow-hidden space-y-4">
           <div className="flex items-center justify-between shrink-0">
             <h3 className="font-headline text-xl font-bold text-primary">
               Danh sách (
@@ -808,7 +808,7 @@ export default function MemoryMapScreen({
             </span>
           </div>
 
-          <div className="flex-1 overflow-y-auto custom-scrollbar pr-1 space-y-3">
+          <div className="max-h-[420px] lg:max-h-none lg:flex-1 overflow-y-auto custom-scrollbar pr-1 space-y-3">
             {displayedMemories.length > 0 ? (
               <>
                 {displayedMemories.map((spot) => (

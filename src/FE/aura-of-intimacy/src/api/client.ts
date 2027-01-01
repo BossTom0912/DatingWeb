@@ -77,7 +77,10 @@ function mergeRetryAfterDetails(
 async function parseErrorResponse(response: Response): Promise<ApiRequestError> {
   const isRateLimited = response.status === 429;
   const rawJson = (await response.json().catch(() => null)) as
-    | (ApiEnvelope<unknown> & ValidationProblemDetails)
+    | (Omit<ApiEnvelope<unknown>, 'errors'> &
+        Pick<ValidationProblemDetails, 'title' | 'status'> & {
+          errors?: ApiEnvelope<unknown>['errors'] | ValidationProblemDetails['errors'];
+        })
     | null;
 
   if (rawJson && Array.isArray(rawJson.errors) && rawJson.errors.length > 0) {
@@ -102,7 +105,13 @@ async function parseErrorResponse(response: Response): Promise<ApiRequestError> 
   if (rawJson && rawJson.errors && !Array.isArray(rawJson.errors) && typeof rawJson.errors === 'object') {
     const firstEntry = Object.entries(rawJson.errors)[0];
     const firstField = firstEntry?.[0] ?? null;
-    const firstMsg = firstEntry?.[1]?.[0] ?? rawJson.title ?? 'Dữ liệu không hợp lệ.';
+    const firstMessages = firstEntry?.[1];
+    const firstMsg =
+      (Array.isArray(firstMessages) && typeof firstMessages[0] === 'string'
+        ? firstMessages[0]
+        : null) ??
+      rawJson.title ??
+      'Dữ liệu không hợp lệ.';
     const retryAfterSeconds = isRateLimited ? extractRetryAfterSeconds(response, null) : null;
 
     return new ApiRequestError(
@@ -163,7 +172,18 @@ async function callRefreshEndpoint(refreshToken: string): Promise<AuthTokenRespo
   return envelope.data;
 }
 
-async function ensureValidSession(expectedGeneration: number): Promise<StoredAuthSession | null> {
+function handleAuthRefreshFailure(error: unknown, fallbackReason: string): void {
+  if (error instanceof ApiRequestError && (error.status === 401 || error.status === 409)) {
+    const reason = `[${error.code}] ${fallbackReason}`;
+    if (sessionManager.isPasswordChangeInFlight()) {
+      sessionManager.deferSessionRevoke(reason);
+    } else {
+      sessionManager.clearAuthSession(reason);
+    }
+  }
+}
+
+async function ensureValidSession(expectedAuthEpoch: number): Promise<StoredAuthSession | null> {
   const session = sessionManager.getAuthSession();
   if (!session) return null;
 
@@ -174,21 +194,17 @@ async function ensureValidSession(expectedGeneration: number): Promise<StoredAut
   try {
     return await sessionManager.runSingleFlightRefresh(
       session.accessToken,
-      expectedGeneration,
+      expectedAuthEpoch,
       callRefreshEndpoint,
     );
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
       throw error;
     }
-    if (
-      error instanceof ApiRequestError &&
-      (error.status === 401 || error.status === 409)
-    ) {
-      sessionManager.clearAuthSession(
-        `[${error.code}] Phiên đăng nhập đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại.`,
-      );
-    }
+    handleAuthRefreshFailure(
+      error,
+      'Phiên đăng nhập đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại.',
+    );
     throw error;
   }
 }
@@ -198,11 +214,12 @@ async function ensureValidSession(expectedGeneration: number): Promise<StoredAut
  * single-flight refresh lock so SignalR reconnects never race HTTP requests.
  */
 export async function ensureValidAccessToken(expectedAuthEpoch?: number): Promise<string | null> {
-  if (expectedAuthEpoch !== undefined && sessionManager.getAuthEpoch() !== expectedAuthEpoch) {
+  const targetAuthEpoch = expectedAuthEpoch ?? sessionManager.getAuthEpoch();
+  if (sessionManager.getAuthEpoch() !== targetAuthEpoch) {
     return null;
   }
-  const session = await ensureValidSession(sessionManager.getGeneration());
-  if (expectedAuthEpoch !== undefined && sessionManager.getAuthEpoch() !== expectedAuthEpoch) {
+  const session = await ensureValidSession(targetAuthEpoch);
+  if (sessionManager.getAuthEpoch() !== targetAuthEpoch) {
     return null;
   }
   return session?.accessToken ?? null;
@@ -244,11 +261,12 @@ export async function apiRequestWithMeta<T>(
 
   const tracked = sessionManager.createTrackedAbortController(externalSignal, abortOnContextInvalidation);
   const expectedGeneration = tracked.generation;
+  const expectedAuthEpoch = tracked.authEpoch;
 
   try {
     let activeToken: string | null = null;
     if (requireAuth) {
-      const session = await ensureValidSession(expectedGeneration);
+      const session = await ensureValidSession(expectedAuthEpoch);
       if (!session) {
         throw new ApiRequestError(
           'AUTH_ACCESS_TOKEN_MISSING',
@@ -302,21 +320,17 @@ export async function apiRequestWithMeta<T>(
       try {
         refreshed = await sessionManager.runSingleFlightRefresh(
           activeToken,
-          expectedGeneration,
+          expectedAuthEpoch,
           callRefreshEndpoint,
         );
       } catch (refreshError) {
         if (refreshError instanceof DOMException && refreshError.name === 'AbortError') {
           throw refreshError;
         }
-        if (
-          refreshError instanceof ApiRequestError &&
-          (refreshError.status === 401 || refreshError.status === 409)
-        ) {
-          sessionManager.clearAuthSession(
-            `[${refreshError.code}] Phiên đăng nhập đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại.`,
-          );
-        }
+        handleAuthRefreshFailure(
+          refreshError,
+          'Phiên đăng nhập đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại.',
+        );
         throw refreshError;
       }
 
@@ -383,10 +397,15 @@ export async function apiFetchAuthenticatedBlob(
   expectedGeneration: number,
   externalSignal?: AbortSignal,
 ): Promise<Blob> {
+  if (expectedGeneration !== sessionManager.getGeneration()) {
+    throw new DOMException('Context invalidated before private image load.', 'AbortError');
+  }
+
   const tracked = sessionManager.createTrackedAbortController(externalSignal);
+  const expectedAuthEpoch = tracked.authEpoch;
 
   try {
-    const session = await ensureValidSession(expectedGeneration);
+    const session = await ensureValidSession(expectedAuthEpoch);
     if (!session) {
       throw new ApiRequestError('AUTH_ACCESS_TOKEN_MISSING', 'Chưa đăng nhập.', 401);
     }
@@ -404,12 +423,10 @@ export async function apiFetchAuthenticatedBlob(
     if (response.status === 401) {
       const refreshed = await sessionManager.runSingleFlightRefresh(
         session.accessToken,
-        expectedGeneration,
+        expectedAuthEpoch,
         callRefreshEndpoint,
       ).catch((err) => {
-        if (err instanceof ApiRequestError && (err.status === 401 || err.status === 409)) {
-          sessionManager.clearAuthSession(`[${err.code}] Phiên đăng nhập đã hết hạn.`);
-        }
+        handleAuthRefreshFailure(err, 'Phiên đăng nhập đã hết hạn.');
         throw err;
       });
       response = await performBlobFetch(refreshed.accessToken);

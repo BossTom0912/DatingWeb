@@ -41,7 +41,7 @@ class SessionContextManager {
     { promise: Promise<string>; reservedRefs: number; promotedToCache: boolean }
   >();
   private refreshPromise: Promise<StoredAuthSession> | null = null;
-  private refreshGeneration = 0;
+  private refreshAuthEpoch = 0;
   private sessionExpiredListener: SessionInvalidationListener | null = null;
   private passwordChangeInFlightCount = 0;
   private deferredSessionRevokeReason: string | null = null;
@@ -132,9 +132,11 @@ class SessionContextManager {
     controller: AbortController;
     cleanup: () => void;
     generation: number;
+    authEpoch: number;
   } {
     const controller = new AbortController();
     const generation = this.generation;
+    const authEpoch = this.authEpoch;
     this.authControllers.add(controller);
     if (abortOnContextInvalidation) {
       this.activeControllers.add(controller);
@@ -157,7 +159,7 @@ class SessionContextManager {
       }
     };
 
-    return { controller, cleanup, generation };
+    return { controller, cleanup, generation, authEpoch };
   }
 
   // Auth Token Persistence (ONLY tokens + minimal auth identity, NEVER shared couple data)
@@ -179,6 +181,8 @@ class SessionContextManager {
     const previousUserId = this.getAuthSession()?.user.id ?? this.currentAuthUserId;
     if (previousUserId !== response.user.id) {
       this.authEpoch += 1;
+      this.refreshPromise = null;
+      this.refreshAuthEpoch = 0;
     }
     this.currentAuthUserId = response.user.id;
     const session: StoredAuthSession = {
@@ -193,11 +197,10 @@ class SessionContextManager {
     return session;
   }
 
-  clearAuthSession(notifyReason?: string): void {
+  private resetAuthTracking(reason: string): void {
     this.authEpoch += 1;
-    this.currentAuthUserId = null;
-    localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
     this.refreshPromise = null;
+    this.refreshAuthEpoch = 0;
     this.coupleScopeKey = 'none';
     for (const controller of this.authControllers) {
       try {
@@ -207,10 +210,27 @@ class SessionContextManager {
       }
     }
     this.authControllers.clear();
-    this.invalidateContext(notifyReason ?? 'auth-cleared');
+    this.invalidateContext(reason);
+  }
+
+  clearAuthSession(notifyReason?: string): void {
+    // Never interrupt an active password-change request because of an async background 401/revoke;
+    // defer notification/cleanup until endPasswordChange resolves.
+    if (notifyReason && this.isPasswordChangeInFlight()) {
+      this.deferSessionRevoke(notifyReason);
+      return;
+    }
+    this.currentAuthUserId = null;
+    localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+    this.resetAuthTracking(notifyReason ?? 'auth-cleared');
     if (notifyReason && this.sessionExpiredListener) {
       this.sessionExpiredListener(notifyReason);
     }
+  }
+
+  syncExternalAccountSwitch(nextUserId: string | null): void {
+    this.currentAuthUserId = nextUserId;
+    this.resetAuthTracking('external-account-switched');
   }
 
   // Demo Mode Isolation (strictly separate keys from authenticated accounts)
@@ -290,11 +310,11 @@ class SessionContextManager {
 
   async runSingleFlightRefresh(
     usedAccessToken: string | null,
-    expectedGeneration: number,
+    expectedAuthEpoch: number,
     performRefresh: (refreshToken: string) => Promise<AuthTokenResponse>,
   ): Promise<StoredAuthSession> {
-    if (expectedGeneration !== this.generation) {
-      throw new DOMException('Context invalidated before token refresh.', 'AbortError');
+    if (expectedAuthEpoch !== this.authEpoch) {
+      throw new DOMException('Session auth epoch changed before token refresh.', 'AbortError');
     }
 
     const latestSession = this.getAuthSession();
@@ -312,35 +332,78 @@ class SessionContextManager {
       return latestSession;
     }
 
-    if (this.refreshPromise && this.refreshGeneration === expectedGeneration) {
+    if (this.refreshPromise && this.refreshAuthEpoch === expectedAuthEpoch) {
       return this.refreshPromise;
     }
 
     const capturedRefreshToken = latestSession.refreshToken;
     const capturedUserId = latestSession.user.id;
-    const capturedGeneration = expectedGeneration;
+    const capturedAuthEpoch = expectedAuthEpoch;
 
-    const promise = (async () => {
+    const executeLockedRefresh = async (): Promise<StoredAuthSession> => {
+      if (capturedAuthEpoch !== this.authEpoch) {
+        throw new DOMException('Session changed before token refresh lock.', 'AbortError');
+      }
+
+      // Re-read localStorage inside the cross-tab lock so another tab's rotation is adopted instead of re-sending consumed RT_1.
+      const currentBefore = this.getAuthSession();
+      if (!currentBefore?.refreshToken) {
+        throw new Error('NO_REFRESH_TOKEN');
+      }
+      if (currentBefore.user.id !== capturedUserId) {
+        throw new DOMException('Session changed during token refresh.', 'AbortError');
+      }
+
+      const tokenChangedAcrossTabs =
+        currentBefore.refreshToken !== capturedRefreshToken ||
+        (Boolean(usedAccessToken) && currentBefore.accessToken !== usedAccessToken);
+
+      if (tokenChangedAcrossTabs && !this.isAccessTokenExpiringOrExpired(currentBefore, 5_000)) {
+        this.currentAuthUserId = currentBefore.user.id;
+        return currentBefore;
+      }
+
+      const refreshed = await performRefresh(currentBefore.refreshToken);
+      // Guard against logout / user switch completing while refresh was in flight
+      const currentAfter = this.getAuthSession();
+      if (
+        capturedAuthEpoch !== this.authEpoch ||
+        !currentAfter ||
+        currentAfter.user.id !== capturedUserId
+      ) {
+        throw new DOMException('Session changed during token refresh.', 'AbortError');
+      }
+      return this.setAuthSession(refreshed);
+    };
+
+    let promise: Promise<StoredAuthSession> | undefined;
+    promise = (async () => {
       try {
-        const refreshed = await performRefresh(capturedRefreshToken);
-        // Guard against logout / user switch completing while refresh was in flight
-        const currentAfter = this.getAuthSession();
-        if (
-          capturedGeneration !== this.generation ||
-          !currentAfter ||
-          currentAfter.user.id !== capturedUserId
-        ) {
-          throw new DOMException('Session changed during token refresh.', 'AbortError');
+        const locksApi = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+        if (locksApi && typeof locksApi.request === 'function') {
+          let enteredLock = false;
+          try {
+            return await locksApi.request('aura_auth_refresh', async () => {
+              enteredLock = true;
+              return await executeLockedRefresh();
+            });
+          } catch (lockErr) {
+            if (enteredLock) {
+              throw lockErr;
+            }
+            return await executeLockedRefresh();
+          }
         }
-        return this.setAuthSession(refreshed);
+        return await executeLockedRefresh();
       } finally {
-        if (this.refreshPromise === promise) {
+        if (promise && this.refreshPromise === promise) {
           this.refreshPromise = null;
+          this.refreshAuthEpoch = 0;
         }
       }
     })();
 
-    this.refreshGeneration = capturedGeneration;
+    this.refreshAuthEpoch = capturedAuthEpoch;
     this.refreshPromise = promise;
     return promise;
   }

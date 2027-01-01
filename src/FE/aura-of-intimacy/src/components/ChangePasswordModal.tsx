@@ -141,7 +141,7 @@ export default function ChangePasswordModal({
       setConfirmPassword('');
       await onPasswordChanged();
     } catch (err) {
-      if (!isAbortError(err)) {
+      if (!isAbortError(err) || sessionManager.getAuthSession()) {
         setError(formatApiErrorMessage(err, 'Không thể đổi mật khẩu. Vui lòng thử lại.'));
       }
     } finally {

@@ -95,15 +95,19 @@ export default function AdminRolesMatrixView() {
     setIsSaving(true);
     setError(null);
     setNotice(null);
+    let saveError: string | null = null;
     try {
       for (const roleId of dirtyRoleIds) {
         await adminApi.updateRolePermissions(roleId, { permissionCodes: drafts[roleId] ?? [] });
       }
       setNotice(`Đã lưu phân quyền cho ${dirtyRoleIds.length} vai trò.`);
-      await load();
     } catch (err) {
-      setError(formatApiErrorMessage(err, 'Không thể lưu phân quyền.'));
+      saveError = formatApiErrorMessage(err, 'Không thể lưu phân quyền.');
     } finally {
+      await load();
+      if (saveError) {
+        setError(saveError);
+      }
       setIsSaving(false);
     }
   };

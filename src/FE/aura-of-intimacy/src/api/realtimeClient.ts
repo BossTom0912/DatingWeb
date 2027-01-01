@@ -4,6 +4,7 @@ import {
   HubConnectionState,
   LogLevel,
 } from '@microsoft/signalr';
+import { isAbortError } from './adapters';
 import { API_BASE_URL, ensureValidAccessToken } from './client';
 import { sessionManager } from './sessionManager';
 
@@ -44,6 +45,7 @@ class CoupleRealtimeClient {
   private desiredAuthEpoch: number | null = null;
   private retryTimer: number | null = null;
   private retryAttempt = 0;
+  private hadPriorDisconnect = false;
   private lifecycleQueue: Promise<void> = Promise.resolve();
   private readonly listeners = new Set<EventListener>();
   private readonly reconnectListeners = new Set<ReconnectListener>();
@@ -68,6 +70,12 @@ class CoupleRealtimeClient {
       return;
     }
 
+    if (this.desiredAuthEpoch !== authEpoch) {
+      this.hadPriorDisconnect = false;
+      this.retryAttempt = 0;
+      this.clearRetryTimer();
+    }
+
     this.desiredAuthEpoch = authEpoch;
     this.enqueue(async () => {
       await this.startInternal(authEpoch);
@@ -76,10 +84,21 @@ class CoupleRealtimeClient {
 
   async disconnect(): Promise<void> {
     this.desiredAuthEpoch = null;
+    this.hadPriorDisconnect = false;
     this.clearRetryTimer();
     this.retryAttempt = 0;
     await this.enqueue(async () => {
       await this.stopInternal();
+    });
+  }
+
+  private notifyReconnectListeners(): void {
+    this.reconnectListeners.forEach((listener) => {
+      try {
+        listener();
+      } catch {
+        // Ignore subscriber errors on reconnect sync.
+      }
     });
   }
 
@@ -123,7 +142,22 @@ class CoupleRealtimeClient {
 
     await this.stopInternal();
 
-    const token = await ensureValidAccessToken(targetAuthEpoch);
+    let token: string | null;
+    try {
+      token = await ensureValidAccessToken(targetAuthEpoch);
+    } catch (err) {
+      if (
+        isAbortError(err) ||
+        this.desiredAuthEpoch !== targetAuthEpoch ||
+        sessionManager.getAuthEpoch() !== targetAuthEpoch ||
+        !sessionManager.getAuthSession()
+      ) {
+        return;
+      }
+      this.hadPriorDisconnect = true;
+      this.scheduleInitialRetry(targetAuthEpoch);
+      return;
+    }
     if (!token || this.desiredAuthEpoch !== targetAuthEpoch || sessionManager.getAuthEpoch() !== targetAuthEpoch) {
       return;
     }
@@ -162,17 +196,13 @@ class CoupleRealtimeClient {
       if (this.desiredAuthEpoch !== targetAuthEpoch || sessionManager.getAuthEpoch() !== targetAuthEpoch) {
         return;
       }
-      this.reconnectListeners.forEach((listener) => {
-        try {
-          listener();
-        } catch {
-          // Ignore subscriber errors on reconnect sync.
-        }
-      });
+      this.hadPriorDisconnect = false;
+      this.notifyReconnectListeners();
     });
 
     hubConnection.onclose(() => {
       if (this.connection === hubConnection && this.desiredAuthEpoch === targetAuthEpoch) {
+        this.hadPriorDisconnect = true;
         this.scheduleInitialRetry(targetAuthEpoch);
       }
     });
@@ -184,8 +214,17 @@ class CoupleRealtimeClient {
       await hubConnection.start();
       this.clearRetryTimer();
       this.retryAttempt = 0;
+      if (
+        this.hadPriorDisconnect &&
+        this.desiredAuthEpoch === targetAuthEpoch &&
+        sessionManager.getAuthEpoch() === targetAuthEpoch
+      ) {
+        this.hadPriorDisconnect = false;
+        this.notifyReconnectListeners();
+      }
     } catch {
       if (this.connection === hubConnection && this.desiredAuthEpoch === targetAuthEpoch) {
+        this.hadPriorDisconnect = true;
         this.scheduleInitialRetry(targetAuthEpoch);
       }
     }

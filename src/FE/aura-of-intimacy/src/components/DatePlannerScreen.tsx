@@ -178,14 +178,26 @@ export default function DatePlannerScreen({
   plansPageRef.current = plansPage;
   const editingPlanIdRef = React.useRef(editingPlanId);
   editingPlanIdRef.current = editingPlanId;
+  const detailLoadSeqRef = React.useRef(0);
+  const detailAbortRef = React.useRef<AbortController | null>(null);
 
   useEffect(() => {
+    return () => {
+      detailAbortRef.current?.abort();
+      detailLoadSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    detailAbortRef.current?.abort();
+    detailLoadSeqRef.current += 1;
     setPlans([]);
     setPlansPage(1);
     setPlansHasNext(false);
     setPlansTotal(0);
     setSelectedPlanId(null);
     setSelectedPlan(null);
+    setIsLoadingDetail(false);
     setError(null);
     setModalError(null);
     setIsPlanModalOpen(false);
@@ -201,17 +213,34 @@ export default function DatePlannerScreen({
   }, [contextGeneration, selectedCoupleId]);
 
   const loadPlanDetail = async (planId: string) => {
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+    const seq = ++detailLoadSeqRef.current;
     const gen = sessionManager.getGeneration();
     setIsLoadingDetail(true);
     setError(null);
     try {
-      const detail = await datePlansApi.getById(planId);
-      if (gen !== sessionManager.getGeneration()) return null;
+      const detail = await datePlansApi.getById(planId, controller.signal);
+      if (
+        controller.signal.aborted ||
+        seq !== detailLoadSeqRef.current ||
+        gen !== sessionManager.getGeneration()
+      ) {
+        return null;
+      }
       setSelectedPlan(detail);
       setSelectedPlanId(detail.id);
       return detail;
     } catch (err) {
-      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return null;
+      if (
+        controller.signal.aborted ||
+        isAbortError(err) ||
+        seq !== detailLoadSeqRef.current ||
+        gen !== sessionManager.getGeneration()
+      ) {
+        return null;
+      }
       if (err instanceof ApiRequestError && err.status === 404) {
         setSelectedPlan(null);
         setSelectedPlanId(null);
@@ -219,7 +248,7 @@ export default function DatePlannerScreen({
       setError(formatApiErrorMessage(err, 'Không thể tải chi tiết kế hoạch hẹn hò.'));
       return null;
     } finally {
-      if (gen === sessionManager.getGeneration()) {
+      if (seq === detailLoadSeqRef.current && gen === sessionManager.getGeneration()) {
         setIsLoadingDetail(false);
       }
     }
@@ -237,6 +266,9 @@ export default function DatePlannerScreen({
     if (appendPage) {
       setIsLoadingMorePlans(true);
     } else {
+      detailAbortRef.current?.abort();
+      detailLoadSeqRef.current += 1;
+      setIsLoadingDetail(false);
       setIsLoadingList(true);
     }
     setError(null);
@@ -290,6 +322,9 @@ export default function DatePlannerScreen({
       }
 
       if (combined.length === 0) {
+        detailAbortRef.current?.abort();
+        detailLoadSeqRef.current += 1;
+        setIsLoadingDetail(false);
         setSelectedPlanId(null);
         setSelectedPlan(null);
         return;
