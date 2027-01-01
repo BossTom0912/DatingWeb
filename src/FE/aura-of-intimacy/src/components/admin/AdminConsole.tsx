@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   HeartHandshake,
   LayoutDashboard,
@@ -22,6 +22,8 @@ interface AdminConsoleProps {
   displayName: string;
   unreadNotificationsCount: number;
   initialSubTab?: string;
+  initialSubTabNonce?: number;
+  onActiveTabChange?: (tab: string) => void;
   onSwitchWorkspace: (mode: WorkspaceMode) => void;
   onOpenNotifications: () => void;
   onPasswordChanged: () => Promise<void> | void;
@@ -33,6 +35,8 @@ export default function AdminConsole({
   displayName,
   unreadNotificationsCount,
   initialSubTab,
+  initialSubTabNonce,
+  onActiveTabChange,
   onSwitchWorkspace,
   onOpenNotifications,
   onPasswordChanged,
@@ -61,6 +65,24 @@ export default function AdminConsole({
     if (initialSubTab && navItems.some((n) => n.id === initialSubTab)) return initialSubTab;
     return navItems[0]?.id ?? 'overview';
   });
+  const navItemsRef = useRef(navItems);
+  navItemsRef.current = navItems;
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const onActiveTabChangeRef = useRef(onActiveTabChange);
+  onActiveTabChangeRef.current = onActiveTabChange;
+
+  useEffect(() => {
+    if (!initialSubTab) return;
+    if (navItemsRef.current.some((n) => n.id === initialSubTab)) {
+      setActiveTab(initialSubTab);
+    } else {
+      const fallbackTab = navItemsRef.current.some((n) => n.id === activeTabRef.current)
+        ? activeTabRef.current
+        : (navItemsRef.current[0]?.id ?? activeTabRef.current);
+      syncWorkspaceHash('admin', fallbackTab);
+    }
+  }, [initialSubTab, initialSubTabNonce]);
 
   useEffect(() => {
     if (!navItems.some((n) => n.id === activeTab) && navItems[0]) {
@@ -70,6 +92,7 @@ export default function AdminConsole({
 
   useEffect(() => {
     syncWorkspaceHash('admin', activeTab);
+    onActiveTabChangeRef.current?.(activeTab);
   }, [activeTab]);
 
   return (
@@ -86,7 +109,9 @@ export default function AdminConsole({
       onPasswordChanged={onPasswordChanged}
       onLogout={onLogout}
     >
-      {activeTab === 'overview' && <AdminOverviewView onNavigateTab={(tab) => setActiveTab(tab)} />}
+      {activeTab === 'overview' && (
+        <AdminOverviewView currentAuthUser={currentAuthUser} onNavigateTab={(tab) => setActiveTab(tab)} />
+      )}
       {activeTab === 'users' && <AdminUsersView currentAuthUser={currentAuthUser} />}
       {activeTab === 'disconnections' && <AdminDisconnectionQueueView />}
       {activeTab === 'roles' && <AdminRolesMatrixView />}

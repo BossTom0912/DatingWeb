@@ -44,7 +44,7 @@ import {
   isAbortError,
 } from './api/adapters';
 import { realtimeClient, RealtimeCoupleEventMessage } from './api/realtimeClient';
-import { sessionManager } from './api/sessionManager';
+import { sessionManager, StoredAuthSession } from './api/sessionManager';
 import {
   ApiRequestError,
   AuthTokenResponse,
@@ -146,6 +146,8 @@ const TAB_SECTION_LABELS: Record<string, string> = {
   support: 'Trung tâm Hỗ trợ',
   profile: 'Hồ sơ Cá nhân',
 };
+
+const VALID_APP_TABS = new Set(Object.keys(TAB_SECTION_LABELS));
 
 function RouteLoadingFallback({
   variant = 'embedded',
@@ -297,6 +299,8 @@ export default function App() {
   const [currentAuthUser, setCurrentAuthUser] = useState<CurrentUserResponse | null>(null);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('app');
   const [initialConsoleSubTab, setInitialConsoleSubTab] = useState<string | undefined>(undefined);
+  const [consoleSubTabNonce, setConsoleSubTabNonce] = useState(0);
+  const activeConsoleSubTabRef = useRef<string | undefined>(undefined);
   const [reportTarget, setReportTarget] = useState<{
     targetType: ReportTargetType;
     targetId: string;
@@ -349,8 +353,30 @@ export default function App() {
     }
   }, []);
 
+  const applyWorkspaceRouting = useCallback((defaultWs: WorkspaceMode) => {
+    const parsedHash = parseWorkspaceHash();
+    activeConsoleSubTabRef.current = undefined;
+    setWorkspaceMode(defaultWs);
+    if (parsedHash?.workspace === defaultWs && defaultWs !== 'app') {
+      setInitialConsoleSubTab(parsedHash.subTab);
+      return;
+    }
+    setInitialConsoleSubTab(undefined);
+    if (parsedHash && parsedHash.workspace !== defaultWs) {
+      syncWorkspaceHash(defaultWs, defaultWs === 'app' ? 'dashboard' : undefined);
+    } else if (
+      defaultWs === 'app' &&
+      parsedHash?.workspace === 'app' &&
+      parsedHash.subTab &&
+      !VALID_APP_TABS.has(parsedHash.subTab)
+    ) {
+      syncWorkspaceHash('app', 'dashboard');
+    }
+  }, []);
+
   const resetAuthenticatedCaches = useCallback(() => {
     selectedHistoryCoupleIdRef.current = null;
+    activeConsoleSubTabRef.current = undefined;
     coupleRefreshPendingRef.current = false;
     lastCoupleRefreshStartedAtRef.current = 0;
     lastLocalRefreshTriggeredAtRef.current = 0;
@@ -526,9 +552,7 @@ export default function App() {
         setRestoreError(null);
 
         const defaultWs = resolveDefaultWorkspace(meAuth);
-        const parsedHash = parseWorkspaceHash();
-        setWorkspaceMode(defaultWs);
-        setInitialConsoleSubTab(parsedHash?.subTab);
+        applyWorkspaceRouting(defaultWs);
 
         if (userAppAllowed) {
           await loadAuthenticatedOverview(null);
@@ -569,7 +593,7 @@ export default function App() {
         }
       }
     },
-    [loadAuthenticatedOverview, resetAuthenticatedCaches],
+    [applyWorkspaceRouting, loadAuthenticatedOverview, resetAuthenticatedCaches],
   );
 
   const initialRestoreCompletedRef = useRef(false);
@@ -614,20 +638,52 @@ export default function App() {
     demoLastEaten,
   ]);
 
-  const handleAuthenticated = async (_tokens: AuthTokenResponse, loadedProfile: CurrentProfileResponse | null) => {
+  const handleAuthenticated = async (
+    _tokens: AuthTokenResponse,
+    loadedProfile: CurrentProfileResponse | null,
+  ): Promise<boolean> => {
     const newGen = sessionManager.invalidateContext('user-authenticated');
 
     let meAuth: CurrentUserResponse;
     try {
       meAuth = await authApi.me();
-    } catch {
-      meAuth = {
-        id: _tokens.user.id,
-        email: _tokens.user.email,
-        userName: _tokens.user.userName,
-        roles: _tokens.user.roles,
-        permissions: [],
-      };
+    } catch (err) {
+      const isInvalidAuth =
+        err instanceof ApiRequestError && (err.status === 401 || err.status === 409);
+
+      if (isInvalidAuth || !sessionManager.getAuthSession()) {
+        sessionManager.clearAuthSession();
+        setContextGeneration(sessionManager.getGeneration());
+        resetAuthenticatedCaches();
+        setCurrentAuthUser(null);
+        setWorkspaceMode('app');
+        setIsAuthenticated(false);
+        setIsDemoMode(false);
+        setHasEntered(false);
+        setRestoreError(null);
+        throw err;
+      }
+
+      const errorText = isAbortError(err)
+        ? 'Yêu cầu xác thực tài khoản bị gián đoạn. Vui lòng thử tải lại.'
+        : formatApiErrorMessage(
+            err,
+            'Không thể tải thông tin quyền hạn tài khoản từ máy chủ. Vui lòng thử lại.',
+          );
+
+      setContextGeneration(newGen);
+      resetAuthenticatedCaches();
+      setCurrentAuthUser(null);
+      setWorkspaceMode('app');
+      setIsAuthenticated(false);
+      setIsDemoMode(false);
+      setHasEntered(false);
+      setSessionNotice(null);
+      setAuthTransition(null);
+      setRestoreError(
+        errorText || 'Không thể tải thông tin quyền hạn tài khoản từ máy chủ. Vui lòng thử lại.',
+      );
+      return false;
     }
 
     const defaultWs = resolveDefaultWorkspace(meAuth);
@@ -639,7 +695,7 @@ export default function App() {
     setIsDemoMode(false);
     setProfile(loadedProfile);
     setCurrentAuthUser(meAuth);
-    setWorkspaceMode(defaultWs);
+    applyWorkspaceRouting(defaultWs);
     setIsAuthenticated(true);
 
     if (defaultWs !== 'app') {
@@ -653,6 +709,7 @@ export default function App() {
     if (canUseUserApp(meAuth)) {
       await loadAuthenticatedOverview(null);
     }
+    return true;
   };
 
   const COUPLE_REFRESH_COALESCE_MS = 1500;
@@ -844,8 +901,45 @@ export default function App() {
       }
     };
     const handleStorage = (event: StorageEvent) => {
-      if (event.key === 'aura_auth_session_v1' && event.newValue === null) {
+      if (event.key === null) {
         revokeLocalSession();
+        return;
+      }
+      if (event.key !== 'aura_auth_session_v1') return;
+
+      if (event.newValue === null) {
+        revokeLocalSession();
+        return;
+      }
+
+      let parsed: Partial<StoredAuthSession> | null = null;
+      try {
+        parsed = JSON.parse(event.newValue) as Partial<StoredAuthSession>;
+      } catch {
+        parsed = null;
+      }
+
+      if (!parsed?.accessToken || !parsed?.refreshToken || !parsed?.user?.id) {
+        revokeLocalSession();
+        return;
+      }
+
+      const activeUserId = currentAuthUser?.id ?? profile?.id ?? null;
+      if (activeUserId && parsed.user.id !== activeUserId) {
+        void realtimeClient.disconnect();
+        sessionManager.syncExternalAccountSwitch(parsed.user.id);
+        sessionStorage.removeItem('aura_ui_entered');
+        setContextGeneration(sessionManager.getGeneration());
+        resetAuthenticatedCaches();
+        setCurrentAuthUser(null);
+        setWorkspaceMode('app');
+        setRestoreError(null);
+        setIsAuthenticated(false);
+        setIsDemoMode(false);
+        setHasEntered(false);
+        setActiveTab('dashboard');
+        clearWindowHash();
+        void runSessionRestoreRef.current();
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
@@ -960,16 +1054,88 @@ export default function App() {
     pushAuthTransition,
   ]);
 
-  const handleSwitchWorkspace = useCallback((mode: WorkspaceMode) => {
-    setWorkspaceMode(mode);
-    setInitialConsoleSubTab(undefined);
-    if (mode !== 'app') {
+  const canSwitchToWorkspace = useCallback(
+    (mode: WorkspaceMode, user: CurrentUserResponse | null): boolean => {
+      if (!user) return false;
+      if (mode === 'admin') return canAccessAdminConsole(user);
+      if (mode === 'manager') return canAccessManagerConsole(user);
+      return canUseUserApp(user);
+    },
+    [],
+  );
+
+  const handleSwitchWorkspace = useCallback(
+    (mode: WorkspaceMode) => {
+      if (!canSwitchToWorkspace(mode, currentAuthUser)) {
+        return;
+      }
+      activeConsoleSubTabRef.current = undefined;
+      setWorkspaceMode(mode);
+      setInitialConsoleSubTab(undefined);
+      if (mode !== 'app') {
+        setHasEntered(true);
+        sessionStorage.setItem('aura_ui_entered', 'true');
+      } else {
+        syncWorkspaceHash('app', activeTab);
+      }
+    },
+    [activeTab, canSwitchToWorkspace, currentAuthUser],
+  );
+
+  useEffect(() => {
+    if (!isAuthenticated || !currentAuthUser) return;
+
+    const handleHashChange = () => {
+      const parsed = parseWorkspaceHash();
+      if (!parsed) return;
+
+      if (!canSwitchToWorkspace(parsed.workspace, currentAuthUser)) {
+        if (workspaceMode === 'app') {
+          syncWorkspaceHash('app', activeTab);
+        } else {
+          syncWorkspaceHash(workspaceMode, activeConsoleSubTabRef.current);
+        }
+        return;
+      }
+
+      if (parsed.workspace === 'app') {
+        const nextTab =
+          parsed.subTab && VALID_APP_TABS.has(parsed.subTab) ? parsed.subTab : activeTab;
+        activeConsoleSubTabRef.current = undefined;
+        setInitialConsoleSubTab(undefined);
+        setWorkspaceMode('app');
+        setActiveTab(nextTab);
+        setHasEntered(true);
+        sessionStorage.setItem('aura_ui_entered', 'true');
+        if (parsed.subTab && !VALID_APP_TABS.has(parsed.subTab)) {
+          syncWorkspaceHash('app', nextTab);
+        }
+        return;
+      }
+
+      setWorkspaceMode(parsed.workspace);
       setHasEntered(true);
       sessionStorage.setItem('aura_ui_entered', 'true');
-    } else {
-      syncWorkspaceHash('app', activeTab);
-    }
-  }, [activeTab]);
+      if (parsed.subTab) {
+        setInitialConsoleSubTab(parsed.subTab);
+        setConsoleSubTabNonce((n) => n + 1);
+      } else if (workspaceMode === parsed.workspace && activeConsoleSubTabRef.current) {
+        syncWorkspaceHash(parsed.workspace, activeConsoleSubTabRef.current);
+      } else {
+        activeConsoleSubTabRef.current = undefined;
+        setInitialConsoleSubTab(undefined);
+      }
+    };
+
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, [
+    isAuthenticated,
+    currentAuthUser,
+    workspaceMode,
+    activeTab,
+    canSwitchToWorkspace,
+  ]);
 
   const handleLogoutAll = async () => {
     void realtimeClient.disconnect();
@@ -1083,14 +1249,14 @@ export default function App() {
               onClick={() => void runSessionRestore()}
               className="w-full rounded-full bg-primary py-3 text-xs font-bold text-on-primary shadow-md hover:bg-primary/90 cursor-pointer"
             >
-              Thử kết nối lại
+              Thử tải lại
             </button>
             <button
               type="button"
               onClick={() => void handleLogout()}
               className="w-full rounded-full border border-outline-variant bg-white py-2.5 text-xs font-bold text-on-surface-variant hover:text-primary cursor-pointer"
             >
-              Đăng xuất & quay lại đăng nhập
+              Đăng xuất
             </button>
           </div>
         </div>
@@ -1117,6 +1283,10 @@ export default function App() {
               contextKey={appContextKey}
               unreadNotificationsCount={unreadNotificationsCount}
               initialSubTab={initialConsoleSubTab}
+              initialSubTabNonce={consoleSubTabNonce}
+              onActiveTabChange={(tab) => {
+                activeConsoleSubTabRef.current = tab;
+              }}
               onSwitchWorkspace={handleSwitchWorkspace}
               onOpenNotifications={() => setIsNotificationsOpen(true)}
               onPasswordChanged={handlePasswordChanged}
@@ -1142,6 +1312,7 @@ export default function App() {
                 onNavigateFromNotification={(target) => {
                   if (target === 'support') {
                     setInitialConsoleSubTab('tickets');
+                    setConsoleSubTabNonce((n) => n + 1);
                   }
                 }}
               />
@@ -1170,6 +1341,10 @@ export default function App() {
               displayName={profile?.displayName ?? currentAuthUser.userName ?? currentAuthUser.email ?? 'Admin'}
               unreadNotificationsCount={unreadNotificationsCount}
               initialSubTab={initialConsoleSubTab}
+              initialSubTabNonce={consoleSubTabNonce}
+              onActiveTabChange={(tab) => {
+                activeConsoleSubTabRef.current = tab;
+              }}
               onSwitchWorkspace={handleSwitchWorkspace}
               onOpenNotifications={() => setIsNotificationsOpen(true)}
               onPasswordChanged={handlePasswordChanged}
@@ -1413,7 +1588,7 @@ export default function App() {
   };
 
   return (
-    <div className="flex h-screen overflow-hidden bg-background">
+    <div className="flex h-dvh overflow-hidden bg-background">
       {/* 1. DESKTOP NAVIGATION SIDEBAR */}
       <Sidebar
         activeTab={activeTab}
@@ -1554,7 +1729,7 @@ export default function App() {
             onClick={() => setIsMobileMenuOpen(false)}
           >
             <div
-              className="w-72 bg-surface-container h-full p-6 space-y-6 flex flex-col justify-between animate-in slide-in-from-left duration-300"
+              className="w-72 bg-surface-container h-full p-6 space-y-6 flex flex-col justify-between overflow-y-auto animate-in slide-in-from-left duration-300"
               onClick={(e) => e.stopPropagation()}
             >
               <div>
@@ -1638,13 +1813,45 @@ export default function App() {
                   <LogOut className="w-4 h-4" />
                   <span>Quay lại Trang ghép</span>
                 </button>
+                {!isDemoMode &&
+                  isAuthenticated &&
+                  (canAccessManagerConsole(currentAuthUser) || canAccessAdminConsole(currentAuthUser)) && (
+                    <div className="grid grid-cols-2 gap-2">
+                      {canAccessManagerConsole(currentAuthUser) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsMobileMenuOpen(false);
+                            handleSwitchWorkspace('manager');
+                          }}
+                          className="flex items-center justify-center gap-1.5 rounded-full bg-[#78555e]/12 hover:bg-[#78555e] text-[#78555e] hover:text-white font-bold py-2.5 px-3 text-xs transition cursor-pointer"
+                        >
+                          <Shield className="w-3.5 h-3.5" />
+                          <span>Manager</span>
+                        </button>
+                      )}
+                      {canAccessAdminConsole(currentAuthUser) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsMobileMenuOpen(false);
+                            handleSwitchWorkspace('admin');
+                          }}
+                          className="flex items-center justify-center gap-1.5 rounded-full bg-stone-900/10 hover:bg-stone-900 text-stone-800 hover:text-white font-bold py-2.5 px-3 text-xs transition cursor-pointer"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>Admin</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
               </div>
             </div>
           </div>
         )}
 
         {/* CONTAINER VIEWPORTS */}
-        <div className="flex-1 overflow-y-auto custom-scrollbar px-6 md:px-10 pb-28 md:pb-12 pt-2">
+        <div className="flex-1 overflow-y-auto custom-scrollbar px-6 md:px-10 pb-28 lg:pb-12 pt-2">
           <ChunkErrorBoundary
             resetKey={`${workspaceMode}-${activeTab}-${appContextKey}`}
             variant="embedded"

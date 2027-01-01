@@ -1,4 +1,4 @@
-import React, { ChangeEvent, FormEvent, useEffect, useState } from 'react';
+import React, { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
 import { Camera, Eye, Heart, Loader2, Lock, MapPin, Trash2, Upload, X } from 'lucide-react';
 import { MemoryLocation } from '../types';
 import { filesApi, memoriesApi } from '../api/endpoints';
@@ -66,9 +66,20 @@ export default function MemoryFormModal({
   const [isUploading, setIsUploading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    return () => {
+      uploadAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      uploadAbortRef.current?.abort();
+      setIsUploading(false);
+      return;
+    }
     setError(null);
     if (editingMemory) {
       setTitle(editingMemory.name);
@@ -123,26 +134,30 @@ export default function MemoryFormModal({
       return;
     }
 
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     const gen = sessionManager.getGeneration();
     setIsUploading(true);
     setError(null);
     try {
-      const newlyUploaded: UploadedImageEntry[] = [];
       for (const file of selectedFiles) {
-        const dto = await filesApi.upload(file, 'MemoryImage');
-        if (gen !== sessionManager.getGeneration()) return;
-        newlyUploaded.push({
+        const dto = await filesApi.upload(file, 'MemoryImage', controller.signal);
+        if (controller.signal.aborted || gen !== sessionManager.getGeneration()) return;
+        const entry: UploadedImageEntry = {
           fileId: dto.id,
           contentUrl: `/api/files/${dto.id}/content`,
           originalFileName: dto.originalFileName,
-        });
+        };
+        setUploadedImages((prev) =>
+          prev.some((img) => img.fileId === entry.fileId) ? prev : [...prev, entry],
+        );
       }
-      setUploadedImages((prev) => [...prev, ...newlyUploaded]);
     } catch (err) {
-      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
+      if (controller.signal.aborted || isAbortError(err) || gen !== sessionManager.getGeneration()) return;
       setError(formatApiErrorMessage(err, 'Không thể tải ảnh kỷ niệm lên máy chủ.'));
     } finally {
-      if (gen === sessionManager.getGeneration()) {
+      if (!controller.signal.aborted && gen === sessionManager.getGeneration()) {
         setIsUploading(false);
       }
     }

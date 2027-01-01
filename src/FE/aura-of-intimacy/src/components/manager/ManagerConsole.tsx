@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Flag, Layers, LayoutDashboard, LifeBuoy } from 'lucide-react';
 import { CurrentUserResponse } from '../../api/types';
 import { hasPermission, PERMISSIONS, syncWorkspaceHash, WorkspaceMode } from '../../utils/permissions';
@@ -14,6 +14,8 @@ interface ManagerConsoleProps {
   contextKey: string;
   unreadNotificationsCount: number;
   initialSubTab?: string;
+  initialSubTabNonce?: number;
+  onActiveTabChange?: (tab: string) => void;
   onSwitchWorkspace: (mode: WorkspaceMode) => void;
   onOpenNotifications: () => void;
   onPasswordChanged: () => Promise<void> | void;
@@ -26,6 +28,8 @@ export default function ManagerConsole({
   contextKey,
   unreadNotificationsCount,
   initialSubTab,
+  initialSubTabNonce,
+  onActiveTabChange,
   onSwitchWorkspace,
   onOpenNotifications,
   onPasswordChanged,
@@ -54,6 +58,24 @@ export default function ManagerConsole({
   });
   const [preselectReportId, setPreselectReportId] = useState<string | null>(null);
   const [preselectTicketId, setPreselectTicketId] = useState<string | null>(null);
+  const navItemsRef = useRef(navItems);
+  navItemsRef.current = navItems;
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const onActiveTabChangeRef = useRef(onActiveTabChange);
+  onActiveTabChangeRef.current = onActiveTabChange;
+
+  useEffect(() => {
+    if (!initialSubTab) return;
+    if (navItemsRef.current.some((n) => n.id === initialSubTab)) {
+      setActiveTab(initialSubTab);
+    } else {
+      const fallbackTab = navItemsRef.current.some((n) => n.id === activeTabRef.current)
+        ? activeTabRef.current
+        : (navItemsRef.current[0]?.id ?? activeTabRef.current);
+      syncWorkspaceHash('manager', fallbackTab);
+    }
+  }, [initialSubTab, initialSubTabNonce]);
 
   useEffect(() => {
     if (!navItems.some((n) => n.id === activeTab) && navItems[0]) {
@@ -63,6 +85,7 @@ export default function ManagerConsole({
 
   useEffect(() => {
     syncWorkspaceHash('manager', activeTab);
+    onActiveTabChangeRef.current?.(activeTab);
   }, [activeTab]);
 
   return (

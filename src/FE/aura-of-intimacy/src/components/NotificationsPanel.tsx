@@ -66,21 +66,38 @@ export default function NotificationsPanel({
 
   const generationRef = useRef(contextGeneration);
   generationRef.current = contextGeneration;
+  const listSeqRef = useRef(0);
+  const listAbortRef = useRef<AbortController | null>(null);
+  const settingsSeqRef = useRef(0);
+  const settingsAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    return () => {
+      listAbortRef.current?.abort();
+      settingsAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    listAbortRef.current?.abort();
+    settingsAbortRef.current?.abort();
+    listSeqRef.current += 1;
+    settingsSeqRef.current += 1;
     setItems([]);
     setPageNumber(1);
     setTotalItems(0);
     setHasNextPage(false);
     setSettings(null);
+    setIsLoading(false);
+    setIsSettingsLoading(false);
     setError(null);
     setStatusMessage(null);
   }, [contextGeneration]);
 
-  const refreshUnreadBadge = async (gen: number) => {
+  const refreshUnreadBadge = async (gen: number, signal?: AbortSignal) => {
     try {
-      const unread = await notificationsApi.list({ pageNumber: 1, pageSize: 1, isRead: false });
-      if (gen !== sessionManager.getGeneration()) return;
+      const unread = await notificationsApi.list({ pageNumber: 1, pageSize: 1, isRead: false }, signal);
+      if (signal?.aborted || gen !== sessionManager.getGeneration()) return;
       onUnreadCountChange(unread.totalItems);
     } catch {
       // Ignore badge refresh errors
@@ -88,57 +105,108 @@ export default function NotificationsPanel({
   };
 
   const loadNotifications = async (targetPage = 1, append = false) => {
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    const seq = ++listSeqRef.current;
     const gen = sessionManager.getGeneration();
     setIsLoading(true);
     setError(null);
     try {
       const isReadParam = filter === 'all' ? undefined : filter === 'read';
-      const result = await notificationsApi.list({
-        pageNumber: targetPage,
-        pageSize: 15,
-        isRead: isReadParam,
-      });
-      if (gen !== sessionManager.getGeneration()) return;
+      const result = await notificationsApi.list(
+        {
+          pageNumber: targetPage,
+          pageSize: 15,
+          isRead: isReadParam,
+        },
+        controller.signal,
+      );
+      if (
+        controller.signal.aborted ||
+        seq !== listSeqRef.current ||
+        gen !== sessionManager.getGeneration()
+      ) {
+        return;
+      }
       setItems((prev) => (append ? [...prev, ...result.items] : result.items));
       setPageNumber(result.pageNumber);
       setTotalItems(result.totalItems);
       setHasNextPage(result.hasNextPage);
-      void refreshUnreadBadge(gen);
+      void refreshUnreadBadge(gen, controller.signal);
     } catch (err) {
-      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
+      if (
+        controller.signal.aborted ||
+        isAbortError(err) ||
+        seq !== listSeqRef.current ||
+        gen !== sessionManager.getGeneration()
+      ) {
+        return;
+      }
       setError(formatApiErrorMessage(err, 'Không thể tải danh sách thông báo.'));
     } finally {
-      if (gen === sessionManager.getGeneration()) {
+      if (seq === listSeqRef.current && gen === sessionManager.getGeneration()) {
         setIsLoading(false);
       }
     }
   };
 
   const loadSettings = async () => {
+    settingsAbortRef.current?.abort();
+    const controller = new AbortController();
+    settingsAbortRef.current = controller;
+    const seq = ++settingsSeqRef.current;
     const gen = sessionManager.getGeneration();
     setIsSettingsLoading(true);
     setError(null);
     try {
-      const data = await profileApi.getNotificationSettings();
-      if (gen !== sessionManager.getGeneration()) return;
+      const data = await profileApi.getNotificationSettings(controller.signal);
+      if (
+        controller.signal.aborted ||
+        seq !== settingsSeqRef.current ||
+        gen !== sessionManager.getGeneration()
+      ) {
+        return;
+      }
       setSettings(data);
     } catch (err) {
-      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return;
+      if (
+        controller.signal.aborted ||
+        isAbortError(err) ||
+        seq !== settingsSeqRef.current ||
+        gen !== sessionManager.getGeneration()
+      ) {
+        return;
+      }
       setError(formatApiErrorMessage(err, 'Không thể tải cài đặt thông báo.'));
     } finally {
-      if (gen === sessionManager.getGeneration()) {
+      if (seq === settingsSeqRef.current && gen === sessionManager.getGeneration()) {
         setIsSettingsLoading(false);
       }
     }
   };
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      listAbortRef.current?.abort();
+      settingsAbortRef.current?.abort();
+      listSeqRef.current += 1;
+      settingsSeqRef.current += 1;
+      return;
+    }
     if (tab === 'list') {
+      settingsAbortRef.current?.abort();
+      settingsSeqRef.current += 1;
       void loadNotifications(1, false);
     } else {
+      listAbortRef.current?.abort();
+      listSeqRef.current += 1;
       void loadSettings();
     }
+    return () => {
+      listAbortRef.current?.abort();
+      settingsAbortRef.current?.abort();
+    };
   }, [isOpen, tab, filter, contextGeneration]);
 
   useEffect(() => {

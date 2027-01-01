@@ -65,47 +65,50 @@ export default function OpsShell({
   const showManagerSwitch = canAccessManagerConsole(currentAuthUser);
   const showAdminSwitch = canAccessAdminConsole(currentAuthUser);
 
-  const renderNavList = (closeOnSelect = false) => (
-    <nav className="flex-1 px-2.5 py-3 space-y-1 overflow-y-auto">
-      {navItems.map((item) => {
-        const Icon = item.icon;
-        const active = item.id === activeTab;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => {
-              onSelectTab(item.id);
-              if (closeOnSelect) setMobileOpen(false);
-            }}
-            title={collapsed ? item.label : undefined}
-            className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
-              active
-                ? 'bg-[#78555e] text-white shadow-xs'
-                : 'text-stone-600 hover:bg-stone-100 hover:text-stone-900'
-            }`}
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Icon className="w-4 h-4 shrink-0" />
-              {!collapsed && <span className="truncate">{item.label}</span>}
-            </div>
-            {!collapsed && typeof item.badge === 'number' && item.badge > 0 && (
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-                  active ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-700'
-                }`}
-              >
-                {item.badge > 99 ? '99+' : item.badge}
-              </span>
-            )}
-          </button>
-        );
-      })}
-    </nav>
-  );
+  const renderNavList = (isMobileDrawer = false) => {
+    const compact = !isMobileDrawer && collapsed;
+    return (
+      <nav className="flex-1 px-2.5 py-3 space-y-1 overflow-y-auto">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = item.id === activeTab;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                onSelectTab(item.id);
+                if (isMobileDrawer) setMobileOpen(false);
+              }}
+              title={compact ? item.label : undefined}
+              className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                active
+                  ? 'bg-[#78555e] text-white shadow-xs'
+                  : 'text-stone-600 hover:bg-stone-100 hover:text-stone-900'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Icon className="w-4 h-4 shrink-0" />
+                {!compact && <span className="truncate">{item.label}</span>}
+              </div>
+              {!compact && typeof item.badge === 'number' && item.badge > 0 && (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                    active ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-700'
+                  }`}
+                >
+                  {item.badge > 99 ? '99+' : item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+    );
+  };
 
   return (
-    <div className="flex h-screen w-full bg-[#faf9f7] text-stone-900 overflow-hidden font-body">
+    <div className="flex h-dvh w-full bg-[#faf9f7] text-stone-900 overflow-hidden font-body">
       {/* Desktop Sidebar */}
       <aside
         className={`hidden lg:flex flex-col bg-white border-r border-[#e7e2df] transition-all duration-200 shrink-0 ${

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -10,11 +10,16 @@ import {
 } from 'lucide-react';
 import { adminApi } from '../../api/endpoints';
 import { DISCONNECTION_STATUS_LABELS, formatApiErrorMessage, isAbortError } from '../../api/adapters';
+import { realtimeClient } from '../../api/realtimeClient';
 import { AdminDisconnectionRequestItemResponse } from '../../api/types';
 import { formatUtcDateTime } from '../../utils/dateTime';
 
 export default function AdminDisconnectionQueueView() {
   const [items, setItems] = useState<AdminDisconnectionRequestItemResponse[]>([]);
+  const [pageNumber, setPageNumber] = useState(1);
+  const [totalItems, setTotalItems] = useState(0);
+  const [totalPages, setTotalPages] = useState(0);
+  const [hasNextPage, setHasNextPage] = useState(false);
   const [statusFilter, setStatusFilter] = useState<string>('PendingAdminReview');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -22,28 +27,79 @@ export default function AdminDisconnectionQueueView() {
   const [decisionReasons, setDecisionReasons] = useState<Record<string, string>>({});
   const [submittingId, setSubmittingId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const page = await adminApi.listDisconnectionRequests({
-        pageNumber: 1,
-        pageSize: 30,
-        status: statusFilter || undefined,
-      });
-      setItems(page.items);
-    } catch (err) {
-      if (!isAbortError(err)) {
-        setError(formatApiErrorMessage(err, 'Không thể tải danh sách yêu cầu ngắt kết nối.'));
-      }
-    } finally {
-      setIsLoading(false);
-    }
-  }, [statusFilter]);
+  const pageNumberRef = useRef(pageNumber);
+  pageNumberRef.current = pageNumber;
+  const listAbortRef = useRef<AbortController | null>(null);
+  const listSeqRef = useRef(0);
 
   useEffect(() => {
-    void load();
+    return () => {
+      listAbortRef.current?.abort();
+      listSeqRef.current += 1;
+    };
+  }, []);
+
+  const load = useCallback(
+    async (page = pageNumberRef.current) => {
+      listAbortRef.current?.abort();
+      const controller = new AbortController();
+      listAbortRef.current = controller;
+      const seq = ++listSeqRef.current;
+
+      setIsLoading(true);
+      setError(null);
+      try {
+        let targetPage = page;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const res = await adminApi.listDisconnectionRequests(
+            {
+              pageNumber: targetPage,
+              pageSize: 30,
+              status: statusFilter || undefined,
+            },
+            controller.signal,
+          );
+          if (controller.signal.aborted || seq !== listSeqRef.current) return;
+          if (attempt === 0 && res.items.length === 0 && res.pageNumber > 1 && res.totalPages > 0) {
+            const fallbackPage = Math.max(1, Math.min(targetPage, res.totalPages));
+            if (fallbackPage < targetPage) {
+              targetPage = fallbackPage;
+              continue;
+            }
+          }
+          setItems(res.items);
+          setTotalItems(res.totalItems);
+          setPageNumber(res.pageNumber);
+          setTotalPages(res.totalPages);
+          setHasNextPage(res.hasNextPage);
+          break;
+        }
+      } catch (err) {
+        if (controller.signal.aborted || isAbortError(err) || seq !== listSeqRef.current) return;
+        setError(formatApiErrorMessage(err, 'Không thể tải danh sách yêu cầu ngắt kết nối.'));
+      } finally {
+        if (seq === listSeqRef.current) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [statusFilter],
+  );
+
+  const latestLoadRef = useRef(load);
+  latestLoadRef.current = load;
+
+  useEffect(() => {
+    void load(1);
   }, [load]);
+
+  useEffect(() => {
+    return realtimeClient.subscribe((event) => {
+      if (event.eventType === 'AdminQueueChanged') {
+        void latestLoadRef.current(pageNumberRef.current);
+      }
+    });
+  }, []);
 
   const handleDecision = async (requestId: string, approve: boolean) => {
     const reason = (decisionReasons[requestId] ?? '').trim();
@@ -67,7 +123,7 @@ export default function AdminDisconnectionQueueView() {
         delete next[requestId];
         return next;
       });
-      await load();
+      await load(pageNumberRef.current);
     } catch (err) {
       setError(formatApiErrorMessage(err, 'Không thể gửi phán quyết.'));
     } finally {
@@ -98,10 +154,10 @@ export default function AdminDisconnectionQueueView() {
           </select>
           <button
             type="button"
-            onClick={() => void load()}
+            onClick={() => void load(pageNumber)}
             className="inline-flex items-center gap-1 rounded-lg border border-[#e7e2df] px-2.5 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50 cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} /> Tải lại
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} /> Tải lại ({totalItems})
           </button>
         </div>
       </div>
@@ -247,6 +303,32 @@ export default function AdminDisconnectionQueueView() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {(totalPages > 1 || hasNextPage || pageNumber > 1) && (
+        <div className="flex items-center justify-between text-xs text-stone-500">
+          <span>
+            Trang {pageNumber} / {Math.max(1, totalPages)} ({totalItems} yêu cầu)
+          </span>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={pageNumber <= 1 || isLoading}
+              onClick={() => void load(pageNumber - 1)}
+              className="rounded-lg border border-[#e7e2df] bg-white px-3 py-1 font-semibold disabled:opacity-40 cursor-pointer"
+            >
+              Trang trước
+            </button>
+            <button
+              type="button"
+              disabled={!hasNextPage || isLoading}
+              onClick={() => void load(pageNumber + 1)}
+              className="rounded-lg border border-[#e7e2df] bg-white px-3 py-1 font-semibold disabled:opacity-40 cursor-pointer"
+            >
+              Trang sau
+            </button>
+          </div>
         </div>
       )}
     </div>

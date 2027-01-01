@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -53,52 +53,90 @@ export default function AdminUsersView({ currentAuthUser }: AdminUsersViewProps)
   );
   const [reasonInput, setReasonInput] = useState('');
 
+  const loadSeqRef = useRef(0);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const listSeqRef = useRef(0);
+  const listAbortRef = useRef<AbortController | null>(null);
+  const pageNumberRef = useRef(pageNumber);
+  pageNumberRef.current = pageNumber;
+
   const canManageRoles = hasPermission(currentAuthUser, PERMISSIONS.CanManageRoles);
 
+  useEffect(() => {
+    return () => {
+      listAbortRef.current?.abort();
+      listSeqRef.current += 1;
+      detailAbortRef.current?.abort();
+      loadSeqRef.current += 1;
+    };
+  }, []);
+
   const loadUsers = useCallback(
-    async (page = pageNumber) => {
+    async (page = pageNumberRef.current) => {
+      listAbortRef.current?.abort();
+      const controller = new AbortController();
+      listAbortRef.current = controller;
+      const seq = ++listSeqRef.current;
+
       setIsLoading(true);
       setError(null);
       try {
-        const res = await adminApi.listUsers({
-          pageNumber: page,
-          pageSize: 20,
-          search: search.trim() || undefined,
-          status: statusFilter || undefined,
-          roleCode: roleFilter || undefined,
-        });
+        const res = await adminApi.listUsers(
+          {
+            pageNumber: page,
+            pageSize: 20,
+            search: search.trim() || undefined,
+            status: statusFilter || undefined,
+            roleCode: roleFilter || undefined,
+          },
+          controller.signal,
+        );
+        if (controller.signal.aborted || seq !== listSeqRef.current) return;
         setUsers(res.items);
         setTotalItems(res.totalItems);
         setPageNumber(res.pageNumber);
       } catch (err) {
-        if (!isAbortError(err)) {
-          setError(formatApiErrorMessage(err, 'Không thể tải danh sách người dùng.'));
-        }
+        if (controller.signal.aborted || isAbortError(err) || seq !== listSeqRef.current) return;
+        setError(formatApiErrorMessage(err, 'Không thể tải danh sách người dùng.'));
       } finally {
-        setIsLoading(false);
+        if (seq === listSeqRef.current) {
+          setIsLoading(false);
+        }
       }
     },
-    [pageNumber, search, statusFilter, roleFilter],
+    [search, statusFilter, roleFilter],
   );
 
+  const latestLoadUsersRef = useRef(loadUsers);
+  latestLoadUsersRef.current = loadUsers;
+
   const loadDetail = useCallback(async (id: string) => {
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     setIsLoadingDetail(true);
     setError(null);
     try {
-      const d = await adminApi.getUserDetail(id);
+      const d = await adminApi.getUserDetail(id, controller.signal);
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       setDetail(d);
       setDraftRoles(d.roles);
     } catch (err) {
-      if (!isAbortError(err)) {
-        setError(formatApiErrorMessage(err, 'Không thể tải hồ sơ chi tiết người dùng.'));
-      }
+      if (controller.signal.aborted || isAbortError(err) || seq !== loadSeqRef.current) return;
+      setError(formatApiErrorMessage(err, 'Không thể tải hồ sơ chi tiết người dùng.'));
     } finally {
-      setIsLoadingDetail(false);
+      if (seq === loadSeqRef.current) {
+        setIsLoadingDetail(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    void loadUsers(1);
+    detailAbortRef.current?.abort();
+    loadSeqRef.current += 1;
+    void latestLoadUsersRef.current(1);
   }, [statusFilter, roleFilter]);
 
   useEffect(() => {
@@ -110,8 +148,14 @@ export default function AdminUsersView({ currentAuthUser }: AdminUsersViewProps)
   }, [canManageRoles]);
 
   useEffect(() => {
-    if (selectedUserId) void loadDetail(selectedUserId);
-    else setDetail(null);
+    if (selectedUserId) {
+      void loadDetail(selectedUserId);
+    } else {
+      detailAbortRef.current?.abort();
+      loadSeqRef.current += 1;
+      setDetail(null);
+      setIsLoadingDetail(false);
+    }
   }, [selectedUserId, loadDetail]);
 
   const handleConfirmReasonAction = async (e: React.FormEvent) => {

@@ -177,7 +177,7 @@ interface LandingScreenProps {
   externalAuthTransition?: LandingAuthTransition | null;
   onEnterApp: () => void;
   onEnterHistoryCouple: (coupleId: string) => void;
-  onAuthenticated: (tokens: AuthTokenResponse, profile: CurrentProfileResponse | null) => Promise<void>;
+  onAuthenticated: (tokens: AuthTokenResponse, profile: CurrentProfileResponse | null) => Promise<boolean | void>;
   onRefreshCoupleState: () => Promise<void>;
   onEnterDemoMode: () => void;
   onLogout: () => Promise<void> | void;
@@ -569,7 +569,7 @@ export default function LandingScreen({
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [isAuthenticated, couple.isConnected, contextGeneration]);
+  }, [isAuthenticated, currentUserId, couple.isConnected, contextGeneration]);
 
   const loadDisconnectionState = async () => {
     if (!couple.coupleId) return;
@@ -664,16 +664,29 @@ export default function LandingScreen({
   };
 
   const completeAuthentication = async (tokens: AuthTokenResponse, successText: string) => {
-    clearPendingOtpSession();
-    clearPendingResetOtpSession();
     sessionManager.setAuthSession(tokens);
-    const profile = await profileApi.getMe().catch((err) => {
-      if (err instanceof ApiRequestError && err.status === 403) {
-        return null;
+    let profile: CurrentProfileResponse | null;
+    try {
+      profile = await profileApi.getMe().catch((err) => {
+        if (err instanceof ApiRequestError && err.status === 403) {
+          return null;
+        }
+        throw err;
+      });
+    } catch (err) {
+      sessionManager.clearAuthSession();
+      if (isAbortError(err)) {
+        throw new Error('Yêu cầu tải hồ sơ tài khoản bị gián đoạn. Vui lòng thử lại.');
       }
       throw err;
-    });
-    await onAuthenticated(tokens, profile);
+    }
+
+    clearPendingOtpSession();
+    clearPendingResetOtpSession();
+    const authenticated = await onAuthenticated(tokens, profile);
+    if (authenticated === false) {
+      return;
+    }
     setNotice({ tone: 'success', text: successText });
     setAuthMode('connect');
   };

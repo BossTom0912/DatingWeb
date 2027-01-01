@@ -12,16 +12,23 @@ import {
 } from 'lucide-react';
 import { adminApi } from '../../api/endpoints';
 import { formatApiErrorMessage, isAbortError } from '../../api/adapters';
-import { AdminOverviewResponse } from '../../api/types';
+import { AdminOverviewResponse, CurrentUserResponse } from '../../api/types';
+import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 
 interface AdminOverviewViewProps {
+  currentAuthUser?: CurrentUserResponse;
   onNavigateTab: (tab: string) => void;
 }
 
-export default function AdminOverviewView({ onNavigateTab }: AdminOverviewViewProps) {
+export default function AdminOverviewView({ currentAuthUser, onNavigateTab }: AdminOverviewViewProps) {
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const canManageUsers = hasPermission(currentAuthUser, PERMISSIONS.CanManageUsers);
+  const canManageRoles = hasPermission(currentAuthUser, PERMISSIONS.CanManageRoles);
+  const canViewAuditLogs = hasPermission(currentAuthUser, PERMISSIONS.CanViewAuditLogs);
+  const canManageSettings = hasPermission(currentAuthUser, PERMISSIONS.CanManageSystemSettings);
 
   const load = useCallback(async () => {
     setIsLoading(true);
@@ -79,8 +86,13 @@ export default function AdminOverviewView({ onNavigateTab }: AdminOverviewViewPr
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <button
             type="button"
-            onClick={() => onNavigateTab('users')}
-            className="text-left rounded-xl bg-white border border-[#e7e2df] p-4 hover:border-[#78555e]/50 transition cursor-pointer space-y-2"
+            disabled={!canManageUsers}
+            onClick={() => {
+              if (canManageUsers) onNavigateTab('users');
+            }}
+            className={`text-left rounded-xl bg-white border border-[#e7e2df] p-4 space-y-2 ${
+              canManageUsers ? 'hover:border-[#78555e]/50 transition cursor-pointer' : 'cursor-default'
+            }`}
           >
             <div className="flex items-center justify-between text-xs font-semibold text-stone-500">
               <span>Tổng người dùng</span>
@@ -96,8 +108,13 @@ export default function AdminOverviewView({ onNavigateTab }: AdminOverviewViewPr
 
           <button
             type="button"
-            onClick={() => onNavigateTab('disconnections')}
-            className="text-left rounded-xl bg-white border border-[#e7e2df] p-4 hover:border-[#78555e]/50 transition cursor-pointer space-y-2"
+            disabled={!canManageUsers}
+            onClick={() => {
+              if (canManageUsers) onNavigateTab('disconnections');
+            }}
+            className={`text-left rounded-xl bg-white border border-[#e7e2df] p-4 space-y-2 ${
+              canManageUsers ? 'hover:border-[#78555e]/50 transition cursor-pointer' : 'cursor-default'
+            }`}
           >
             <div className="flex items-center justify-between text-xs font-semibold text-stone-500">
               <span>Yêu cầu ngắt kết nối chờ Admin</span>
@@ -124,41 +141,62 @@ export default function AdminOverviewView({ onNavigateTab }: AdminOverviewViewPr
 
           <button
             type="button"
-            onClick={() => onNavigateTab('roles')}
-            className="text-left rounded-xl bg-white border border-[#e7e2df] p-4 hover:border-[#78555e]/50 transition cursor-pointer space-y-2"
+            disabled={!canManageRoles}
+            onClick={() => {
+              if (canManageRoles) onNavigateTab('roles');
+            }}
+            className={`text-left rounded-xl bg-white border border-[#e7e2df] p-4 space-y-2 ${
+              canManageRoles ? 'hover:border-[#78555e]/50 transition cursor-pointer' : 'cursor-default'
+            }`}
           >
             <div className="flex items-center justify-between text-xs font-semibold text-stone-500">
               <span>Vai trò hệ thống & tùy biến</span>
               <ShieldCheck className="w-4 h-4 text-sky-600" />
             </div>
             <p className="text-2xl font-bold text-stone-900 tabular-nums">{data.rolesCount}</p>
-            <p className="text-[11px] text-[#78555e] font-semibold">Mở ma trận phân quyền RBAC →</p>
+            {canManageRoles && (
+              <p className="text-[11px] text-[#78555e] font-semibold">Mở ma trận phân quyền RBAC →</p>
+            )}
           </button>
 
           <button
             type="button"
-            onClick={() => onNavigateTab('audit')}
-            className="text-left rounded-xl bg-white border border-[#e7e2df] p-4 hover:border-[#78555e]/50 transition cursor-pointer space-y-2"
+            disabled={!canViewAuditLogs}
+            onClick={() => {
+              if (canViewAuditLogs) onNavigateTab('audit');
+            }}
+            className={`text-left rounded-xl bg-white border border-[#e7e2df] p-4 space-y-2 ${
+              canViewAuditLogs ? 'hover:border-[#78555e]/50 transition cursor-pointer' : 'cursor-default'
+            }`}
           >
             <div className="flex items-center justify-between text-xs font-semibold text-stone-500">
               <span>Nhật ký Audit (24 giờ qua)</span>
               <ScrollText className="w-4 h-4 text-emerald-600" />
             </div>
             <p className="text-2xl font-bold text-stone-900 tabular-nums">{data.auditLogsLast24HoursCount}</p>
-            <p className="text-[11px] text-[#78555e] font-semibold">Truy vết & Xuất báo cáo CSV/JSON →</p>
+            {canViewAuditLogs && (
+              <p className="text-[11px] text-[#78555e] font-semibold">Truy vết & Xuất báo cáo CSV/JSON →</p>
+            )}
           </button>
 
           <button
             type="button"
-            onClick={() => onNavigateTab('settings')}
-            className="text-left rounded-xl bg-white border border-[#e7e2df] p-4 hover:border-[#78555e]/50 transition cursor-pointer space-y-2"
+            disabled={!canManageSettings}
+            onClick={() => {
+              if (canManageSettings) onNavigateTab('settings');
+            }}
+            className={`text-left rounded-xl bg-white border border-[#e7e2df] p-4 space-y-2 ${
+              canManageSettings ? 'hover:border-[#78555e]/50 transition cursor-pointer' : 'cursor-default'
+            }`}
           >
             <div className="flex items-center justify-between text-xs font-semibold text-stone-500">
               <span>Cấu hình Runtime AppSettings</span>
               <Activity className="w-4 h-4 text-stone-600" />
             </div>
             <p className="text-sm font-bold text-stone-900 pt-1">Áp dụng tức thì (Cache invalidation)</p>
-            <p className="text-[11px] text-[#78555e] font-semibold">Quản lý tham số hệ thống →</p>
+            {canManageSettings && (
+              <p className="text-[11px] text-[#78555e] font-semibold">Quản lý tham số hệ thống →</p>
+            )}
           </button>
         </div>
       )}

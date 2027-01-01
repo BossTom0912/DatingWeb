@@ -140,8 +140,19 @@ export default function PiggyBankScreen({
   onConsumeFocusedGoalRef.current = onConsumeFocusedGoal;
   const selectedGoalIdRef = useRef(selectedGoalId);
   selectedGoalIdRef.current = selectedGoalId;
+  const detailLoadSeqRef = useRef(0);
+  const detailAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    return () => {
+      detailAbortRef.current?.abort();
+      detailLoadSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    detailAbortRef.current?.abort();
+    detailLoadSeqRef.current += 1;
     setGoals([]);
     setSelectedGoalId(null);
     setSelectedGoal(null);
@@ -149,6 +160,7 @@ export default function PiggyBankScreen({
     setTxPage(1);
     setTxHasNext(false);
     setTxTotal(0);
+    setIsLoadingDetail(false);
     setError(null);
     setModalError(null);
     setSuccessNotice(null);
@@ -174,20 +186,34 @@ export default function PiggyBankScreen({
   }, [contextGeneration, selectedCoupleId, isDemoMode]);
 
   const loadGoalDetailAndTransactions = async (goalId: string, page = 1, append = false) => {
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+    const seq = ++detailLoadSeqRef.current;
     const gen = sessionManager.getGeneration();
     setIsLoadingDetail(true);
     try {
       const [detail, txPageResult] = await Promise.all([
-        piggyBankApi.getGoalById(goalId),
-        piggyBankApi.listTransactions(goalId, {
-          pageNumber: page,
-          pageSize: 15,
-          type: txTypeFilter === 'ALL' ? undefined : txTypeFilter,
-          sortBy: 'createdAt',
-          sortDirection: 'desc',
-        }),
+        piggyBankApi.getGoalById(goalId, controller.signal),
+        piggyBankApi.listTransactions(
+          goalId,
+          {
+            pageNumber: page,
+            pageSize: 15,
+            type: txTypeFilter === 'ALL' ? undefined : txTypeFilter,
+            sortBy: 'createdAt',
+            sortDirection: 'desc',
+          },
+          controller.signal,
+        ),
       ]);
-      if (gen !== sessionManager.getGeneration()) return null;
+      if (
+        controller.signal.aborted ||
+        seq !== detailLoadSeqRef.current ||
+        gen !== sessionManager.getGeneration()
+      ) {
+        return null;
+      }
       setSelectedGoal(detail);
       setSelectedGoalId(detail.id);
       setTransactions((prev) => (append ? [...prev, ...txPageResult.items] : txPageResult.items));
@@ -196,7 +222,14 @@ export default function PiggyBankScreen({
       setTxTotal(txPageResult.totalItems);
       return detail;
     } catch (err) {
-      if (isAbortError(err) || gen !== sessionManager.getGeneration()) return null;
+      if (
+        controller.signal.aborted ||
+        isAbortError(err) ||
+        seq !== detailLoadSeqRef.current ||
+        gen !== sessionManager.getGeneration()
+      ) {
+        return null;
+      }
       if (err instanceof ApiRequestError && err.status === 404) {
         setSelectedGoal(null);
         setSelectedGoalId(null);
@@ -205,7 +238,7 @@ export default function PiggyBankScreen({
       setError(formatApiErrorMessage(err, 'Không thể tải chi tiết mục tiêu Heo Đất.'));
       return null;
     } finally {
-      if (gen === sessionManager.getGeneration()) {
+      if (seq === detailLoadSeqRef.current && gen === sessionManager.getGeneration()) {
         setIsLoadingDetail(false);
       }
     }
@@ -250,6 +283,9 @@ export default function PiggyBankScreen({
   ) => {
     if (!canQueryServer) return;
     const gen = sessionManager.getGeneration();
+    detailAbortRef.current?.abort();
+    detailLoadSeqRef.current += 1;
+    setIsLoadingDetail(false);
     setIsLoadingGoals(true);
     setError(null);
     try {
@@ -267,6 +303,9 @@ export default function PiggyBankScreen({
       }
 
       if (list.length === 0) {
+        detailAbortRef.current?.abort();
+        detailLoadSeqRef.current += 1;
+        setIsLoadingDetail(false);
         setSelectedGoalId(null);
         setSelectedGoal(null);
         setTransactions([]);
@@ -274,7 +313,9 @@ export default function PiggyBankScreen({
       }
 
       const targetId =
-        selectedGoalId && list.some((g) => g.id === selectedGoalId) ? selectedGoalId : list[0].id;
+        selectedGoalIdRef.current && list.some((g) => g.id === selectedGoalIdRef.current)
+          ? selectedGoalIdRef.current
+          : list[0].id;
 
       await loadGoalDetailAndTransactions(targetId, 1, false);
     } catch (err) {
@@ -358,6 +399,11 @@ export default function PiggyBankScreen({
   useEffect(() => {
     if (!canQueryServer || !selectedGoalId) return;
     void loadGoalDetailAndTransactions(selectedGoalId, 1, false);
+    return () => {
+      detailAbortRef.current?.abort();
+      detailLoadSeqRef.current += 1;
+      setIsLoadingDetail(false);
+    };
   }, [txTypeFilter]);
 
   const canWithdrawFromCompletedGoal = (

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -55,6 +55,11 @@ export default function SupportCenterScreen({ isDemoMode, contextKey }: SupportC
 
   // Tickets state
   const [tickets, setTickets] = useState<SupportTicketSummaryResponse[]>([]);
+  const [ticketPage, setTicketPage] = useState(1);
+  const [ticketTotalPages, setTicketTotalPages] = useState(1);
+  const [ticketTotalItems, setTicketTotalItems] = useState(0);
+  const [ticketHasNextPage, setTicketHasNextPage] = useState(false);
+  const [ticketHasPreviousPage, setTicketHasPreviousPage] = useState(false);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [ticketDetail, setTicketDetail] = useState<SupportTicketDetailResponse | null>(null);
   const [isLoadingTickets, setIsLoadingTickets] = useState(false);
@@ -80,90 +85,191 @@ export default function SupportCenterScreen({ isDemoMode, contextKey }: SupportC
 
   // Reports state
   const [reports, setReports] = useState<UserReportSummaryResponse[]>([]);
+  const [reportPage, setReportPage] = useState(1);
+  const [reportTotalPages, setReportTotalPages] = useState(1);
+  const [reportTotalItems, setReportTotalItems] = useState(0);
+  const [reportHasNextPage, setReportHasNextPage] = useState(false);
+  const [reportHasPreviousPage, setReportHasPreviousPage] = useState(false);
   const [isLoadingReports, setIsLoadingReports] = useState(false);
   const [reportsError, setReportsError] = useState<string | null>(null);
 
-  const loadTickets = useCallback(async () => {
-    if (isDemoMode) return;
-    setIsLoadingTickets(true);
-    setTicketError(null);
-    try {
-      const page = await supportTicketsApi.listMy({ pageNumber: 1, pageSize: 30 });
-      setTickets(page.items);
-      if (page.items.length > 0 && !selectedTicketId) {
-        setSelectedTicketId(page.items[0].id);
-      }
-    } catch (err) {
-      if (!isAbortError(err)) {
-        setTicketError(formatApiErrorMessage(err, 'Không thể tải danh sách yêu cầu hỗ trợ.'));
-      }
-    } finally {
-      setIsLoadingTickets(false);
-    }
-  }, [isDemoMode, selectedTicketId]);
+  const selectedTicketIdRef = useRef(selectedTicketId);
+  selectedTicketIdRef.current = selectedTicketId;
+  const ticketPageRef = useRef(ticketPage);
+  ticketPageRef.current = ticketPage;
+  const reportPageRef = useRef(reportPage);
+  reportPageRef.current = reportPage;
 
-  const loadTicketDetail = useCallback(
-    async (id: string) => {
+  const ticketsLoadSeqRef = useRef(0);
+  const ticketsAbortRef = useRef<AbortController | null>(null);
+  const detailLoadSeqRef = useRef(0);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const reportsLoadSeqRef = useRef(0);
+  const reportsAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      ticketsAbortRef.current?.abort();
+      detailAbortRef.current?.abort();
+      reportsAbortRef.current?.abort();
+    };
+  }, []);
+
+  const loadTickets = useCallback(
+    async (page = ticketPageRef.current) => {
       if (isDemoMode) return;
-      setIsLoadingDetail(true);
+      ticketsAbortRef.current?.abort();
+      const controller = new AbortController();
+      ticketsAbortRef.current = controller;
+      const seq = ++ticketsLoadSeqRef.current;
+      setIsLoadingTickets(true);
       setTicketError(null);
       try {
-        const detail = await supportTicketsApi.getMyById(id);
-        setTicketDetail(detail);
-      } catch (err) {
-        if (!isAbortError(err)) {
-          setTicketError(formatApiErrorMessage(err, 'Không thể tải chi tiết yêu cầu hỗ trợ.'));
+        let targetPage = page;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const result = await supportTicketsApi.listMy(
+            { pageNumber: targetPage, pageSize: 30 },
+            controller.signal,
+          );
+          if (controller.signal.aborted || seq !== ticketsLoadSeqRef.current) return;
+          if (attempt === 0 && result.items.length === 0 && result.pageNumber > 1 && result.totalPages > 0) {
+            const fallbackPage = Math.max(1, Math.min(targetPage, result.totalPages));
+            if (fallbackPage < targetPage) {
+              targetPage = fallbackPage;
+              continue;
+            }
+          }
+          setTickets(result.items);
+          setTicketPage(result.pageNumber);
+          setTicketTotalPages(Math.max(1, result.totalPages));
+          setTicketTotalItems(result.totalItems);
+          setTicketHasNextPage(result.hasNextPage);
+          setTicketHasPreviousPage(result.hasPreviousPage);
+          setSelectedTicketId((prev) => prev ?? (result.items[0]?.id ?? null));
+          break;
         }
+      } catch (err) {
+        if (controller.signal.aborted || isAbortError(err) || seq !== ticketsLoadSeqRef.current) return;
+        setTicketError(formatApiErrorMessage(err, 'Không thể tải danh sách yêu cầu hỗ trợ.'));
       } finally {
-        setIsLoadingDetail(false);
+        if (seq === ticketsLoadSeqRef.current) {
+          setIsLoadingTickets(false);
+        }
       }
     },
     [isDemoMode],
   );
 
-  const loadReports = useCallback(async () => {
-    if (isDemoMode) return;
-    setIsLoadingReports(true);
-    setReportsError(null);
-    try {
-      const page = await reportsApi.listMy({ pageNumber: 1, pageSize: 30 });
-      setReports(page.items);
-    } catch (err) {
-      if (!isAbortError(err)) {
-        setReportsError(formatApiErrorMessage(err, 'Không thể tải danh sách báo cáo của bạn.'));
+  const loadTicketDetail = useCallback(
+    async (id: string) => {
+      if (isDemoMode) return;
+      detailAbortRef.current?.abort();
+      const controller = new AbortController();
+      detailAbortRef.current = controller;
+      const seq = ++detailLoadSeqRef.current;
+      setIsLoadingDetail(true);
+      setTicketError(null);
+      try {
+        const detail = await supportTicketsApi.getMyById(id, controller.signal);
+        if (controller.signal.aborted || seq !== detailLoadSeqRef.current) return;
+        setTicketDetail(detail);
+      } catch (err) {
+        if (controller.signal.aborted || isAbortError(err) || seq !== detailLoadSeqRef.current) return;
+        setTicketError(formatApiErrorMessage(err, 'Không thể tải chi tiết yêu cầu hỗ trợ.'));
+      } finally {
+        if (seq === detailLoadSeqRef.current) {
+          setIsLoadingDetail(false);
+        }
       }
-    } finally {
-      setIsLoadingReports(false);
-    }
-  }, [isDemoMode]);
+    },
+    [isDemoMode],
+  );
+
+  const loadReports = useCallback(
+    async (page = reportPageRef.current) => {
+      if (isDemoMode) return;
+      reportsAbortRef.current?.abort();
+      const controller = new AbortController();
+      reportsAbortRef.current = controller;
+      const seq = ++reportsLoadSeqRef.current;
+      setIsLoadingReports(true);
+      setReportsError(null);
+      try {
+        let targetPage = page;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const result = await reportsApi.listMy(
+            { pageNumber: targetPage, pageSize: 30 },
+            controller.signal,
+          );
+          if (controller.signal.aborted || seq !== reportsLoadSeqRef.current) return;
+          if (attempt === 0 && result.items.length === 0 && result.pageNumber > 1 && result.totalPages > 0) {
+            const fallbackPage = Math.max(1, Math.min(targetPage, result.totalPages));
+            if (fallbackPage < targetPage) {
+              targetPage = fallbackPage;
+              continue;
+            }
+          }
+          setReports(result.items);
+          setReportPage(result.pageNumber);
+          setReportTotalPages(Math.max(1, result.totalPages));
+          setReportTotalItems(result.totalItems);
+          setReportHasNextPage(result.hasNextPage);
+          setReportHasPreviousPage(result.hasPreviousPage);
+          break;
+        }
+      } catch (err) {
+        if (controller.signal.aborted || isAbortError(err) || seq !== reportsLoadSeqRef.current) return;
+        setReportsError(formatApiErrorMessage(err, 'Không thể tải danh sách báo cáo của bạn.'));
+      } finally {
+        if (seq === reportsLoadSeqRef.current) {
+          setIsLoadingReports(false);
+        }
+      }
+    },
+    [isDemoMode],
+  );
 
   useEffect(() => {
     if (section === 'tickets') {
-      void loadTickets();
+      reportsAbortRef.current?.abort();
+      void loadTickets(ticketPageRef.current);
     } else {
-      void loadReports();
+      ticketsAbortRef.current?.abort();
+      void loadReports(reportPageRef.current);
     }
+    return () => {
+      ticketsAbortRef.current?.abort();
+      reportsAbortRef.current?.abort();
+    };
   }, [section, loadTickets, loadReports]);
 
   useEffect(() => {
     if (selectedTicketId) {
       void loadTicketDetail(selectedTicketId);
     } else {
+      detailAbortRef.current?.abort();
+      detailLoadSeqRef.current += 1;
       setTicketDetail(null);
+      setIsLoadingDetail(false);
     }
+    return () => {
+      detailAbortRef.current?.abort();
+    };
   }, [selectedTicketId, loadTicketDetail]);
 
   useEffect(() => {
     if (isDemoMode) return;
     return realtimeClient.subscribe((event) => {
       if (event.eventType === 'SupportTicketUpdated') {
-        void loadTickets();
-        if (selectedTicketId) void loadTicketDetail(selectedTicketId);
+        void loadTickets(ticketPageRef.current);
+        if (selectedTicketIdRef.current) {
+          void loadTicketDetail(selectedTicketIdRef.current);
+        }
       } else if (event.eventType === 'ReportUpdated') {
-        void loadReports();
+        void loadReports(reportPageRef.current);
       }
     });
-  }, [isDemoMode, loadTickets, loadTicketDetail, loadReports, selectedTicketId]);
+  }, [isDemoMode, loadTickets, loadTicketDetail, loadReports]);
 
   const handleUploadAttachment = async (file: File, target: 'create' | 'reply') => {
     setIsUploadingAtt(true);
@@ -204,7 +310,7 @@ export default function SupportCenterScreen({ isDemoMode, contextKey }: SupportC
       setNewAttachmentName(null);
       setSelectedTicketId(created.id);
       setTicketDetail(created);
-      await loadTickets();
+      await loadTickets(1);
     } catch (err) {
       setTicketError(formatApiErrorMessage(err, 'Không thể tạo yêu cầu hỗ trợ.'));
     } finally {
@@ -225,7 +331,7 @@ export default function SupportCenterScreen({ isDemoMode, contextKey }: SupportC
       setReplyText('');
       setReplyAttId(null);
       setReplyAttName(null);
-      await Promise.all([loadTicketDetail(ticketDetail.id), loadTickets()]);
+      await Promise.all([loadTicketDetail(ticketDetail.id), loadTickets(ticketPageRef.current)]);
     } catch (err) {
       setTicketError(formatApiErrorMessage(err, 'Không thể gửi phản hồi.'));
     } finally {
@@ -240,7 +346,7 @@ export default function SupportCenterScreen({ isDemoMode, contextKey }: SupportC
     try {
       const closed = await supportTicketsApi.close(ticketDetail.id);
       setTicketDetail(closed);
-      await loadTickets();
+      await loadTickets(ticketPageRef.current);
     } catch (err) {
       setTicketError(formatApiErrorMessage(err, 'Không thể đóng yêu cầu hỗ trợ.'));
     } finally {
@@ -316,11 +422,11 @@ export default function SupportCenterScreen({ isDemoMode, contextKey }: SupportC
           <div className="lg:col-span-4 rounded-3xl bg-white border border-outline-variant/20 shadow-sm flex flex-col overflow-hidden">
             <div className="px-4 py-3 border-b border-outline-variant/15 flex items-center justify-between bg-surface-container-low/40">
               <span className="text-xs font-bold text-on-surface-variant uppercase tracking-wider">
-                Danh sách ({tickets.length})
+                Danh sách ({ticketTotalItems || tickets.length})
               </span>
               <button
                 type="button"
-                onClick={() => void loadTickets()}
+                onClick={() => void loadTickets(ticketPage)}
                 className="p-1.5 rounded-full text-on-surface-variant hover:bg-surface-container cursor-pointer"
                 title="Tải lại"
               >
@@ -372,6 +478,32 @@ export default function SupportCenterScreen({ isDemoMode, contextKey }: SupportC
                 })
               )}
             </div>
+
+            {(ticketTotalPages > 1 || ticketHasNextPage || ticketPage > 1) && (
+              <div className="px-4 py-2.5 border-t border-outline-variant/15 flex items-center justify-between text-xs text-on-surface-variant bg-surface-container-low/30">
+                <span>
+                  Trang {ticketPage} / {ticketTotalPages} ({ticketTotalItems})
+                </span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isLoadingTickets || (!ticketHasPreviousPage && ticketPage <= 1)}
+                    onClick={() => void loadTickets(ticketPage - 1)}
+                    className="rounded-lg border border-outline-variant/30 bg-white px-2.5 py-1 font-semibold disabled:opacity-40 cursor-pointer"
+                  >
+                    Trang trước
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isLoadingTickets || !ticketHasNextPage}
+                    onClick={() => void loadTickets(ticketPage + 1)}
+                    className="rounded-lg border border-outline-variant/30 bg-white px-2.5 py-1 font-semibold disabled:opacity-40 cursor-pointer"
+                  >
+                    Trang sau
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Ticket conversation */}
@@ -523,11 +655,11 @@ export default function SupportCenterScreen({ isDemoMode, contextKey }: SupportC
         <div className="rounded-3xl bg-white border border-outline-variant/20 shadow-sm overflow-hidden">
           <div className="px-5 py-3.5 border-b border-outline-variant/15 flex items-center justify-between bg-surface-container-low/40">
             <span className="text-xs font-bold text-on-surface-variant uppercase tracking-wider">
-              Báo cáo nội dung bạn đã gửi ({reports.length})
+              Báo cáo nội dung bạn đã gửi ({reportTotalItems || reports.length})
             </span>
             <button
               type="button"
-              onClick={() => void loadReports()}
+              onClick={() => void loadReports(reportPage)}
               className="p-1.5 rounded-full text-on-surface-variant hover:bg-surface-container cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoadingReports ? 'animate-spin' : ''}`} />
@@ -584,6 +716,32 @@ export default function SupportCenterScreen({ isDemoMode, contextKey }: SupportC
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {(reportTotalPages > 1 || reportHasNextPage || reportPage > 1) && (
+            <div className="px-5 py-3 border-t border-outline-variant/15 flex items-center justify-between text-xs text-on-surface-variant bg-surface-container-low/30">
+              <span>
+                Trang {reportPage} / {reportTotalPages} ({reportTotalItems} báo cáo)
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={isLoadingReports || (!reportHasPreviousPage && reportPage <= 1)}
+                  onClick={() => void loadReports(reportPage - 1)}
+                  className="rounded-lg border border-outline-variant/30 bg-white px-3 py-1 font-semibold disabled:opacity-40 cursor-pointer"
+                >
+                  Trang trước
+                </button>
+                <button
+                  type="button"
+                  disabled={isLoadingReports || !reportHasNextPage}
+                  onClick={() => void loadReports(reportPage + 1)}
+                  className="rounded-lg border border-outline-variant/30 bg-white px-3 py-1 font-semibold disabled:opacity-40 cursor-pointer"
+                >
+                  Trang sau
+                </button>
+              </div>
             </div>
           )}
         </div>
