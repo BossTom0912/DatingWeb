@@ -32,11 +32,11 @@ public sealed class SmtpEmailSender : IEmailSender
 
         var utcExpiresAt = UtcDateTimeHelper.NormalizeUtc(expiresAt);
         using var message = new MailMessage(
-            new MailAddress(_options.SenderEmail, _options.SenderName),
+            new MailAddress(_options.SenderEmail, _options.SenderName, Encoding.UTF8),
             new MailAddress(recipientEmail))
         {
-            Subject = "Ma xac nhan tai khoan Aura of Intimacy",
-            Body = $"Chao {displayName},\n\nMa xac nhan cua ban la: {code}\nMa het han luc {utcExpiresAt:HH:mm} UTC. Khong chia se ma nay voi bat ky ai.\n\nAura of Intimacy",
+            Subject = "Mã xác nhận tài khoản Aura of Intimacy",
+            Body = $"Chào {displayName},\n\nMã xác nhận của bạn là: {code}\nMã hết hạn lúc {utcExpiresAt:HH:mm} UTC. Không chia sẻ mã này với bất kỳ ai.\n\nAura of Intimacy",
             SubjectEncoding = Encoding.UTF8,
             BodyEncoding = Encoding.UTF8,
             IsBodyHtml = false
@@ -44,8 +44,7 @@ public sealed class SmtpEmailSender : IEmailSender
 
         await SendMailInternalAsync(
             message,
-            recipientEmail,
-            "Failed to deliver the Aura verification email through SMTP. Recipient: {RecipientEmail}",
+            "Failed to deliver the Aura verification email through SMTP.",
             cancellationToken);
     }
 
@@ -60,7 +59,7 @@ public sealed class SmtpEmailSender : IEmailSender
 
         var utcExpiresAt = UtcDateTimeHelper.NormalizeUtc(expiresAt);
         using var message = new MailMessage(
-            new MailAddress(_options.SenderEmail, _options.SenderName),
+            new MailAddress(_options.SenderEmail, _options.SenderName, Encoding.UTF8),
             new MailAddress(recipientEmail))
         {
             Subject = "Mã đặt lại mật khẩu Aura of Intimacy",
@@ -72,8 +71,7 @@ public sealed class SmtpEmailSender : IEmailSender
 
         await SendMailInternalAsync(
             message,
-            recipientEmail,
-            "Failed to deliver the Aura password reset email through SMTP. Recipient: {RecipientEmail}",
+            "Failed to deliver the Aura password reset email through SMTP.",
             cancellationToken);
     }
 
@@ -90,25 +88,40 @@ public sealed class SmtpEmailSender : IEmailSender
 
     private async Task SendMailInternalAsync(
         MailMessage message,
-        string recipientEmail,
-        string failureLogTemplate,
+        string failureLogMessage,
         CancellationToken cancellationToken)
     {
+        var timeoutSeconds = _options.SmtpTimeoutSeconds > 0 ? _options.SmtpTimeoutSeconds : 15;
         var smtpPassword = string.Concat(_options.SmtpPassword.Where(character => !char.IsWhiteSpace(character)));
         using var client = new SmtpClient(_options.SmtpHost, _options.SmtpPort)
         {
             EnableSsl = _options.UseSsl,
-            Credentials = new NetworkCredential(_options.SmtpUserName, smtpPassword)
+            Credentials = new NetworkCredential(_options.SmtpUserName, smtpPassword),
+            Timeout = timeoutSeconds * 1000
         };
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await client.SendMailAsync(message, cancellationToken);
+            await client.SendMailAsync(message, timeoutCts.Token);
+        }
+        catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogDebug(exception, "SMTP delivery was canceled by the caller.");
+            throw;
+        }
+        catch (OperationCanceledException exception)
+        {
+            var timeoutException = new TimeoutException($"SMTP delivery timed out after {timeoutSeconds}s.", exception);
+            _logger.LogError(timeoutException, failureLogMessage);
+            throw timeoutException;
         }
         catch (Exception exception)
         {
-            _logger.LogError(exception, failureLogTemplate, recipientEmail);
+            _logger.LogError(exception, failureLogMessage);
             throw;
         }
     }

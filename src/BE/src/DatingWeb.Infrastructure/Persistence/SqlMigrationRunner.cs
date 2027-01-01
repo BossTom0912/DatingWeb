@@ -254,7 +254,8 @@ public sealed class SqlMigrationRunner : ISqlMigrationRunner
             Path.Combine(scriptsRootPath, "migrations", "2026-11-29-08-g10-piggy-dateplan-sync.sql"),
             Path.Combine(scriptsRootPath, "migrations", "2026-12-05-09-security-stamp-invitation-message-dateplan-cancelled.sql"),
             Path.Combine(scriptsRootPath, "migrations", "2026-12-06-10-phase3-manager-admin-ops.sql"),
-            Path.Combine(scriptsRootPath, "migrations", "2026-12-07-11-password-reset-tokens.sql")
+            Path.Combine(scriptsRootPath, "migrations", "2026-12-07-11-password-reset-tokens.sql"),
+            Path.Combine(scriptsRootPath, "migrations", "2027-01-01-12-refresh-token-hash-index-and-report-guard.sql")
         };
 
         foreach (var patch in mandatoryPatches)

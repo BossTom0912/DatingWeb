@@ -13,6 +13,8 @@ using DatingWeb.Infrastructure.Common;
 using DatingWeb.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace DatingWeb.Infrastructure.DatePlans;
@@ -28,6 +30,7 @@ public sealed class DatePlanService : IDatePlanService
     private const int MaxChecklistTextLength = 300;
     private const int MaxDiaryContentLength = 3000;
     private const int MaxDiaryMoodLength = 30;
+    private const int MaxDiaryNotesLimit = 200;
 
     private static readonly HashSet<string> AllowedSortFields = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -50,6 +53,8 @@ public sealed class DatePlanService : IDatePlanService
     private readonly PiggyBankOptions _piggyBankOptions;
     private readonly TimeProvider _timeProvider;
     private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
+    private readonly IAppSettingReader? _appSettingReader;
+    private readonly ILogger<DatePlanService> _logger;
 
     public DatePlanService(
         DatingWebDbContext dbContext,
@@ -62,7 +67,9 @@ public sealed class DatePlanService : IDatePlanService
         IOptions<DatePlannerOptions> datePlannerOptions,
         TimeProvider timeProvider,
         IRealtimeCoupleNotifier? realtimeNotifier = null,
-        IOptions<PiggyBankOptions>? piggyBankOptions = null)
+        IOptions<PiggyBankOptions>? piggyBankOptions = null,
+        IAppSettingReader? appSettingReader = null,
+        ILogger<DatePlanService>? logger = null)
     {
         _dbContext = dbContext;
         _coupleAccessGuard = coupleAccessGuard;
@@ -75,6 +82,8 @@ public sealed class DatePlanService : IDatePlanService
         _piggyBankOptions = piggyBankOptions?.Value ?? new PiggyBankOptions();
         _timeProvider = timeProvider;
         _realtimeNotifier = realtimeNotifier;
+        _appSettingReader = appSettingReader;
+        _logger = logger ?? NullLogger<DatePlanService>.Instance;
     }
 
     public async Task<ApplicationResult<PagedResult<DatePlanSummaryResponse>>> ListAsync(
@@ -408,7 +417,7 @@ public sealed class DatePlanService : IDatePlanService
 
             return result;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<DatePlanDetailResponse>(ex);
         }
@@ -484,8 +493,8 @@ public sealed class DatePlanService : IDatePlanService
 
                 var allowExistingOverTarget = linkedGoal is not null
                     && input.BudgetAmount.HasValue
-                    && _piggyBankOptions.AllowOverTargetContribution
-                    && input.BudgetAmount.Value == linkedGoal.TargetAmount;
+                    && input.BudgetAmount.Value == linkedGoal.TargetAmount
+                    && await GetAllowOverTargetContributionAsync(ct);
 
                 if (linkedGoal is not null && input.BudgetAmount.HasValue && input.CurrencyCode is not null)
                 {
@@ -1194,6 +1203,7 @@ public sealed class DatePlanService : IDatePlanService
                             || (n.Visibility == DiaryVisibility.Private && n.UserId == userId)))
             .OrderBy(n => n.WrittenAt)
             .ThenBy(n => n.Id)
+            .Take(MaxDiaryNotesLimit)
             .ToListAsync(cancellationToken);
 
         return ApplicationResult<IReadOnlyList<DatePlanDiaryNoteResponse>>.Success(
@@ -1474,7 +1484,7 @@ public sealed class DatePlanService : IDatePlanService
 
             return result;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<T>(ex);
         }
@@ -1646,7 +1656,7 @@ public sealed class DatePlanService : IDatePlanService
 
             return txResult;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<T>(ex);
         }
@@ -2672,17 +2682,22 @@ public sealed class DatePlanService : IDatePlanService
     {
         if (transaction is not null)
         {
-            await transaction.RollbackAsync(cancellationToken);
+            await transaction.RollbackAsync(CancellationToken.None);
         }
     }
 
     private ApplicationResult<T> MapExceptionFailure<T>(Exception ex)
     {
         var status = _dbExceptionMapper.GetStatusCode(ex);
-        var error = _dbExceptionMapper.Map(ex);
+        var error = _dbExceptionMapper.Map(ex, ErrorCodes.DatePlanConcurrencyConflict);
         if (error.Code == ErrorCodes.FileAttachInvalidProvenance)
         {
             status = ApplicationResultStatus.UnprocessableEntity;
+        }
+
+        if (status == ApplicationResultStatus.InternalServerError)
+        {
+            _logger.LogError(ex, "Unexpected error in {ServiceName}.", nameof(DatePlanService));
         }
 
         return ApplicationResult<T>.Failure(status, error.Code, error.Message, error.Field);
@@ -2710,6 +2725,16 @@ public sealed class DatePlanService : IDatePlanService
             ApplicationResultStatus.NotFound,
             ErrorCodes.DatePlanDiaryNoteNotFound,
             "Date plan diary note was not found.");
+    }
+
+    private Task<bool> GetAllowOverTargetContributionAsync(CancellationToken cancellationToken)
+    {
+        return _appSettingReader is not null
+            ? _appSettingReader.GetBoolAsync(
+                AppSettingKeys.PiggyBankAllowOverTargetContribution,
+                _piggyBankOptions.AllowOverTargetContribution,
+                cancellationToken)
+            : Task.FromResult(_piggyBankOptions.AllowOverTargetContribution);
     }
 
     private static ApplicationResult<T> DiaryNoteAuthorOnlyFailure<T>()

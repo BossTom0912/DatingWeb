@@ -36,4 +36,36 @@ public class DbExceptionMapperTests
         Assert.DoesNotContain("secret", error.Message);
         Assert.DoesNotContain("SQL", error.Message);
     }
+
+    [Theory]
+    [InlineData(ErrorCodes.CoupleConcurrencyConflict)]
+    [InlineData(ErrorCodes.DatePlanConcurrencyConflict)]
+    [InlineData(ErrorCodes.FoodItemConcurrencyConflict)]
+    [InlineData(ErrorCodes.MemoryConcurrencyConflict)]
+    [InlineData(ErrorCodes.FileConcurrencyConflict)]
+    [InlineData(ErrorCodes.PiggyGoalConcurrencyConflict)]
+    public void Map_DbUpdateConcurrencyException_WithParameterizedCode_ReturnsExpectedConcurrencyCode(string expectedCode)
+    {
+        var ex = new DbUpdateConcurrencyException("Optimistic concurrency conflict");
+
+        var error = _mapper.Map(ex, expectedCode);
+        var failure = _mapper.MapFailure<object>(ex, expectedCode);
+
+        Assert.Equal(expectedCode, error.Code);
+        Assert.Equal(ApplicationResultStatus.Conflict, failure.Status);
+        Assert.Equal(expectedCode, failure.Error?.Code);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Map_DbUpdateConcurrencyException_WithBlankCode_FallsBackToPiggyGoalConcurrencyConflict(string? concurrencyCode)
+    {
+        var ex = new DbUpdateConcurrencyException("Optimistic concurrency conflict");
+
+        var error = _mapper.Map(ex, concurrencyCode);
+
+        Assert.Equal(ErrorCodes.PiggyGoalConcurrencyConflict, error.Code);
+    }
 }

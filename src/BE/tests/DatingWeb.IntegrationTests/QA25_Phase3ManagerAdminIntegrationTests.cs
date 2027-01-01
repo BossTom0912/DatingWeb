@@ -401,4 +401,339 @@ public class QA25_Phase3ManagerAdminIntegrationTests : IClassFixture<SqlServerDa
         var csv = await exportResp.Content.ReadAsStringAsync();
         Assert.Contains("Admin.User.Locked", csv);
     }
+
+    [Fact]
+    public async Task QA26_Admin_UpdateUserRoles_And_RolePermissions_WithOverlappingItems_Succeeds()
+    {
+        _fixture.AssertAvailable();
+        using var factory = new CustomWebApplicationFactory(_fixture);
+        using var client = factory.CreateClient();
+
+        var admin = await PromoteAndReloginAsync(factory, client, await RegisterAndVerifyAsync(factory, client, "p0_adm_roles"), AuthRoles.Admin);
+        var target = await RegisterAndVerifyAsync(factory, client, "p0_tgt_roles");
+
+        // 1. PUT /api/admin/users/{id}/roles with overlapping roles: ["USER"] -> ["USER", "MANAGER"] -> ["USER"]
+        using (var expandReq = Authed(
+            HttpMethod.Put,
+            $"/api/admin/users/{target.UserId}/roles",
+            admin.AccessToken,
+            new AdminUpdateUserRolesRequest([AuthRoles.User, AuthRoles.Manager])))
+        {
+            var expandResp = await client.SendAsync(expandReq);
+            Assert.Equal(HttpStatusCode.OK, expandResp.StatusCode);
+            var detail = (await expandResp.Content.ReadFromJsonAsync<ApiResponse<AdminUserDetailResponse>>())!.Data!;
+            Assert.Equal(2, detail.Roles.Count);
+            Assert.Contains(AuthRoles.User, detail.Roles);
+            Assert.Contains(AuthRoles.Manager, detail.Roles);
+        }
+
+        using (var shrinkReq = Authed(
+            HttpMethod.Put,
+            $"/api/admin/users/{target.UserId}/roles",
+            admin.AccessToken,
+            new AdminUpdateUserRolesRequest([AuthRoles.User])))
+        {
+            var shrinkResp = await client.SendAsync(shrinkReq);
+            Assert.Equal(HttpStatusCode.OK, shrinkResp.StatusCode);
+            var detail = (await shrinkResp.Content.ReadFromJsonAsync<ApiResponse<AdminUserDetailResponse>>())!.Data!;
+            Assert.Single(detail.Roles);
+            Assert.Contains(AuthRoles.User, detail.Roles);
+        }
+
+        // 2. PUT /api/admin/roles/{id}/permissions on MANAGER & ADMIN keeping existing permissions + adding/removing
+        using var matrixReq = Authed(HttpMethod.Get, "/api/admin/roles", admin.AccessToken);
+        var matrixResp = await client.SendAsync(matrixReq);
+        Assert.Equal(HttpStatusCode.OK, matrixResp.StatusCode);
+        var matrix = (await matrixResp.Content.ReadFromJsonAsync<ApiResponse<AdminRolesMatrixResponse>>())!.Data!;
+
+        var managerRole = matrix.Roles.Single(r => r.Code == AuthRoles.Manager);
+        var originalManagerPerms = managerRole.PermissionCodes.ToArray();
+        var permToAddToManager = matrix.Permissions
+            .Select(p => p.Code)
+            .First(code => !originalManagerPerms.Contains(code, StringComparer.OrdinalIgnoreCase));
+
+        using (var addMgrPermReq = Authed(
+            HttpMethod.Put,
+            $"/api/admin/roles/{managerRole.Id}/permissions",
+            admin.AccessToken,
+            new UpdateRolePermissionsRequest([.. originalManagerPerms, permToAddToManager])))
+        {
+            var addMgrPermResp = await client.SendAsync(addMgrPermReq);
+            Assert.Equal(HttpStatusCode.OK, addMgrPermResp.StatusCode);
+            var updatedMgr = (await addMgrPermResp.Content.ReadFromJsonAsync<ApiResponse<AdminRoleItemResponse>>())!.Data!;
+            Assert.Contains(permToAddToManager, updatedMgr.PermissionCodes);
+            foreach (var existing in originalManagerPerms)
+            {
+                Assert.Contains(existing, updatedMgr.PermissionCodes);
+            }
+        }
+
+        using (var restoreMgrPermReq = Authed(
+            HttpMethod.Put,
+            $"/api/admin/roles/{managerRole.Id}/permissions",
+            admin.AccessToken,
+            new UpdateRolePermissionsRequest(originalManagerPerms)))
+        {
+            var restoreMgrPermResp = await client.SendAsync(restoreMgrPermReq);
+            Assert.Equal(HttpStatusCode.OK, restoreMgrPermResp.StatusCode);
+            var restoredMgr = (await restoreMgrPermResp.Content.ReadFromJsonAsync<ApiResponse<AdminRoleItemResponse>>())!.Data!;
+            Assert.DoesNotContain(permToAddToManager, restoredMgr.PermissionCodes);
+            Assert.Equal(originalManagerPerms.OrderBy(x => x), restoredMgr.PermissionCodes.OrderBy(x => x));
+        }
+
+        var adminRole = matrix.Roles.Single(r => r.Code == AuthRoles.Admin);
+        var originalAdminPerms = adminRole.PermissionCodes.ToArray();
+        var nonRequiredAdminPerm = originalAdminPerms.First(code =>
+            string.Equals(code, AuthPolicies.CanViewAuditLogs, StringComparison.OrdinalIgnoreCase));
+        var reducedAdminPerms = originalAdminPerms
+            .Where(code => !string.Equals(code, nonRequiredAdminPerm, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        using (var removeAdmPermReq = Authed(
+            HttpMethod.Put,
+            $"/api/admin/roles/{adminRole.Id}/permissions",
+            admin.AccessToken,
+            new UpdateRolePermissionsRequest(reducedAdminPerms)))
+        {
+            var removeAdmPermResp = await client.SendAsync(removeAdmPermReq);
+            Assert.Equal(HttpStatusCode.OK, removeAdmPermResp.StatusCode);
+            var updatedAdm = (await removeAdmPermResp.Content.ReadFromJsonAsync<ApiResponse<AdminRoleItemResponse>>())!.Data!;
+            Assert.DoesNotContain(nonRequiredAdminPerm, updatedAdm.PermissionCodes);
+            Assert.Contains(AuthPolicies.CanManageUsers, updatedAdm.PermissionCodes);
+            Assert.Contains(AuthPolicies.CanManageRoles, updatedAdm.PermissionCodes);
+        }
+
+        // Actor's own permissions were reduced, so the pre-reduction JWT is immediately rejected (401).
+        using (var staleTokenReq = Authed(HttpMethod.Get, "/api/admin/roles", admin.AccessToken))
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(staleTokenReq)).StatusCode);
+        }
+
+        var reloginResp = await client.PostAsJsonAsync(
+            "/api/auth/login",
+            new LoginRequest(admin.Email, "StrongPassword@123!"));
+        Assert.Equal(HttpStatusCode.OK, reloginResp.StatusCode);
+        var refreshedAdminAuth = (await reloginResp.Content.ReadFromJsonAsync<ApiResponse<AuthTokenResponse>>())!.Data!;
+
+        using (var restoreAdmPermReq = Authed(
+            HttpMethod.Put,
+            $"/api/admin/roles/{adminRole.Id}/permissions",
+            refreshedAdminAuth.AccessToken,
+            new UpdateRolePermissionsRequest(originalAdminPerms)))
+        {
+            var restoreAdmPermResp = await client.SendAsync(restoreAdmPermReq);
+            Assert.Equal(HttpStatusCode.OK, restoreAdmPermResp.StatusCode);
+            var restoredAdm = (await restoreAdmPermResp.Content.ReadFromJsonAsync<ApiResponse<AdminRoleItemResponse>>())!.Data!;
+            Assert.Contains(nonRequiredAdminPerm, restoredAdm.PermissionCodes);
+            Assert.Equal(originalAdminPerms.OrderBy(x => x), restoredAdm.PermissionCodes.OrderBy(x => x));
+        }
+    }
+
+    [Fact]
+    public async Task QA26_Admin_UpdateSettings_InvalidInt32Values_Returns400ValidationError()
+    {
+        _fixture.AssertAvailable();
+        using var factory = new CustomWebApplicationFactory(_fixture);
+        using var client = factory.CreateClient();
+
+        var admin = await PromoteAndReloginAsync(factory, client, await RegisterAndVerifyAsync(factory, client, "p0_adm_cfg"), AuthRoles.Admin);
+
+        string[] keys = [AppSettingKeys.InvitationExpiryDays, AppSettingKeys.FileMaxUploadSizeMb];
+        string[] invalidValues = ["abc", "-5", "999999"];
+
+        foreach (var key in keys)
+        {
+            foreach (var invalidValue in invalidValues)
+            {
+                using var req = Authed(
+                    HttpMethod.Put,
+                    $"/api/admin/settings/{key}",
+                    admin.AccessToken,
+                    new UpdateAppSettingRequest(invalidValue));
+
+                var resp = await client.SendAsync(req);
+                Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);
+
+                var payload = await resp.Content.ReadFromJsonAsync<ApiResponse<AdminAppSettingResponse>>();
+                Assert.NotNull(payload);
+                Assert.False(payload!.IsSuccess);
+                Assert.Contains(payload.Errors, e => e.Code == ErrorCodes.AdminSettingInvalidValue);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task QA25_UserReport_TargetTypeUser_BolaBlocksUnrelatedUser_AndAllowsPartnerAndInvitation()
+    {
+        _fixture.AssertAvailable();
+        using var factory = new CustomWebApplicationFactory(_fixture);
+        using var client = factory.CreateClient();
+
+        var reporter = await RegisterAndVerifyAsync(factory, client, "p1_rep");
+        var partner = await RegisterAndVerifyAsync(factory, client, "p1_prt");
+        var inviter = await RegisterAndVerifyAsync(factory, client, "p1_inv");
+        var outsider = await RegisterAndVerifyAsync(factory, client, "p1_out");
+
+        // Send & reject invitation between inviter and reporter
+        using (var sendInv = Authed(
+            HttpMethod.Post,
+            "/api/couple-invitations",
+            inviter.AccessToken,
+            new SendCoupleInvitationRequest(reporter.AuraId, "Hi")))
+        {
+            var invResp = await client.SendAsync(sendInv);
+            Assert.Equal(HttpStatusCode.Created, invResp.StatusCode);
+            var inv = (await invResp.Content.ReadFromJsonAsync<ApiResponse<CoupleInvitationSummaryResponse>>())!.Data!;
+
+            using var rejectInv = Authed(HttpMethod.Post, $"/api/couple-invitations/{inv.Id}/reject", reporter.AccessToken);
+            Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(rejectInv)).StatusCode);
+        }
+
+        await PairUsersAsync(client, reporter, partner);
+
+        // Unrelated outsider cannot be reported (blocks user GUID enumeration)
+        using (var outsiderReq = Authed(HttpMethod.Post, "/api/reports", reporter.AccessToken, new CreateReportRequest("User", outsider.UserId, "HARASSMENT", "Unrelated")))
+        {
+            var resp = await client.SendAsync(outsiderReq);
+            Assert.Equal(HttpStatusCode.NotFound, resp.StatusCode);
+        }
+
+        // Invitation counterparty can be reported -> 201, duplicate open -> 409
+        using (var invReportReq = Authed(HttpMethod.Post, "/api/reports", reporter.AccessToken, new CreateReportRequest("User", inviter.UserId, "SPAM", "Unwanted invitation")))
+        {
+            Assert.Equal(HttpStatusCode.Created, (await client.SendAsync(invReportReq)).StatusCode);
+        }
+
+        using (var invDupReq = Authed(HttpMethod.Post, "/api/reports", reporter.AccessToken, new CreateReportRequest("User", inviter.UserId, "SPAM", "Duplicate")))
+        {
+            Assert.Equal(HttpStatusCode.Conflict, (await client.SendAsync(invDupReq)).StatusCode);
+        }
+
+        // Couple partner can be reported -> 201
+        using (var partnerReportReq = Authed(HttpMethod.Post, "/api/reports", reporter.AccessToken, new CreateReportRequest("User", partner.UserId, "HARASSMENT", "Partner report")))
+        {
+            Assert.Equal(HttpStatusCode.Created, (await client.SendAsync(partnerReportReq)).StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task QA25_ManagerContent_And_AdminRoles_ConcurrentDuplicateCreate_Returns409Not500()
+    {
+        _fixture.AssertAvailable();
+        using var factory = new CustomWebApplicationFactory(_fixture);
+        using var client = factory.CreateClient();
+
+        var admin = await PromoteAndReloginAsync(factory, client, await RegisterAndVerifyAsync(factory, client, "p1_adm_dup"), AuthRoles.Admin);
+        var manager = await PromoteAndReloginAsync(factory, client, await RegisterAndVerifyAsync(factory, client, "p1_mgr_dup"), AuthRoles.Manager);
+
+        var roleCode = $"CONC_{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
+        var roleTasks = Enumerable.Range(0, 4).Select(async _ =>
+        {
+            using var req = Authed(HttpMethod.Post, "/api/admin/roles", admin.AccessToken, new CreateCustomRoleRequest(roleCode, "Concurrent Role", null, []));
+            return (await client.SendAsync(req)).StatusCode;
+        });
+        var roleStatuses = await Task.WhenAll(roleTasks);
+        Assert.Equal(1, roleStatuses.Count(s => s == HttpStatusCode.Created));
+        Assert.Equal(3, roleStatuses.Count(s => s == HttpStatusCode.Conflict));
+
+        var catCode = $"CAT_{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
+        var catTasks = Enumerable.Range(0, 4).Select(async _ =>
+        {
+            using var req = Authed(HttpMethod.Post, "/api/manager/templates/food-categories", manager.AccessToken, new CreateFoodCategoryRequest(catCode, "Concurrent Cat", 1, true));
+            return (await client.SendAsync(req)).StatusCode;
+        });
+        var catStatuses = await Task.WhenAll(catTasks);
+        Assert.Equal(1, catStatuses.Count(s => s == HttpStatusCode.Created));
+        Assert.Equal(3, catStatuses.Count(s => s == HttpStatusCode.Conflict));
+
+        var msCode = $"MS_{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
+        var msTasks = Enumerable.Range(0, 4).Select(async _ =>
+        {
+            using var req = Authed(HttpMethod.Post, "/api/manager/templates/milestones", manager.AccessToken, new CreateMilestoneTemplateRequest(msCode, "Concurrent MS", 123, null, true));
+            return (await client.SendAsync(req)).StatusCode;
+        });
+        var msStatuses = await Task.WhenAll(msTasks);
+        Assert.Equal(1, msStatuses.Count(s => s == HttpStatusCode.Created));
+        Assert.Equal(3, msStatuses.Count(s => s == HttpStatusCode.Conflict));
+    }
+
+    [Fact]
+    public async Task QA26_Admin_ConcurrentLastAdminLockAndRoleUpdate_SerializedByAppLock()
+    {
+        var isolatedFixture = new SqlServerDatabaseFixture();
+        await isolatedFixture.InitializeAsync();
+        try
+        {
+            isolatedFixture.AssertAvailable();
+            using var factory = new CustomWebApplicationFactory(isolatedFixture);
+            using var client = factory.CreateClient();
+
+            var adminA = await PromoteAndReloginAsync(factory, client, await RegisterAndVerifyAsync(factory, client, "p1_adm_a"), AuthRoles.Admin);
+            var adminB = await PromoteAndReloginAsync(factory, client, await RegisterAndVerifyAsync(factory, client, "p1_adm_b"), AuthRoles.Admin);
+
+            // adminA tries to lock adminB while adminB concurrently tries to remove ADMIN role from adminA.
+            // sp_getapplock ('AdminGovernance') must serialize them so exactly one succeeds and the last active admin is protected (409).
+            var lockTask = Task.Run(async () =>
+            {
+                using var req = Authed(HttpMethod.Post, $"/api/admin/users/{adminB.UserId}/lock", adminA.AccessToken, new AdminUserReasonRequest("Concurrent lock test"));
+                return (await client.SendAsync(req)).StatusCode;
+            });
+
+            var demoteTask = Task.Run(async () =>
+            {
+                using var req = Authed(HttpMethod.Put, $"/api/admin/users/{adminA.UserId}/roles", adminB.AccessToken, new AdminUpdateUserRolesRequest([AuthRoles.User]));
+                return (await client.SendAsync(req)).StatusCode;
+            });
+
+            var results = await Task.WhenAll(lockTask, demoteTask);
+            Assert.Equal(1, results.Count(s => s == HttpStatusCode.OK));
+            Assert.Equal(1, results.Count(s => s == HttpStatusCode.Conflict));
+        }
+        finally
+        {
+            await isolatedFixture.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task QA26_Admin_UpdateRolePermissions_ConcurrentUpdates_SerializedWithout500()
+    {
+        _fixture.AssertAvailable();
+        using var factory = new CustomWebApplicationFactory(_fixture);
+        using var client = factory.CreateClient();
+
+        var admin = await PromoteAndReloginAsync(factory, client, await RegisterAndVerifyAsync(factory, client, "p1_adm_perm_race"), AuthRoles.Admin);
+        var roleCode = $"RACE_{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
+
+        using var createReq = Authed(
+            HttpMethod.Post,
+            "/api/admin/roles",
+            admin.AccessToken,
+            new CreateCustomRoleRequest(roleCode, "Race Test Role", null, [AuthPolicies.CanViewAuditLogs]));
+        var createResp = await client.SendAsync(createReq);
+        Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
+        var role = (await createResp.Content.ReadFromJsonAsync<ApiResponse<AdminRoleItemResponse>>())!.Data!;
+
+        var permissionSets = new[]
+        {
+            new[] { AuthPolicies.CanViewAuditLogs, AuthPolicies.CanManageSystemSettings },
+            new[] { AuthPolicies.CanViewAuditLogs, AuthPolicies.CanManageSupportTickets },
+            new[] { AuthPolicies.CanManageSystemSettings, AuthPolicies.CanManageSupportTickets },
+            new[] { AuthPolicies.CanViewAuditLogs }
+        };
+
+        var tasks = permissionSets.Select(async perms =>
+        {
+            using var req = Authed(
+                HttpMethod.Put,
+                $"/api/admin/roles/{role.Id}/permissions",
+                admin.AccessToken,
+                new UpdateRolePermissionsRequest(perms));
+            return (await client.SendAsync(req)).StatusCode;
+        });
+
+        var statuses = await Task.WhenAll(tasks);
+        Assert.All(statuses, status => Assert.True(status is HttpStatusCode.OK or HttpStatusCode.Conflict, $"Unexpected status: {status}"));
+        Assert.Contains(HttpStatusCode.OK, statuses);
+    }
 }

@@ -35,10 +35,10 @@ public class QA28_ProductionMigratorIntegrationTests : IClassFixture<SqlServerDa
             Assert.False(result.SchemaVersionsTableExists);
             Assert.False(result.LegacySchemaWithoutVersionTable);
             Assert.Empty(result.AppliedScripts);
-            Assert.Equal(14, result.PendingScripts.Count);
+            Assert.Equal(15, result.PendingScripts.Count);
             Assert.True(result.HasPendingMigrations);
             Assert.Equal("DB_DATINGWEB_V1.sql", result.PendingScripts[0]);
-            Assert.Equal("migrations/2026-12-07-11-password-reset-tokens.sql", result.PendingScripts[^1]);
+            Assert.Equal("migrations/2027-01-01-12-refresh-token-hash-index-and-report-guard.sql", result.PendingScripts[^1]);
 
             Assert.False(await DatabaseExistsAsync(targetDb));
         }
@@ -67,7 +67,7 @@ public class QA28_ProductionMigratorIntegrationTests : IClassFixture<SqlServerDa
             Assert.False(result.SchemaVersionsTableExists);
             Assert.False(result.LegacySchemaWithoutVersionTable);
             Assert.Empty(result.AppliedScripts);
-            Assert.Equal(14, result.PendingScripts.Count);
+            Assert.Equal(15, result.PendingScripts.Count);
 
             Assert.False(await TableExistsAsync(targetConn, "app", "SchemaVersions"));
             Assert.False(await SchemaExistsAsync(targetConn, "app"));
@@ -110,7 +110,7 @@ public class QA28_ProductionMigratorIntegrationTests : IClassFixture<SqlServerDa
             Assert.False(check.SchemaVersionsTableExists);
             Assert.True(check.LegacySchemaWithoutVersionTable);
             Assert.Empty(check.AppliedScripts);
-            Assert.Equal(13, check.PendingScripts.Count);
+            Assert.Equal(14, check.PendingScripts.Count);
             Assert.DoesNotContain("DB_DATINGWEB_V1.sql", check.PendingScripts, StringComparer.OrdinalIgnoreCase);
 
             // Check must not have created app.SchemaVersions
@@ -163,28 +163,28 @@ public class QA28_ProductionMigratorIntegrationTests : IClassFixture<SqlServerDa
             Assert.Equal(targetDb, firstApply.DatabaseName);
             Assert.True(firstApply.DatabaseCreated);
             Assert.Empty(firstApply.AlreadyAppliedScripts);
-            Assert.Equal(14, firstApply.NewlyAppliedScripts.Count);
+            Assert.Equal(15, firstApply.NewlyAppliedScripts.Count);
             Assert.Equal("DB_DATINGWEB_V1.sql", firstApply.NewlyAppliedScripts[0]);
-            Assert.Equal("migrations/2026-12-07-11-password-reset-tokens.sql", firstApply.NewlyAppliedScripts[^1]);
+            Assert.Equal("migrations/2027-01-01-12-refresh-token-hash-index-and-report-guard.sql", firstApply.NewlyAppliedScripts[^1]);
 
             Assert.True(await TableExistsAsync(targetConn, "app", "Users"));
             Assert.True(await TableExistsAsync(targetConn, "app", "PasswordResetTokens"));
-            Assert.Equal(14, await CountSchemaVersionsAsync(targetConn));
+            Assert.Equal(15, await CountSchemaVersionsAsync(targetConn));
 
-            // 2. Check mode after apply -> 14 applied, 0 pending
+            // 2. Check mode after apply -> 15 applied, 0 pending
             var checkAfter = await service.CheckAsync(targetConn, _scriptsPath);
             Assert.True(checkAfter.DatabaseExists);
             Assert.True(checkAfter.SchemaVersionsTableExists);
             Assert.False(checkAfter.HasPendingMigrations);
-            Assert.Equal(14, checkAfter.AppliedScripts.Count);
+            Assert.Equal(15, checkAfter.AppliedScripts.Count);
             Assert.Empty(checkAfter.PendingScripts);
 
-            // 3. Second apply -> idempotent (0 newly applied, 14 already applied)
+            // 3. Second apply -> idempotent (0 newly applied, 15 already applied)
             var secondApply = await service.ApplyAsync(targetConn, _scriptsPath, createDatabaseIfMissing: false);
             Assert.False(secondApply.DatabaseCreated);
-            Assert.Equal(14, secondApply.AlreadyAppliedScripts.Count);
+            Assert.Equal(15, secondApply.AlreadyAppliedScripts.Count);
             Assert.Empty(secondApply.NewlyAppliedScripts);
-            Assert.Equal(14, await CountSchemaVersionsAsync(targetConn));
+            Assert.Equal(15, await CountSchemaVersionsAsync(targetConn));
 
             // 4. Logs never leak connection string
             Assert.NotEmpty(logs);
@@ -230,12 +230,12 @@ public class QA28_ProductionMigratorIntegrationTests : IClassFixture<SqlServerDa
 
             var results = await Task.WhenAll(task1, task2);
 
-            // Exactly one runner should have applied all 14 scripts; the second should see all 14 already applied
+            // Exactly one runner should have applied all 15 scripts; the second should see all 15 already applied
             var totalNewlyApplied = results[0].NewlyAppliedScripts.Count + results[1].NewlyAppliedScripts.Count;
-            Assert.Equal(14, totalNewlyApplied);
-            Assert.Contains(results, r => r.NewlyAppliedScripts.Count == 14 && r.AlreadyAppliedScripts.Count == 0);
-            Assert.Contains(results, r => r.NewlyAppliedScripts.Count == 0 && r.AlreadyAppliedScripts.Count == 14);
-            Assert.Equal(14, await CountSchemaVersionsAsync(targetConn));
+            Assert.Equal(15, totalNewlyApplied);
+            Assert.Contains(results, r => r.NewlyAppliedScripts.Count == 15 && r.AlreadyAppliedScripts.Count == 0);
+            Assert.Contains(results, r => r.NewlyAppliedScripts.Count == 0 && r.AlreadyAppliedScripts.Count == 15);
+            Assert.Equal(15, await CountSchemaVersionsAsync(targetConn));
         }
         finally
         {
@@ -307,10 +307,10 @@ public class QA28_ProductionMigratorIntegrationTests : IClassFixture<SqlServerDa
 
         try
         {
-            // 1. Apply valid V1..11 first
+            // 1. Apply valid V1..12 first
             var service = new ProductionSqlMigrationService();
             var baselineApply = await service.ApplyAsync(targetConn, _scriptsPath, createDatabaseIfMissing: true);
-            Assert.Equal(14, baselineApply.NewlyAppliedScripts.Count);
+            Assert.Equal(15, baselineApply.NewlyAppliedScripts.Count);
 
             // 2. Copy all real SQL scripts into temp directory and append a script that fails in batch 2
             CopySqlScriptsTree(_scriptsPath, tempScriptsDir);
@@ -339,7 +339,7 @@ GO
             // 4. Verify complete rollback of batch 1 DDL & DML and NO entry in app.SchemaVersions
             Assert.False(await TableExistsAsync(targetConn, "app", "RollbackProbe"));
             Assert.Equal(0, await CountFoodCategoryByCodeAsync(targetConn, markerCode));
-            Assert.Equal(14, await CountSchemaVersionsAsync(targetConn));
+            Assert.Equal(15, await CountSchemaVersionsAsync(targetConn));
             Assert.False(await SchemaVersionExistsAsync(targetConn, failingScriptName));
         }
         finally

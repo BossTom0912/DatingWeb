@@ -8,6 +8,7 @@ public static class RateLimitingPolicies
     public const string AuthOtp = "auth-otp";
     public const string AuraLookup = "aura-lookup";
     public const string FileUpload = "file-upload";
+    public const string CoupleInvitations = "couple-invitations";
 }
 
 public sealed class RateLimitPolicyRuleOptions
@@ -45,6 +46,12 @@ public sealed class RateLimitingOptions
         PermitLimit = 20,
         WindowSeconds = 60
     };
+
+    public RateLimitPolicyRuleOptions CoupleInvitations { get; set; } = new()
+    {
+        PermitLimit = 10,
+        WindowSeconds = 3600
+    };
 }
 
 public sealed class RateLimitingOptionsValidator : IValidateOptions<RateLimitingOptions>
@@ -57,6 +64,7 @@ public sealed class RateLimitingOptionsValidator : IValidateOptions<RateLimiting
         ValidatePolicy("AuthOtp", options.AuthOtp, failures);
         ValidatePolicy("AuraLookup", options.AuraLookup, failures);
         ValidatePolicy("FileUpload", options.FileUpload, failures);
+        ValidatePolicy("CoupleInvitations", options.CoupleInvitations, failures);
 
         return failures.Count > 0
             ? ValidateOptionsResult.Fail(failures)

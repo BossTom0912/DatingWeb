@@ -8,6 +8,8 @@ using DatingWeb.Domain.Enums;
 using DatingWeb.Infrastructure.Common;
 using DatingWeb.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DatingWeb.Infrastructure.Food;
 
@@ -16,6 +18,7 @@ public sealed class FoodService : IFoodService
     private const int MaxFoodNameLength = 150;
     private const int MaxFoodColorLength = 20;
     private const int MaxSpinNoteLength = 500;
+    private const int MaxListItemsLimit = 200;
     private const string SpinOperationName = "FoodRoulette.Spin";
 
     private static readonly JsonSerializerOptions WebJsonOptions = new(JsonSerializerDefaults.Web);
@@ -43,6 +46,7 @@ public sealed class FoodService : IFoodService
     private readonly IFoodRouletteRandomizer _randomizer;
     private readonly PagingOptions _pagingOptions;
     private readonly TimeProvider _timeProvider;
+    private readonly ILogger<FoodService> _logger;
 
     public FoodService(
         DatingWebDbContext dbContext,
@@ -53,7 +57,8 @@ public sealed class FoodService : IFoodService
         IDbExceptionMapper dbExceptionMapper,
         IFoodRouletteRandomizer randomizer,
         PagingOptions pagingOptions,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        ILogger<FoodService>? logger = null)
     {
         _dbContext = dbContext;
         _coupleAccessGuard = coupleAccessGuard;
@@ -64,6 +69,7 @@ public sealed class FoodService : IFoodService
         _randomizer = randomizer;
         _pagingOptions = pagingOptions;
         _timeProvider = timeProvider;
+        _logger = logger ?? NullLogger<FoodService>.Instance;
     }
 
     public async Task<ApplicationResult<IReadOnlyList<FoodCategoryResponse>>> GetCategoriesAsync(
@@ -164,7 +170,9 @@ public sealed class FoodService : IFoodService
         var ascending = string.Equals(sortDirection, "asc", StringComparison.OrdinalIgnoreCase);
         itemsQuery = ApplyFoodItemSorting(itemsQuery, sortBy, ascending);
 
-        var items = await itemsQuery.ToListAsync(cancellationToken);
+        var items = await itemsQuery
+            .Take(MaxListItemsLimit)
+            .ToListAsync(cancellationToken);
         var categoriesById = await LoadCategoriesMapAsync(items.Select(i => i.CategoryId), cancellationToken);
 
         var response = items.Select(item => ToFoodItemResponse(item, categoriesById)).ToArray();
@@ -278,7 +286,7 @@ public sealed class FoodService : IFoodService
                 },
                 cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<FoodItemResponse>(ex);
         }
@@ -426,7 +434,7 @@ public sealed class FoodService : IFoodService
                 },
                 cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<FoodItemResponse>(ex);
         }
@@ -503,7 +511,7 @@ public sealed class FoodService : IFoodService
                 },
                 cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<bool>(ex);
         }
@@ -780,7 +788,7 @@ public sealed class FoodService : IFoodService
                 },
                 cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<FoodRouletteSpinOutcome>(ex);
         }
@@ -1078,7 +1086,13 @@ public sealed class FoodService : IFoodService
     private ApplicationResult<T> MapExceptionFailure<T>(Exception ex)
     {
         var status = _dbExceptionMapper.GetStatusCode(ex);
-        var error = _dbExceptionMapper.Map(ex);
+        var error = _dbExceptionMapper.Map(ex, ErrorCodes.FoodItemConcurrencyConflict);
+
+        if (status == ApplicationResultStatus.InternalServerError)
+        {
+            _logger.LogError(ex, "Unexpected error in {ServiceName}.", nameof(FoodService));
+        }
+
         return ApplicationResult<T>.Failure(status, error.Code, error.Message, error.Field);
     }
 

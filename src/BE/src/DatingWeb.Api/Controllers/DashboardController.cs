@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace DatingWeb.Api.Controllers;
 
 [ApiController]
-[Authorize]
+[Authorize(Policy = AuthPolicies.CanUseUserApp)]
 [Route("api/dashboard")]
 public sealed class DashboardController : ApiControllerBase
 {

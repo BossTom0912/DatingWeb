@@ -8,6 +8,15 @@ coverage
 .git
 .gitignore
 .DS_Store
+Thumbs.db
+
+# E2E and Playwright artifacts
+e2e
+playwright.config.ts
+playwright-report
+test-results
+.playwright
+blob-report
 
 # Environment files (prevent baking local VITE_API_BASE_URL into image)
 .env*

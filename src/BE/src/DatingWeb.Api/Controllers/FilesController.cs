@@ -14,15 +14,28 @@ namespace DatingWeb.Api.Controllers;
 [Route("api/files")]
 public sealed class FilesController : ApiControllerBase
 {
+    private static readonly IReadOnlyDictionary<FilePurpose, string[]> PurposePolicies =
+        new Dictionary<FilePurpose, string[]>
+        {
+            [FilePurpose.Avatar] = [AuthPolicies.CanManageOwnProfile],
+            [FilePurpose.MemoryImage] = [AuthPolicies.CanManageOwnMemories],
+            [FilePurpose.DatePlanCover] = [AuthPolicies.CanManageOwnDatePlans],
+            [FilePurpose.CoupleHeroBackground] = [AuthPolicies.CanManageOwnCouple],
+            [FilePurpose.SupportAttachment] = [AuthPolicies.CanCreateSupportTicket, AuthPolicies.CanManageSupportTickets]
+        };
+
     private readonly ICurrentUserService _currentUserService;
     private readonly IFileApplicationService _fileApplicationService;
+    private readonly IAuthorizationService? _authorizationService;
 
     public FilesController(
         ICurrentUserService currentUserService,
-        IFileApplicationService fileApplicationService)
+        IFileApplicationService fileApplicationService,
+        IAuthorizationService? authorizationService = null)
     {
         _currentUserService = currentUserService;
         _fileApplicationService = fileApplicationService;
+        _authorizationService = authorizationService;
     }
 
     [EnableRateLimiting(RateLimitingPolicies.FileUpload)]
@@ -31,6 +44,7 @@ public sealed class FilesController : ApiControllerBase
     [ProducesResponseType(typeof(ApiResponse<UploadedFileDto>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<UploadedFileDto>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<UploadedFileDto>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiResponse<UploadedFileDto>), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status429TooManyRequests)]
     [ProducesResponseType(typeof(ApiResponse<UploadedFileDto>), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<ApiResponse<UploadedFileDto>>> Upload(
@@ -44,6 +58,34 @@ public sealed class FilesController : ApiControllerBase
                 "Access token is invalid.");
         }
 
+        if (string.IsNullOrWhiteSpace(request.Purpose))
+        {
+            return ToActionResult(ApplicationResult<UploadedFileDto>.Failure(
+                ApplicationResultStatus.ValidationError,
+                ErrorCodes.ValidationRequired,
+                "File purpose is required.",
+                "purpose"));
+        }
+
+        if (!TryParsePurpose(request.Purpose, out var parsedPurpose))
+        {
+            return ToActionResult(ApplicationResult<UploadedFileDto>.Failure(
+                ApplicationResultStatus.ValidationError,
+                ErrorCodes.ValidationInvalidFormat,
+                "Purpose must be Avatar, MemoryImage, DatePlanCover, CoupleHeroBackground, or SupportAttachment.",
+                "purpose"));
+        }
+
+        if (!await IsAuthorizedForPurposeAsync(parsedPurpose))
+        {
+            const string message = "You do not have permission to upload files for this purpose.";
+            return StatusCode(
+                StatusCodes.Status403Forbidden,
+                ApiResponse<UploadedFileDto>.Failure(
+                    message,
+                    [new ApiError(ErrorCodes.AuthPermissionRequired, message)]));
+        }
+
         var file = request.File;
         await using var contentStream = file?.OpenReadStream();
         var result = await _fileApplicationService.UploadAsync(
@@ -55,6 +97,68 @@ public sealed class FilesController : ApiControllerBase
             cancellationToken);
 
         return ToActionResult(result);
+    }
+
+    private async Task<bool> IsAuthorizedForPurposeAsync(FilePurpose purpose)
+    {
+        if (!PurposePolicies.TryGetValue(purpose, out var requiredPolicies) || requiredPolicies.Length == 0)
+        {
+            return false;
+        }
+
+        if (_authorizationService is not null && User is not null)
+        {
+            foreach (var policy in requiredPolicies)
+            {
+                var authResult = await _authorizationService.AuthorizeAsync(User, policy);
+                if (authResult.Succeeded)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return requiredPolicies.Any(policy =>
+            _currentUserService.Permissions.Contains(policy, StringComparer.Ordinal));
+    }
+
+    private static bool TryParsePurpose(string rawPurpose, out FilePurpose purpose)
+    {
+        purpose = default;
+        var trimmed = rawPurpose.Trim();
+        if (string.Equals(trimmed, nameof(FilePurpose.Avatar), StringComparison.OrdinalIgnoreCase))
+        {
+            purpose = FilePurpose.Avatar;
+            return true;
+        }
+
+        if (string.Equals(trimmed, nameof(FilePurpose.MemoryImage), StringComparison.OrdinalIgnoreCase))
+        {
+            purpose = FilePurpose.MemoryImage;
+            return true;
+        }
+
+        if (string.Equals(trimmed, nameof(FilePurpose.DatePlanCover), StringComparison.OrdinalIgnoreCase))
+        {
+            purpose = FilePurpose.DatePlanCover;
+            return true;
+        }
+
+        if (string.Equals(trimmed, nameof(FilePurpose.CoupleHeroBackground), StringComparison.OrdinalIgnoreCase))
+        {
+            purpose = FilePurpose.CoupleHeroBackground;
+            return true;
+        }
+
+        if (string.Equals(trimmed, nameof(FilePurpose.SupportAttachment), StringComparison.OrdinalIgnoreCase))
+        {
+            purpose = FilePurpose.SupportAttachment;
+            return true;
+        }
+
+        return false;
     }
 
     [HttpGet("{id:guid}/content")]

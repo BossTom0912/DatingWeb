@@ -1,3 +1,4 @@
+using System.Data;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -12,6 +13,7 @@ using DatingWeb.Domain.Enums;
 using DatingWeb.Infrastructure.Common;
 using DatingWeb.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace DatingWeb.Infrastructure.Admin;
 
@@ -49,6 +51,8 @@ public sealed class AdminService : IAdminService
     private readonly IAuraIdGenerator _auraIdGenerator;
     private readonly IAppSettingReader _appSettingReader;
     private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
+    private readonly ITransactionLockHelper _transactionLockHelper;
+    private readonly IDbExceptionMapper _dbExceptionMapper;
 
     public AdminService(
         DatingWebDbContext dbContext,
@@ -59,7 +63,9 @@ public sealed class AdminService : IAdminService
         IUserSessionSecurityValidator sessionSecurityValidator,
         IAuraIdGenerator auraIdGenerator,
         IAppSettingReader appSettingReader,
-        IRealtimeCoupleNotifier? realtimeNotifier = null)
+        IRealtimeCoupleNotifier? realtimeNotifier = null,
+        ITransactionLockHelper? transactionLockHelper = null,
+        IDbExceptionMapper? dbExceptionMapper = null)
     {
         _dbContext = dbContext;
         _pagingOptions = pagingOptions;
@@ -70,6 +76,8 @@ public sealed class AdminService : IAdminService
         _auraIdGenerator = auraIdGenerator;
         _appSettingReader = appSettingReader;
         _realtimeNotifier = realtimeNotifier;
+        _transactionLockHelper = transactionLockHelper ?? new TransactionLockHelper(dbContext);
+        _dbExceptionMapper = dbExceptionMapper ?? new DbExceptionMapper();
     }
 
     public async Task<ApplicationResult<AdminOverviewResponse>> GetOverviewAsync(CancellationToken cancellationToken = default)
@@ -296,54 +304,76 @@ public sealed class AdminService : IAdminService
                 "reason");
         }
 
-        var user = await _dbContext.Users.FirstOrDefaultAsync(u => u.Id == targetUserId, cancellationToken);
-        if (user is null)
+        User? user;
+        await using var transaction = _dbContext.Database.IsRelational()
+            ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+
+        try
         {
-            return ApplicationResult<AdminUserDetailResponse>.Failure(
-                ApplicationResultStatus.NotFound,
-                ErrorCodes.UserNotFound,
-                "User was not found.");
-        }
+            await AcquireAdminGovernanceLockAsync(cancellationToken);
 
-        if (user.IsDeleted || user.Status == UserStatus.Deleted)
-        {
-            return ApplicationResult<AdminUserDetailResponse>.Failure(
-                ApplicationResultStatus.Conflict,
-                ErrorCodes.UserInvalidStatus,
-                "Cannot lock a deleted user account.");
-        }
-
-        if (await IsLastActiveAdminAsync(targetUserId, cancellationToken))
-        {
-            return ApplicationResult<AdminUserDetailResponse>.Failure(
-                ApplicationResultStatus.Conflict,
-                ErrorCodes.AdminLastAdminProtected,
-                "Cannot lock the last active system administrator.");
-        }
-
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var oldStatus = user.Status.ToString();
-        user.Lock(reason, adminUserId, now);
-
-        var revokedCount = await RevokeAllRefreshTokensAsync(targetUserId, now, cancellationToken);
-        var cancelledInvites = await CancelPendingInvitationsAsync(targetUserId, now, cancellationToken);
-
-        _auditWriter.Stage(
-            adminUserId,
-            "Admin.User.Locked",
-            "User",
-            user.Id,
-            JsonSerializer.Serialize(new { Status = oldStatus }),
-            JsonSerializer.Serialize(new
+            user = await _dbContext.Users.FirstOrDefaultAsync(u => u.Id == targetUserId, cancellationToken);
+            if (user is null)
             {
-                Status = user.Status.ToString(),
-                Reason = reason,
-                RevokedRefreshTokens = revokedCount,
-                CancelledPendingInvitations = cancelledInvites
-            }),
-            eventId: Guid.NewGuid());
+                await RollbackTransactionAsync(transaction);
+                return ApplicationResult<AdminUserDetailResponse>.Failure(
+                    ApplicationResultStatus.NotFound,
+                    ErrorCodes.UserNotFound,
+                    "User was not found.");
+            }
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+            if (user.IsDeleted || user.Status == UserStatus.Deleted)
+            {
+                await RollbackTransactionAsync(transaction);
+                return ApplicationResult<AdminUserDetailResponse>.Failure(
+                    ApplicationResultStatus.Conflict,
+                    ErrorCodes.UserInvalidStatus,
+                    "Cannot lock a deleted user account.");
+            }
+
+            if (await IsLastActiveAdminAsync(targetUserId, cancellationToken))
+            {
+                await RollbackTransactionAsync(transaction);
+                return ApplicationResult<AdminUserDetailResponse>.Failure(
+                    ApplicationResultStatus.Conflict,
+                    ErrorCodes.AdminLastAdminProtected,
+                    "Cannot lock the last active system administrator.");
+            }
+
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+            var oldStatus = user.Status.ToString();
+            user.Lock(reason, adminUserId, now);
+
+            var revokedCount = await RevokeAllRefreshTokensAsync(targetUserId, now, cancellationToken);
+            var cancelledInvites = await CancelPendingInvitationsAsync(targetUserId, now, cancellationToken);
+
+            _auditWriter.Stage(
+                adminUserId,
+                "Admin.User.Locked",
+                "User",
+                user.Id,
+                JsonSerializer.Serialize(new { Status = oldStatus }),
+                JsonSerializer.Serialize(new
+                {
+                    Status = user.Status.ToString(),
+                    Reason = reason,
+                    RevokedRefreshTokens = revokedCount,
+                    CancelledPendingInvitations = cancelledInvites
+                }),
+                eventId: Guid.NewGuid());
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+        }
+        catch
+        {
+            await RollbackTransactionAsync(transaction);
+            throw;
+        }
 
         _sessionSecurityValidator.InvalidateUser(targetUserId);
         await _realtimeNotifier.NotifyEventsAsync(
@@ -462,117 +492,153 @@ public sealed class AdminService : IAdminService
                 "reason");
         }
 
-        var user = await _dbContext.Users.FirstOrDefaultAsync(u => u.Id == targetUserId, cancellationToken);
-        if (user is null)
-        {
-            return ApplicationResult<AdminUserDetailResponse>.Failure(
-                ApplicationResultStatus.NotFound,
-                ErrorCodes.UserNotFound,
-                "User was not found.");
-        }
-
-        if (user.IsDeleted || user.Status == UserStatus.Deleted)
-        {
-            var alreadyDeleted = await BuildUserDetailAsync(user, cancellationToken);
-            return ApplicationResult<AdminUserDetailResponse>.Success(alreadyDeleted);
-        }
-
-        if (await IsLastActiveAdminAsync(targetUserId, cancellationToken))
-        {
-            return ApplicationResult<AdminUserDetailResponse>.Failure(
-                ApplicationResultStatus.Conflict,
-                ErrorCodes.AdminLastAdminProtected,
-                "Cannot delete the last active system administrator.");
-        }
-
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var oldStatus = user.Status.ToString();
-        var eventId = Guid.NewGuid();
-
-        user.SoftDeleteByAdmin(reason, adminUserId, now);
-        var revokedCount = await RevokeAllRefreshTokensAsync(targetUserId, now, cancellationToken);
-        var cancelledInvites = await CancelPendingInvitationsAsync(targetUserId, now, cancellationToken);
-
-        // If target user belongs to an Active Couple, atomically disconnect the couple and notify the partner.
         Guid? disconnectedCoupleId = null;
         Guid? partnerUserId = null;
+        User? user;
 
-        var activeMembership = await (
-            from cm in _dbContext.CoupleMembers
-            join c in _dbContext.Couples on cm.CoupleId equals c.Id
-            where cm.UserId == targetUserId
-                && cm.Status == CoupleMemberStatus.Active
-                && c.Status == CoupleStatus.Active
-                && !c.IsDeleted
-            select new { Couple = c, Member = cm })
-            .FirstOrDefaultAsync(cancellationToken);
+        await using var transaction = _dbContext.Database.IsRelational()
+            ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
 
-        if (activeMembership is not null)
+        try
         {
-            disconnectedCoupleId = activeMembership.Couple.Id;
-            activeMembership.Couple.Disconnect(now);
+            await AcquireAdminGovernanceLockAsync(cancellationToken);
 
-            var allMembers = await _dbContext.CoupleMembers
-                .Where(m => m.CoupleId == activeMembership.Couple.Id && m.Status == CoupleMemberStatus.Active)
-                .ToListAsync(cancellationToken);
-
-            foreach (var m in allMembers)
+            user = await _dbContext.Users.FirstOrDefaultAsync(u => u.Id == targetUserId, cancellationToken);
+            if (user is null)
             {
-                m.Leave(now);
-                if (m.UserId != targetUserId)
+                await RollbackTransactionAsync(transaction);
+                return ApplicationResult<AdminUserDetailResponse>.Failure(
+                    ApplicationResultStatus.NotFound,
+                    ErrorCodes.UserNotFound,
+                    "User was not found.");
+            }
+
+            if (user.IsDeleted || user.Status == UserStatus.Deleted)
+            {
+                await RollbackTransactionAsync(transaction);
+                var alreadyDeleted = await BuildUserDetailAsync(user, cancellationToken);
+                return ApplicationResult<AdminUserDetailResponse>.Success(alreadyDeleted);
+            }
+
+            if (await IsLastActiveAdminAsync(targetUserId, cancellationToken))
+            {
+                await RollbackTransactionAsync(transaction);
+                return ApplicationResult<AdminUserDetailResponse>.Failure(
+                    ApplicationResultStatus.Conflict,
+                    ErrorCodes.AdminLastAdminProtected,
+                    "Cannot delete the last active system administrator.");
+            }
+
+            // Look up active couple minimally (AsNoTracking) before locking app.Couples, then re-read under lock.
+            var activeCoupleId = await (
+                from cm in _dbContext.CoupleMembers.AsNoTracking()
+                join c in _dbContext.Couples.AsNoTracking() on cm.CoupleId equals c.Id
+                where cm.UserId == targetUserId
+                    && cm.Status == CoupleMemberStatus.Active
+                    && c.Status == CoupleStatus.Active
+                    && !c.IsDeleted
+                select (Guid?)c.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (activeCoupleId.HasValue)
+            {
+                await _transactionLockHelper.AcquireCoupleLockAsync(activeCoupleId.Value, cancellationToken);
+            }
+
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+            var oldStatus = user.Status.ToString();
+            var eventId = Guid.NewGuid();
+
+            user.SoftDeleteByAdmin(reason, adminUserId, now);
+            var revokedCount = await RevokeAllRefreshTokensAsync(targetUserId, now, cancellationToken);
+            var cancelledInvites = await CancelPendingInvitationsAsync(targetUserId, now, cancellationToken);
+
+            // If target user belongs to an Active Couple, atomically disconnect the couple and notify the partner.
+            if (activeCoupleId.HasValue)
+            {
+                var couple = await _dbContext.Couples
+                    .FirstOrDefaultAsync(
+                        c => c.Id == activeCoupleId.Value && c.Status == CoupleStatus.Active && !c.IsDeleted,
+                        cancellationToken);
+
+                if (couple is not null)
                 {
-                    partnerUserId = m.UserId;
+                    disconnectedCoupleId = couple.Id;
+                    couple.Disconnect(now);
+
+                    var allMembers = await _dbContext.CoupleMembers
+                        .Where(m => m.CoupleId == couple.Id && m.Status == CoupleMemberStatus.Active)
+                        .ToListAsync(cancellationToken);
+
+                    foreach (var m in allMembers)
+                    {
+                        m.Leave(now);
+                        if (m.UserId != targetUserId)
+                        {
+                            partnerUserId = m.UserId;
+                        }
+                    }
+
+                    var pendingHeroSyncs = await _dbContext.CoupleHeroSyncRequests
+                        .Where(sr => sr.CoupleId == couple.Id && sr.Status == CoupleHeroSyncRequestStatus.Pending)
+                        .ToListAsync(cancellationToken);
+                    foreach (var sr in pendingHeroSyncs)
+                    {
+                        sr.Supersede(now);
+                    }
+
+                    var pendingDisconnections = await _dbContext.CoupleDisconnectionRequests
+                        .Where(dr => dr.CoupleId == couple.Id
+                            && (dr.Status == CoupleDisconnectionRequestStatus.PendingPartnerApproval
+                                || dr.Status == CoupleDisconnectionRequestStatus.PendingAdminReview))
+                        .ToListAsync(cancellationToken);
+                    foreach (var dr in pendingDisconnections)
+                    {
+                        dr.Expire(now);
+                    }
+
+                    if (partnerUserId.HasValue)
+                    {
+                        _notificationWriter.StageSingle(
+                            partnerUserId.Value,
+                            GovernanceNotificationType,
+                            "Kết nối cặp đôi đã kết thúc",
+                            "Tài khoản đối tác của bạn đã bị quản trị viên vô hiệu hóa. Không gian cặp đôi đã chuyển sang chế độ lưu trữ chỉ đọc.",
+                            JsonSerializer.Serialize(new { coupleId = couple.Id, reason = "PartnerAccountDeleted" }),
+                            eventId);
+                    }
                 }
             }
 
-            var pendingHeroSyncs = await _dbContext.CoupleHeroSyncRequests
-                .Where(sr => sr.CoupleId == activeMembership.Couple.Id && sr.Status == CoupleHeroSyncRequestStatus.Pending)
-                .ToListAsync(cancellationToken);
-            foreach (var sr in pendingHeroSyncs)
-            {
-                sr.Supersede(now);
-            }
+            _auditWriter.Stage(
+                adminUserId,
+                "Admin.User.SoftDeleted",
+                "User",
+                user.Id,
+                JsonSerializer.Serialize(new { Status = oldStatus, IsDeleted = false }),
+                JsonSerializer.Serialize(new
+                {
+                    Status = user.Status.ToString(),
+                    IsDeleted = true,
+                    Reason = reason,
+                    RevokedRefreshTokens = revokedCount,
+                    CancelledPendingInvitations = cancelledInvites,
+                    DisconnectedCoupleId = disconnectedCoupleId
+                }),
+                eventId: eventId);
 
-            var pendingDisconnections = await _dbContext.CoupleDisconnectionRequests
-                .Where(dr => dr.CoupleId == activeMembership.Couple.Id
-                    && (dr.Status == CoupleDisconnectionRequestStatus.PendingPartnerApproval
-                        || dr.Status == CoupleDisconnectionRequestStatus.PendingAdminReview))
-                .ToListAsync(cancellationToken);
-            foreach (var dr in pendingDisconnections)
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            if (transaction is not null)
             {
-                dr.Expire(now);
-            }
-
-            if (partnerUserId.HasValue)
-            {
-                _notificationWriter.StageSingle(
-                    partnerUserId.Value,
-                    GovernanceNotificationType,
-                    "Kết nối cặp đôi đã kết thúc",
-                    "Tài khoản đối tác của bạn đã bị quản trị viên vô hiệu hóa. Không gian cặp đôi đã chuyển sang chế độ lưu trữ chỉ đọc.",
-                    JsonSerializer.Serialize(new { coupleId = activeMembership.Couple.Id, reason = "PartnerAccountDeleted" }),
-                    eventId);
+                await transaction.CommitAsync(cancellationToken);
             }
         }
-
-        _auditWriter.Stage(
-            adminUserId,
-            "Admin.User.SoftDeleted",
-            "User",
-            user.Id,
-            JsonSerializer.Serialize(new { Status = oldStatus, IsDeleted = false }),
-            JsonSerializer.Serialize(new
-            {
-                Status = user.Status.ToString(),
-                IsDeleted = true,
-                Reason = reason,
-                RevokedRefreshTokens = revokedCount,
-                CancelledPendingInvitations = cancelledInvites,
-                DisconnectedCoupleId = disconnectedCoupleId
-            }),
-            eventId: eventId);
-
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        catch
+        {
+            await RollbackTransactionAsync(transaction);
+            throw;
+        }
 
         _sessionSecurityValidator.InvalidateUser(targetUserId);
         await _realtimeNotifier.NotifyEventsAsync(
@@ -671,82 +737,119 @@ public sealed class AdminService : IAdminService
                 "roleCodes");
         }
 
-        var user = await _dbContext.Users.FirstOrDefaultAsync(u => u.Id == targetUserId && !u.IsDeleted, cancellationToken);
-        if (user is null)
+        User? user;
+        await using var transaction = _dbContext.Database.IsRelational()
+            ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+
+        try
         {
-            return ApplicationResult<AdminUserDetailResponse>.Failure(
-                ApplicationResultStatus.NotFound,
-                ErrorCodes.UserNotFound,
-                "User was not found.");
-        }
+            await AcquireAdminGovernanceLockAsync(cancellationToken);
 
-        var targetRoles = await _dbContext.Roles
-            .AsNoTracking()
-            .Where(r => requestedCodes.Contains(r.Code.ToUpper()))
-            .ToListAsync(cancellationToken);
-
-        if (targetRoles.Count != requestedCodes.Length)
-        {
-            return ApplicationResult<AdminUserDetailResponse>.Failure(
-                ApplicationResultStatus.ValidationError,
-                ErrorCodes.AdminRoleNotFound,
-                "One or more requested role codes do not exist.",
-                "roleCodes");
-        }
-
-        var currentRoles = await (
-            from ur in _dbContext.UserRoles
-            join r in _dbContext.Roles on ur.RoleId equals r.Id
-            where ur.UserId == targetUserId
-            select new { UserRole = ur, RoleCode = r.Code })
-            .ToListAsync(cancellationToken);
-
-        var currentlyHasAdmin = currentRoles.Any(x => string.Equals(x.RoleCode, AuthRoles.Admin, StringComparison.OrdinalIgnoreCase));
-        var willHaveAdmin = targetRoles.Any(r => string.Equals(r.Code, AuthRoles.Admin, StringComparison.OrdinalIgnoreCase));
-
-        if (currentlyHasAdmin && !willHaveAdmin)
-        {
-            if (targetUserId == adminUserId)
+            user = await _dbContext.Users.FirstOrDefaultAsync(u => u.Id == targetUserId && !u.IsDeleted, cancellationToken);
+            if (user is null)
             {
+                await RollbackTransactionAsync(transaction);
                 return ApplicationResult<AdminUserDetailResponse>.Failure(
-                    ApplicationResultStatus.Conflict,
-                    ErrorCodes.AdminSelfActionBlocked,
-                    "Administrators cannot remove the ADMIN role from their own account.");
+                    ApplicationResultStatus.NotFound,
+                    ErrorCodes.UserNotFound,
+                    "User was not found.");
             }
 
-            if (await IsLastActiveAdminAsync(targetUserId, cancellationToken))
+            var targetRoles = await _dbContext.Roles
+                .AsNoTracking()
+                .Where(r => requestedCodes.Contains(r.Code.ToUpper()))
+                .ToListAsync(cancellationToken);
+
+            if (targetRoles.Count != requestedCodes.Length)
             {
+                await RollbackTransactionAsync(transaction);
                 return ApplicationResult<AdminUserDetailResponse>.Failure(
-                    ApplicationResultStatus.Conflict,
-                    ErrorCodes.AdminLastAdminProtected,
-                    "Cannot remove ADMIN role from the last active system administrator.");
+                    ApplicationResultStatus.ValidationError,
+                    ErrorCodes.AdminRoleNotFound,
+                    "One or more requested role codes do not exist.",
+                    "roleCodes");
+            }
+
+            var currentRoles = await (
+                from ur in _dbContext.UserRoles
+                join r in _dbContext.Roles on ur.RoleId equals r.Id
+                where ur.UserId == targetUserId
+                select new { UserRole = ur, RoleCode = r.Code })
+                .ToListAsync(cancellationToken);
+
+            var currentlyHasAdmin = currentRoles.Any(x => string.Equals(x.RoleCode, AuthRoles.Admin, StringComparison.OrdinalIgnoreCase));
+            var willHaveAdmin = targetRoles.Any(r => string.Equals(r.Code, AuthRoles.Admin, StringComparison.OrdinalIgnoreCase));
+
+            if (currentlyHasAdmin && !willHaveAdmin)
+            {
+                if (targetUserId == adminUserId)
+                {
+                    await RollbackTransactionAsync(transaction);
+                    return ApplicationResult<AdminUserDetailResponse>.Failure(
+                        ApplicationResultStatus.Conflict,
+                        ErrorCodes.AdminSelfActionBlocked,
+                        "Administrators cannot remove the ADMIN role from their own account.");
+                }
+
+                if (await IsLastActiveAdminAsync(targetUserId, cancellationToken))
+                {
+                    await RollbackTransactionAsync(transaction);
+                    return ApplicationResult<AdminUserDetailResponse>.Failure(
+                        ApplicationResultStatus.Conflict,
+                        ErrorCodes.AdminLastAdminProtected,
+                        "Cannot remove ADMIN role from the last active system administrator.");
+                }
+            }
+
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+            var oldRoleCodes = currentRoles.Select(x => x.RoleCode).OrderBy(x => x).ToArray();
+            var newRoleCodes = targetRoles.Select(r => r.Code).OrderBy(x => x).ToArray();
+
+            var targetRoleIds = targetRoles.Select(r => r.Id).ToHashSet();
+            var currentRoleIds = currentRoles.Select(x => x.UserRole.RoleId).ToHashSet();
+
+            var rolesToRemove = currentRoles
+                .Where(x => !targetRoleIds.Contains(x.UserRole.RoleId))
+                .Select(x => x.UserRole)
+                .ToArray();
+            if (rolesToRemove.Length > 0)
+            {
+                _dbContext.UserRoles.RemoveRange(rolesToRemove);
+            }
+
+            foreach (var role in targetRoles)
+            {
+                if (!currentRoleIds.Contains(role.Id))
+                {
+                    _dbContext.UserRoles.Add(UserRole.Create(targetUserId, role.Id, adminUserId, now));
+                }
+            }
+
+            // Rotate security stamp so updated permissions/roles take effect immediately on next token issuance.
+            user.RotateSecurityStamp(now);
+            await RevokeAllRefreshTokensAsync(targetUserId, now, cancellationToken);
+
+            _auditWriter.Stage(
+                adminUserId,
+                "Admin.User.RolesUpdated",
+                "User",
+                user.Id,
+                JsonSerializer.Serialize(new { Roles = oldRoleCodes }),
+                JsonSerializer.Serialize(new { Roles = newRoleCodes }),
+                eventId: Guid.NewGuid());
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
             }
         }
-
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var oldRoleCodes = currentRoles.Select(x => x.RoleCode).OrderBy(x => x).ToArray();
-        var newRoleCodes = targetRoles.Select(r => r.Code).OrderBy(x => x).ToArray();
-
-        _dbContext.UserRoles.RemoveRange(currentRoles.Select(x => x.UserRole));
-        foreach (var role in targetRoles)
+        catch
         {
-            _dbContext.UserRoles.Add(UserRole.Create(targetUserId, role.Id, adminUserId, now));
+            await RollbackTransactionAsync(transaction);
+            throw;
         }
-
-        // Rotate security stamp so updated permissions/roles take effect immediately on next token issuance.
-        user.RotateSecurityStamp(now);
-        await RevokeAllRefreshTokensAsync(targetUserId, now, cancellationToken);
-
-        _auditWriter.Stage(
-            adminUserId,
-            "Admin.User.RolesUpdated",
-            "User",
-            user.Id,
-            JsonSerializer.Serialize(new { Roles = oldRoleCodes }),
-            JsonSerializer.Serialize(new { Roles = newRoleCodes }),
-            eventId: Guid.NewGuid());
-
-        await _dbContext.SaveChangesAsync(cancellationToken);
 
         _sessionSecurityValidator.InvalidateUser(targetUserId);
         await _realtimeNotifier.NotifyEventsAsync(
@@ -1032,7 +1135,18 @@ public sealed class AdminService : IAdminService
             JsonSerializer.Serialize(new { role.Code, role.Name, Permissions = orderedPermCodes }),
             eventId: Guid.NewGuid());
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex is not DbUpdateConcurrencyException && _dbExceptionMapper.GetStatusCode(ex) == ApplicationResultStatus.Conflict)
+        {
+            return ApplicationResult<AdminRoleItemResponse>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.AdminRoleCodeDuplicate,
+                $"Role code '{code}' already exists.",
+                "code");
+        }
 
         return ApplicationResult<AdminRoleItemResponse>.Success(
             new AdminRoleItemResponse(
@@ -1054,15 +1168,6 @@ public sealed class AdminService : IAdminService
         UpdateRolePermissionsRequest request,
         CancellationToken cancellationToken = default)
     {
-        var role = await _dbContext.Roles.FirstOrDefaultAsync(r => r.Id == roleId, cancellationToken);
-        if (role is null)
-        {
-            return ApplicationResult<AdminRoleItemResponse>.Failure(
-                ApplicationResultStatus.NotFound,
-                ErrorCodes.AdminRoleNotFound,
-                "Role was not found.");
-        }
-
         var permCodes = (request.PermissionCodes ?? Array.Empty<string>())
             .Where(c => !string.IsNullOrWhiteSpace(c))
             .Select(c => c.Trim())
@@ -1085,77 +1190,157 @@ public sealed class AdminService : IAdminService
                 "permissionCodes");
         }
 
-        if (string.Equals(role.Code, AuthRoles.Admin, StringComparison.OrdinalIgnoreCase))
+        Role? role;
+        string[] newPermCodes;
+        Guid[] usersToRotate;
+        int assignedCount;
+
+        await using var transaction = _dbContext.Database.IsRelational()
+            ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+
+        try
         {
-            var resolvedSet = resolvedPerms.Select(p => p.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var required in RequiredAdminPermissions)
+            await AcquireAdminGovernanceLockAsync(cancellationToken);
+
+            role = await _dbContext.Roles.FirstOrDefaultAsync(r => r.Id == roleId, cancellationToken);
+            if (role is null)
             {
-                if (!resolvedSet.Contains(required))
+                await RollbackTransactionAsync(transaction);
+                return ApplicationResult<AdminRoleItemResponse>.Failure(
+                    ApplicationResultStatus.NotFound,
+                    ErrorCodes.AdminRoleNotFound,
+                    "Role was not found.");
+            }
+
+            if (string.Equals(role.Code, AuthRoles.Admin, StringComparison.OrdinalIgnoreCase))
+            {
+                var resolvedSet = resolvedPerms.Select(p => p.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var required in RequiredAdminPermissions)
                 {
-                    return ApplicationResult<AdminRoleItemResponse>.Failure(
-                        ApplicationResultStatus.Conflict,
-                        ErrorCodes.AdminSystemRoleProtected,
-                        $"Cannot remove required permission '{required}' from the system ADMIN role.");
+                    if (!resolvedSet.Contains(required))
+                    {
+                        await RollbackTransactionAsync(transaction);
+                        return ApplicationResult<AdminRoleItemResponse>.Failure(
+                            ApplicationResultStatus.Conflict,
+                            ErrorCodes.AdminSystemRoleProtected,
+                            $"Cannot remove required permission '{required}' from the system ADMIN role.");
+                    }
                 }
             }
-        }
 
-        var currentRps = await (
-            from rp in _dbContext.RolePermissions
-            join p in _dbContext.Permissions on rp.PermissionId equals p.Id
-            where rp.RoleId == role.Id
-            select new { Entity = rp, p.Code })
-            .ToListAsync(cancellationToken);
-
-        var oldPermCodes = currentRps.Select(x => x.Code).OrderBy(c => c).ToArray();
-        var newPermCodes = resolvedPerms.Select(p => p.Code).OrderBy(c => c).ToArray();
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
-
-        if (!role.IsSystemRole && !string.IsNullOrWhiteSpace(request.Name))
-        {
-            role.UpdateMetadata(request.Name, request.Description, now);
-        }
-        else
-        {
-            role.Touch(now);
-        }
-
-        _dbContext.RolePermissions.RemoveRange(currentRps.Select(x => x.Entity));
-        foreach (var perm in resolvedPerms)
-        {
-            _dbContext.RolePermissions.Add(RolePermission.Create(role.Id, perm.Id));
-        }
-
-        // Rotate security stamp for affected non-actor users holding this role so permissions refresh cleanly.
-        var affectedUserIds = await _dbContext.UserRoles
-            .AsNoTracking()
-            .Where(ur => ur.RoleId == role.Id)
-            .Select(ur => ur.UserId)
-            .Distinct()
-            .ToListAsync(cancellationToken);
-
-        var usersToRotate = affectedUserIds.Where(id => id != adminUserId).ToArray();
-        if (usersToRotate.Length > 0)
-        {
-            var users = await _dbContext.Users
-                .Where(u => usersToRotate.Contains(u.Id) && !u.IsDeleted)
+            var currentRps = await (
+                from rp in _dbContext.RolePermissions
+                join p in _dbContext.Permissions on rp.PermissionId equals p.Id
+                where rp.RoleId == role.Id
+                select new { Entity = rp, p.Code })
                 .ToListAsync(cancellationToken);
-            foreach (var u in users)
+
+            var oldPermCodes = currentRps.Select(x => x.Code).OrderBy(c => c).ToArray();
+            newPermCodes = resolvedPerms.Select(p => p.Code).OrderBy(c => c).ToArray();
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+            if (!role.IsSystemRole && !string.IsNullOrWhiteSpace(request.Name))
             {
-                u.RotateSecurityStamp(now);
+                role.UpdateMetadata(request.Name, request.Description, now);
             }
+            else
+            {
+                role.Touch(now);
+            }
+
+            var targetPermissionIds = resolvedPerms.Select(p => p.Id).ToHashSet();
+            var currentPermissionIds = currentRps.Select(x => x.Entity.PermissionId).ToHashSet();
+
+            var permissionsToRemove = currentRps
+                .Where(x => !targetPermissionIds.Contains(x.Entity.PermissionId))
+                .Select(x => x.Entity)
+                .ToArray();
+            if (permissionsToRemove.Length > 0)
+            {
+                _dbContext.RolePermissions.RemoveRange(permissionsToRemove);
+            }
+
+            foreach (var perm in resolvedPerms)
+            {
+                if (!currentPermissionIds.Contains(perm.Id))
+                {
+                    _dbContext.RolePermissions.Add(RolePermission.Create(role.Id, perm.Id));
+                }
+            }
+
+            // Rotate security stamp for affected users holding this role, including the actor when their effective permissions were reduced.
+            var affectedUserIds = await _dbContext.UserRoles
+                .AsNoTracking()
+                .Where(ur => ur.RoleId == role.Id)
+                .Select(ur => ur.UserId)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+
+            var removedPermIds = permissionsToRemove.Select(rp => rp.PermissionId).ToHashSet();
+            var actorPermissionsReduced = false;
+            if (removedPermIds.Count > 0 && affectedUserIds.Contains(adminUserId))
+            {
+                var actorOtherRolePermIds = await (
+                    from ur in _dbContext.UserRoles.AsNoTracking()
+                    join rp in _dbContext.RolePermissions.AsNoTracking() on ur.RoleId equals rp.RoleId
+                    where ur.UserId == adminUserId && ur.RoleId != role.Id
+                    select rp.PermissionId)
+                    .Distinct()
+                    .ToListAsync(cancellationToken);
+
+                var otherPermSet = actorOtherRolePermIds.ToHashSet();
+                actorPermissionsReduced = removedPermIds.Any(pid => !otherPermSet.Contains(pid));
+            }
+
+            usersToRotate = affectedUserIds
+                .Where(id => id != adminUserId || actorPermissionsReduced)
+                .ToArray();
+            if (usersToRotate.Length > 0)
+            {
+                var users = await _dbContext.Users
+                    .Where(u => usersToRotate.Contains(u.Id) && !u.IsDeleted)
+                    .ToListAsync(cancellationToken);
+                foreach (var u in users)
+                {
+                    u.RotateSecurityStamp(now);
+                }
+            }
+
+            _auditWriter.Stage(
+                adminUserId,
+                "Admin.Role.PermissionsUpdated",
+                "Role",
+                role.Id,
+                JsonSerializer.Serialize(new { role.Code, Permissions = oldPermCodes }),
+                JsonSerializer.Serialize(new { role.Code, Permissions = newPermCodes }),
+                eventId: Guid.NewGuid());
+
+            try
+            {
+                await _dbContext.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException ex) when (_dbExceptionMapper.GetStatusCode(ex) == ApplicationResultStatus.Conflict)
+            {
+                await RollbackTransactionAsync(transaction);
+                return ApplicationResult<AdminRoleItemResponse>.Failure(
+                    ApplicationResultStatus.Conflict,
+                    ErrorCodes.CommonConflict,
+                    "Role permissions were updated by another concurrent request. Please refresh and try again.");
+            }
+
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            assignedCount = affectedUserIds.Count;
         }
-
-        _auditWriter.Stage(
-            adminUserId,
-            "Admin.Role.PermissionsUpdated",
-            "Role",
-            role.Id,
-            JsonSerializer.Serialize(new { role.Code, Permissions = oldPermCodes }),
-            JsonSerializer.Serialize(new { role.Code, Permissions = newPermCodes }),
-            eventId: Guid.NewGuid());
-
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        catch
+        {
+            await RollbackTransactionAsync(transaction);
+            throw;
+        }
 
         foreach (var uid in usersToRotate)
         {
@@ -1171,7 +1356,6 @@ public sealed class AdminService : IAdminService
                 CancellationToken.None);
         }
 
-        var assignedCount = affectedUserIds.Count;
         return ApplicationResult<AdminRoleItemResponse>.Success(
             new AdminRoleItemResponse(
                 role.Id,
@@ -1629,6 +1813,29 @@ public sealed class AdminService : IAdminService
             UtcDateTimeHelper.NormalizeUtc(user.DeletedAt));
     }
 
+    private async Task AcquireAdminGovernanceLockAsync(CancellationToken cancellationToken)
+    {
+        if (!_dbContext.Database.IsSqlServer())
+        {
+            return;
+        }
+
+        const string sql = @"
+            DECLARE @rc INT;
+            EXEC @rc = sp_getapplock @Resource = 'AdminGovernance', @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 15000;
+            IF @rc < 0 THROW 50001, 'Could not acquire admin governance lock.', 1;";
+
+        await _dbContext.Database.ExecuteSqlRawAsync(sql, cancellationToken);
+    }
+
+    private static async Task RollbackTransactionAsync(IDbContextTransaction? transaction)
+    {
+        if (transaction is not null)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+        }
+    }
+
     private async Task<bool> IsLastActiveAdminAsync(Guid candidateUserId, CancellationToken cancellationToken)
     {
         var activeAdminIds = await (
@@ -1709,8 +1916,8 @@ public sealed class AdminService : IAdminService
             return false;
         }
 
-        var normalizedType = valueType.Trim().ToLowerInvariant();
-        if (normalizedType is "int" or "integer")
+        var normalizedType = (valueType ?? string.Empty).Trim().ToLowerInvariant();
+        if (normalizedType is "int" or "int32" or "integer")
         {
             if (!int.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
             {
@@ -1748,7 +1955,47 @@ public sealed class AdminService : IAdminService
             return true;
         }
 
-        return true;
+        if (normalizedType is "decimal" or "double" or "number")
+        {
+            const NumberStyles decimalStyles =
+                NumberStyles.AllowLeadingWhite
+                | NumberStyles.AllowTrailingWhite
+                | NumberStyles.AllowLeadingSign
+                | NumberStyles.AllowDecimalPoint;
+
+            if (!decimal.TryParse(rawValue, decimalStyles, CultureInfo.InvariantCulture, out var parsedNumber))
+            {
+                errorMessage = "Setting value must be a valid number.";
+                return false;
+            }
+
+            normalizedValue = parsedNumber.ToString(CultureInfo.InvariantCulture);
+            return true;
+        }
+
+        if (normalizedType is "string")
+        {
+            normalizedValue = rawValue.Trim();
+            return true;
+        }
+
+        if (normalizedType is "json")
+        {
+            try
+            {
+                using var _ = JsonDocument.Parse(rawValue);
+                normalizedValue = rawValue.Trim();
+                return true;
+            }
+            catch (JsonException)
+            {
+                errorMessage = "Setting value must be valid JSON.";
+                return false;
+            }
+        }
+
+        errorMessage = $"Unsupported setting value type '{valueType}'.";
+        return false;
     }
 
     private static string CsvEscape(string value)

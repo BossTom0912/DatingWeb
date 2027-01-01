@@ -105,7 +105,7 @@ public sealed class TransactionLockHelper : ITransactionLockHelper
                 {
                     if (transaction != null)
                     {
-                        await transaction.RollbackAsync(cancellationToken);
+                        await transaction.RollbackAsync(CancellationToken.None);
                     }
                 }
 
@@ -115,7 +115,7 @@ public sealed class TransactionLockHelper : ITransactionLockHelper
             {
                 if (transaction != null)
                 {
-                    await transaction.RollbackAsync(cancellationToken);
+                    await transaction.RollbackAsync(CancellationToken.None);
                 }
                 throw;
             }

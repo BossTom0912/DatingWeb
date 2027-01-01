@@ -222,6 +222,12 @@ public static class SecurityHardeningExtensions
                 appOptions.Enabled,
                 $"{RateLimitingPolicies.FileUpload}:{ResolveUserOrIpPartitionKey(httpContext)}",
                 appOptions.FileUpload));
+
+        limiterOptions.AddPolicy(RateLimitingPolicies.CoupleInvitations, httpContext =>
+            BuildFixedWindowPartition(
+                appOptions.Enabled,
+                $"{RateLimitingPolicies.CoupleInvitations}:{ResolveUserOrIpPartitionKey(httpContext)}",
+                appOptions.CoupleInvitations));
     }
 
     public static string ResolveClientIpPartitionKey(HttpContext httpContext)
@@ -296,6 +302,7 @@ public static class SecurityHardeningExtensions
             RateLimitingPolicies.AuthOtp => appOptions.AuthOtp.WindowSeconds,
             RateLimitingPolicies.AuraLookup => appOptions.AuraLookup.WindowSeconds,
             RateLimitingPolicies.FileUpload => appOptions.FileUpload.WindowSeconds,
+            RateLimitingPolicies.CoupleInvitations => appOptions.CoupleInvitations.WindowSeconds,
             _ => 60
         };
 

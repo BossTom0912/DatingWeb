@@ -10,12 +10,17 @@ using DatingWeb.Domain.Enums;
 using DatingWeb.Infrastructure.Common;
 using DatingWeb.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace DatingWeb.Infrastructure.Couples;
 
 public sealed class CoupleService : ICoupleService
 {
+    private const int MaxPendingAdminDisconnectionRequestsLimit = 200;
+
     private readonly DatingWebDbContext _dbContext;
     private readonly CoupleDisconnectionOptions _disconnectionOptions;
     private readonly TimeProvider _timeProvider;
@@ -25,6 +30,8 @@ public sealed class CoupleService : ICoupleService
     private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
     private readonly IFileStorageService? _fileStorageService;
     private readonly IDbExceptionMapper _dbExceptionMapper;
+    private readonly IAppSettingReader? _appSettingReader;
+    private readonly ILogger<CoupleService> _logger;
 
     public CoupleService(
         DatingWebDbContext dbContext,
@@ -35,7 +42,9 @@ public sealed class CoupleService : ICoupleService
         ITransactionLockHelper transactionLockHelper,
         IRealtimeCoupleNotifier? realtimeNotifier = null,
         IFileStorageService? fileStorageService = null,
-        IDbExceptionMapper? dbExceptionMapper = null)
+        IDbExceptionMapper? dbExceptionMapper = null,
+        IAppSettingReader? appSettingReader = null,
+        ILogger<CoupleService>? logger = null)
     {
         _dbContext = dbContext;
         _disconnectionOptions = disconnectionOptions.Value;
@@ -46,6 +55,8 @@ public sealed class CoupleService : ICoupleService
         _realtimeNotifier = realtimeNotifier;
         _fileStorageService = fileStorageService;
         _dbExceptionMapper = dbExceptionMapper ?? new DbExceptionMapper();
+        _appSettingReader = appSettingReader;
+        _logger = logger ?? NullLogger<CoupleService>.Instance;
     }
 
     public async Task<ApplicationResult<CurrentCoupleResponse>> GetCurrentAsync(Guid userId, CancellationToken cancellationToken)
@@ -299,7 +310,7 @@ public sealed class CoupleService : ICoupleService
             }
             else
             {
-                await transaction.RollbackAsync(cancellationToken);
+                await transaction.RollbackAsync(CancellationToken.None);
             }
 
             return ApplicationResult<CoupleDisconnectionRequestResponse>.Failure(ApplicationResultStatus.NotFound, ErrorCodes.CoupleDisconnectionRequestNotFound, CoupleDisconnectionMessages.RequestNotFound);
@@ -328,130 +339,202 @@ public sealed class CoupleService : ICoupleService
                 CoupleDisconnectionMessages.ActiveCoupleNotFound);
         }
 
-        await using var transaction = await _dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
-        await _transactionLockHelper.AcquireCoupleLockAsync(activeCoupleLookup.CoupleId, cancellationToken);
+        IDbContextTransaction? transaction = await _dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+        CoupleDisconnectionRequest? createdRequest = null;
+        Guid createdCoupleId = Guid.Empty;
+        Guid createdPartnerUserId = Guid.Empty;
+        DateTime createdAt = default;
 
-        // Re-verify active couple context under couple lock
-        var context = await GetActiveCoupleContextAsync(userId, cancellationToken);
-        if (context is null)
+        try
         {
-            await transaction.RollbackAsync(cancellationToken);
-            return ApplicationResult<CoupleDisconnectionRequestResponse>.Failure(
-                ApplicationResultStatus.NotFound,
-                ErrorCodes.CoupleNotFound,
-                CoupleDisconnectionMessages.ActiveCoupleNotFound);
-        }
+            await _transactionLockHelper.AcquireCoupleLockAsync(activeCoupleLookup.CoupleId, cancellationToken);
 
-        // G02-L3-F01: Ensure active couple context matches the locked couple ID
-        if (context.Value.CoupleId != activeCoupleLookup.CoupleId)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            return ApplicationResult<CoupleDisconnectionRequestResponse>.Failure(
-                ApplicationResultStatus.Conflict,
-                ErrorCodes.CommonConflict,
-                "Active couple changed during lock acquisition.");
-        }
-
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
-
-        // G02-05: Process eligible expired requests under couple lock BEFORE checking IsOpen
-        var openExpiredRequest = await _dbContext.CoupleDisconnectionRequests
-            .Where(r => r.CoupleId == context.Value.CoupleId
-                && r.IsOpen
-                && r.ExpiresAt.HasValue
-                && now >= r.ExpiresAt.Value
-                && (r.Status == CoupleDisconnectionRequestStatus.PendingPartnerApproval
-                    || r.Status == CoupleDisconnectionRequestStatus.PartnerRejected))
-            .FirstOrDefaultAsync(cancellationToken);
-
-        if (openExpiredRequest is not null)
-        {
-            await ExpireRequestInlineAsync(openExpiredRequest, now, cancellationToken);
-            await _dbContext.SaveChangesAsync(cancellationToken);
-        }
-
-        // Check Cooldown: 7 days after AdminRejected for this requester in this couple
-        var cooldownCutoff = now.AddDays(-_disconnectionOptions.AdminRejectCooldownDays);
-        var recentAdminReject = await _dbContext.CoupleDisconnectionRequests
-            .Where(r => r.CoupleId == context.Value.CoupleId
-                && r.RequestedByUserId == userId
-                && r.Status == CoupleDisconnectionRequestStatus.AdminRejected
-                && r.AdminReviewedAt.HasValue
-                && r.AdminReviewedAt.Value > cooldownCutoff)
-            .OrderByDescending(r => r.AdminReviewedAt)
-            .FirstOrDefaultAsync(cancellationToken);
-
-        if (recentAdminReject != null && recentAdminReject.AdminReviewedAt.HasValue)
-        {
-            var nextAllowedAt = UtcDateTimeHelper.NormalizeUtc(recentAdminReject.AdminReviewedAt.Value)
-                .AddDays(_disconnectionOptions.AdminRejectCooldownDays);
-            return ApplicationResult<CoupleDisconnectionRequestResponse>.Failure(
-                ApplicationResultStatus.Conflict,
-                ErrorCodes.CoupleDisconnectionCooldownActive,
-                CoupleDisconnectionMessages.CooldownActive,
-                details: new Dictionary<string, object> { ["nextAllowedAt"] = nextAllowedAt.ToString("o") });
-        }
-
-        var hasOpenRequest = await _dbContext.CoupleDisconnectionRequests.AnyAsync(
-            candidate => candidate.CoupleId == context.Value.CoupleId && candidate.IsOpen,
-            cancellationToken);
-
-        if (hasOpenRequest)
-        {
-            return ApplicationResult<CoupleDisconnectionRequestResponse>.Failure(
-                ApplicationResultStatus.Conflict,
-                ErrorCodes.CoupleDisconnectionRequestAlreadyPending,
-                CoupleDisconnectionMessages.RequestAlreadyPending);
-        }
-
-        var partnerDeadlineAt = now.AddHours(_disconnectionOptions.PartnerResponseHours);
-        var expiresAt = now.AddDays(_disconnectionOptions.RequestExpiryDays);
-
-        var request = CoupleDisconnectionRequest.Create(
-            context.Value.CoupleId,
-            userId,
-            command.Reason.Trim(),
-            now,
-            partnerDeadlineAt,
-            expiresAt);
-
-        _dbContext.CoupleDisconnectionRequests.Add(request);
-
-        var eventId = Guid.NewGuid();
-        await _notificationWriter.StageEventNotificationsAsync(
-            eventId,
-            "Disconnect.Requested",
-            new[]
+            // Re-verify active couple context under couple lock
+            var context = await GetActiveCoupleContextAsync(userId, cancellationToken);
+            if (context is null)
             {
-                new NotificationDispatchItem(
-                    context.Value.PartnerUserId,
-                    1,
-                    "Couple cancellation requested",
-                    "Your partner has requested to cancel the couple relationship.",
-                    $"{{\"requestId\":\"{request.Id}\",\"coupleId\":\"{context.Value.CoupleId}\"}}")
-            },
-            cancellationToken);
+                await transaction.RollbackAsync(CancellationToken.None);
+                return ApplicationResult<CoupleDisconnectionRequestResponse>.Failure(
+                    ApplicationResultStatus.NotFound,
+                    ErrorCodes.CoupleNotFound,
+                    CoupleDisconnectionMessages.ActiveCoupleNotFound);
+            }
 
-        _auditWriter.Stage(
-            userId,
-            "Couple.DisconnectionRequest.Created",
-            "CoupleDisconnectionRequest",
-            request.Id,
-            null,
-            System.Text.Json.JsonSerializer.Serialize(new { CoupleId = context.Value.CoupleId, Reason = command.Reason.Trim() }),
-            eventId);
+            // G02-L3-F01: Ensure active couple context matches the locked couple ID
+            if (context.Value.CoupleId != activeCoupleLookup.CoupleId)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return ApplicationResult<CoupleDisconnectionRequestResponse>.Failure(
+                    ApplicationResultStatus.Conflict,
+                    ErrorCodes.CommonConflict,
+                    "Active couple changed during lock acquisition.");
+            }
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+            // G02-05: Process eligible expired requests under couple lock BEFORE checking IsOpen.
+            // Commit inline expiry in its own committed step so subsequent early failures (e.g. cooldown)
+            // or exceptions cannot roll back the expired state.
+            var openExpiredRequest = await _dbContext.CoupleDisconnectionRequests
+                .Where(r => r.CoupleId == context.Value.CoupleId
+                    && r.IsOpen
+                    && r.ExpiresAt.HasValue
+                    && now >= r.ExpiresAt.Value
+                    && (r.Status == CoupleDisconnectionRequestStatus.PendingPartnerApproval
+                        || r.Status == CoupleDisconnectionRequestStatus.PartnerRejected))
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (openExpiredRequest is not null)
+            {
+                await ExpireRequestInlineAsync(openExpiredRequest, now, cancellationToken);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                await transaction.DisposeAsync();
+                transaction = null;
+
+                transaction = await _dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+                await _transactionLockHelper.AcquireCoupleLockAsync(activeCoupleLookup.CoupleId, cancellationToken);
+
+                context = await GetActiveCoupleContextAsync(userId, cancellationToken);
+                if (context is null)
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                    return ApplicationResult<CoupleDisconnectionRequestResponse>.Failure(
+                        ApplicationResultStatus.NotFound,
+                        ErrorCodes.CoupleNotFound,
+                        CoupleDisconnectionMessages.ActiveCoupleNotFound);
+                }
+
+                if (context.Value.CoupleId != activeCoupleLookup.CoupleId)
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                    return ApplicationResult<CoupleDisconnectionRequestResponse>.Failure(
+                        ApplicationResultStatus.Conflict,
+                        ErrorCodes.CommonConflict,
+                        "Active couple changed during lock acquisition.");
+                }
+
+                now = _timeProvider.GetUtcNow().UtcDateTime;
+            }
+
+            // Check Cooldown after AdminRejected for this requester in this couple
+            var adminRejectCooldownDays = await GetAdminRejectCooldownDaysAsync(cancellationToken);
+            var cooldownCutoff = now.AddDays(-adminRejectCooldownDays);
+            var recentAdminReject = await _dbContext.CoupleDisconnectionRequests
+                .Where(r => r.CoupleId == context.Value.CoupleId
+                    && r.RequestedByUserId == userId
+                    && r.Status == CoupleDisconnectionRequestStatus.AdminRejected
+                    && r.AdminReviewedAt.HasValue
+                    && r.AdminReviewedAt.Value > cooldownCutoff)
+                .OrderByDescending(r => r.AdminReviewedAt)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (recentAdminReject != null && recentAdminReject.AdminReviewedAt.HasValue)
+            {
+                var nextAllowedAt = UtcDateTimeHelper.NormalizeUtc(recentAdminReject.AdminReviewedAt.Value)
+                    .AddDays(adminRejectCooldownDays);
+                await transaction.RollbackAsync(CancellationToken.None);
+                return ApplicationResult<CoupleDisconnectionRequestResponse>.Failure(
+                    ApplicationResultStatus.Conflict,
+                    ErrorCodes.CoupleDisconnectionCooldownActive,
+                    CoupleDisconnectionMessages.CooldownActive,
+                    details: new Dictionary<string, object> { ["nextAllowedAt"] = nextAllowedAt.ToString("o") });
+            }
+
+            var hasOpenRequest = await _dbContext.CoupleDisconnectionRequests.AnyAsync(
+                candidate => candidate.CoupleId == context.Value.CoupleId && candidate.IsOpen,
+                cancellationToken);
+
+            if (hasOpenRequest)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return ApplicationResult<CoupleDisconnectionRequestResponse>.Failure(
+                    ApplicationResultStatus.Conflict,
+                    ErrorCodes.CoupleDisconnectionRequestAlreadyPending,
+                    CoupleDisconnectionMessages.RequestAlreadyPending);
+            }
+
+            var partnerResponseHours = await GetPartnerResponseHoursAsync(cancellationToken);
+            var requestExpiryDays = await GetRequestExpiryDaysAsync(cancellationToken);
+            var partnerDeadlineAt = now.AddHours(partnerResponseHours);
+            var expiresAt = now.AddDays(requestExpiryDays);
+
+            var request = CoupleDisconnectionRequest.Create(
+                context.Value.CoupleId,
+                userId,
+                command.Reason.Trim(),
+                now,
+                partnerDeadlineAt,
+                expiresAt);
+
+            _dbContext.CoupleDisconnectionRequests.Add(request);
+
+            var eventId = Guid.NewGuid();
+            await _notificationWriter.StageEventNotificationsAsync(
+                eventId,
+                "Disconnect.Requested",
+                new[]
+                {
+                    new NotificationDispatchItem(
+                        context.Value.PartnerUserId,
+                        1,
+                        "Couple cancellation requested",
+                        "Your partner has requested to cancel the couple relationship.",
+                        $"{{\"requestId\":\"{request.Id}\",\"coupleId\":\"{context.Value.CoupleId}\"}}")
+                },
+                cancellationToken);
+
+            _auditWriter.Stage(
+                userId,
+                "Couple.DisconnectionRequest.Created",
+                "CoupleDisconnectionRequest",
+                request.Id,
+                null,
+                System.Text.Json.JsonSerializer.Serialize(new { CoupleId = context.Value.CoupleId, Reason = command.Reason.Trim() }),
+                eventId);
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            await transaction.DisposeAsync();
+            transaction = null;
+
+            createdRequest = request;
+            createdCoupleId = context.Value.CoupleId;
+            createdPartnerUserId = context.Value.PartnerUserId;
+            createdAt = now;
+        }
+        catch (OperationCanceledException)
+        {
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+            }
+            throw;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+            }
+            return MapExceptionFailure<CoupleDisconnectionRequestResponse>(ex);
+        }
+        finally
+        {
+            if (transaction is not null)
+            {
+                await transaction.DisposeAsync();
+            }
+        }
 
         await _realtimeNotifier.NotifyEventsAsync(
-            [context.Value.PartnerUserId],
+            [createdPartnerUserId],
             [RealtimeCoupleEvents.DisconnectionChanged, RealtimeCoupleEvents.NotificationChanged],
-            new { requestId = request.Id, coupleId = context.Value.CoupleId },
+            new { requestId = createdRequest.Id, coupleId = createdCoupleId },
             CancellationToken.None);
 
         return ApplicationResult<CoupleDisconnectionRequestResponse>.Success(
-            await ToResponseAsync(request, userId, now, cancellationToken),
+            await ToResponseAsync(createdRequest, userId, createdAt, cancellationToken),
             ApplicationResultStatus.Created);
     }
 
@@ -682,8 +765,19 @@ public sealed class CoupleService : ICoupleService
         }
 
         var isRejectedByPartner = request.Status == CoupleDisconnectionRequestStatus.PartnerRejected;
-        var responseDeadlinePassed = request.Status == CoupleDisconnectionRequestStatus.PendingPartnerApproval
-            && (request.PartnerDeadlineAt.HasValue ? now >= request.PartnerDeadlineAt.Value : request.CreatedAt <= now.AddHours(-_disconnectionOptions.PartnerResponseHours));
+        var responseDeadlinePassed = false;
+        if (request.Status == CoupleDisconnectionRequestStatus.PendingPartnerApproval)
+        {
+            if (request.PartnerDeadlineAt.HasValue)
+            {
+                responseDeadlinePassed = now >= request.PartnerDeadlineAt.Value;
+            }
+            else
+            {
+                var partnerResponseHours = await GetPartnerResponseHoursAsync(cancellationToken);
+                responseDeadlinePassed = request.CreatedAt <= now.AddHours(-partnerResponseHours);
+            }
+        }
 
         if (!isRejectedByPartner && !responseDeadlinePassed)
         {
@@ -883,6 +977,8 @@ public sealed class CoupleService : ICoupleService
         var requests = await _dbContext.CoupleDisconnectionRequests.AsNoTracking()
             .Where(request => request.Status == CoupleDisconnectionRequestStatus.PendingAdminReview && request.IsOpen)
             .OrderBy(request => request.CreatedAt)
+            .ThenBy(request => request.Id)
+            .Take(MaxPendingAdminDisconnectionRequestsLimit)
             .ToArrayAsync(cancellationToken);
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
@@ -947,13 +1043,14 @@ public sealed class CoupleService : ICoupleService
         }
         else
         {
+            var adminRejectCooldownDays = await GetAdminRejectCooldownDaysAsync(cancellationToken);
             _auditWriter.Stage(
                 adminUserId,
                 "Couple.DisconnectionRequest.AdminRejected",
                 "CoupleDisconnectionRequest",
                 request.Id,
                 System.Text.Json.JsonSerializer.Serialize(new { Status = "PendingAdminReview", IsOpen = true }),
-                System.Text.Json.JsonSerializer.Serialize(new { Status = "AdminRejected", IsOpen = false, Reason = command.Reason.Trim(), CooldownUntil = now.AddDays(_disconnectionOptions.AdminRejectCooldownDays) }),
+                System.Text.Json.JsonSerializer.Serialize(new { Status = "AdminRejected", IsOpen = false, Reason = command.Reason.Trim(), CooldownUntil = now.AddDays(adminRejectCooldownDays) }),
                 eventId);
         }
 
@@ -1117,6 +1214,42 @@ public sealed class CoupleService : ICoupleService
         }
     }
 
+    private Task<int> GetPartnerResponseHoursAsync(CancellationToken cancellationToken)
+    {
+        return _appSettingReader is not null
+            ? _appSettingReader.GetIntAsync(
+                AppSettingKeys.CoupleDisconnectionPartnerResponseHours,
+                _disconnectionOptions.PartnerResponseHours,
+                min: 1,
+                max: 720,
+                cancellationToken: cancellationToken)
+            : Task.FromResult(_disconnectionOptions.PartnerResponseHours);
+    }
+
+    private Task<int> GetRequestExpiryDaysAsync(CancellationToken cancellationToken)
+    {
+        return _appSettingReader is not null
+            ? _appSettingReader.GetIntAsync(
+                AppSettingKeys.CoupleDisconnectionRequestExpiryDays,
+                _disconnectionOptions.RequestExpiryDays,
+                min: 1,
+                max: 90,
+                cancellationToken: cancellationToken)
+            : Task.FromResult(_disconnectionOptions.RequestExpiryDays);
+    }
+
+    private Task<int> GetAdminRejectCooldownDaysAsync(CancellationToken cancellationToken)
+    {
+        return _appSettingReader is not null
+            ? _appSettingReader.GetIntAsync(
+                AppSettingKeys.CoupleDisconnectionAdminRejectCooldownDays,
+                _disconnectionOptions.AdminRejectCooldownDays,
+                min: 1,
+                max: 30,
+                cancellationToken: cancellationToken)
+            : Task.FromResult(_disconnectionOptions.AdminRejectCooldownDays);
+    }
+
     private async Task ExpireRequestInlineAsync(CoupleDisconnectionRequest request, DateTime now, CancellationToken cancellationToken)
     {
         request.Expire(now);
@@ -1127,12 +1260,14 @@ public sealed class CoupleService : ICoupleService
             .Distinct()
             .ToListAsync(cancellationToken);
 
+        var requestExpiryDays = await GetRequestExpiryDaysAsync(cancellationToken);
+        var dayUnit = requestExpiryDays == 1 ? "day" : "days";
         var eventId = Guid.NewGuid();
         var notificationItems = memberUserIds.Select(mUserId => new NotificationDispatchItem(
             mUserId,
             1,
             "Couple cancellation request expired",
-            "The couple cancellation request has expired after 7 days without response or escalation.",
+            $"The couple cancellation request has expired after {requestExpiryDays} {dayUnit} without response or escalation.",
             $"{{\"requestId\":\"{request.Id}\",\"coupleId\":\"{request.CoupleId}\"}}"
         )).ToList();
 
@@ -1169,12 +1304,18 @@ public sealed class CoupleService : ICoupleService
             .Where(profile => requesterIds.Contains(profile.UserId))
             .ToDictionaryAsync(profile => profile.UserId, profile => profile.DisplayName, cancellationToken);
 
+        var partnerResponseHours = requests.Any(req =>
+            req.Status == CoupleDisconnectionRequestStatus.PendingPartnerApproval && !req.PartnerDeadlineAt.HasValue)
+            ? await GetPartnerResponseHoursAsync(cancellationToken)
+            : _disconnectionOptions.PartnerResponseHours;
+
         return requests
             .Select(req => MapDisconnectionRequestResponse(
                 req,
                 displayNamesByUserId.TryGetValue(req.RequestedByUserId, out var name) ? name : string.Empty,
                 currentUserId,
-                now))
+                now,
+                partnerResponseHours))
             .ToList();
     }
 
@@ -1189,14 +1330,19 @@ public sealed class CoupleService : ICoupleService
             .Select(profile => profile.DisplayName)
             .FirstOrDefaultAsync(cancellationToken) ?? string.Empty;
 
-        return MapDisconnectionRequestResponse(request, requesterDisplayName, currentUserId, now);
+        var partnerResponseHours = request.Status == CoupleDisconnectionRequestStatus.PendingPartnerApproval && !request.PartnerDeadlineAt.HasValue
+            ? await GetPartnerResponseHoursAsync(cancellationToken)
+            : _disconnectionOptions.PartnerResponseHours;
+
+        return MapDisconnectionRequestResponse(request, requesterDisplayName, currentUserId, now, partnerResponseHours);
     }
 
-    private CoupleDisconnectionRequestResponse MapDisconnectionRequestResponse(
+    private static CoupleDisconnectionRequestResponse MapDisconnectionRequestResponse(
         CoupleDisconnectionRequest request,
         string requesterDisplayName,
         Guid currentUserId,
-        DateTime now)
+        DateTime now,
+        int partnerResponseHours)
     {
         var isNotExpired = !request.ExpiresAt.HasValue || now < request.ExpiresAt.Value;
         var canWithdraw = request.RequestedByUserId == currentUserId
@@ -1208,7 +1354,7 @@ public sealed class CoupleService : ICoupleService
                 || (request.Status == CoupleDisconnectionRequestStatus.PendingPartnerApproval
                     && (request.PartnerDeadlineAt.HasValue
                         ? now >= request.PartnerDeadlineAt.Value
-                        : request.CreatedAt <= now.AddHours(-_disconnectionOptions.PartnerResponseHours))));
+                        : request.CreatedAt <= now.AddHours(-partnerResponseHours))));
 
         var expiresAt = request.Status == CoupleDisconnectionRequestStatus.PendingAdminReview
             ? null
@@ -1493,7 +1639,7 @@ public sealed class CoupleService : ICoupleService
 
             return ApplicationResult<CoupleHeroBackgroundStateResponse>.Success(txResult.Value.State);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<CoupleHeroBackgroundStateResponse>(ex);
         }
@@ -1604,7 +1750,7 @@ public sealed class CoupleService : ICoupleService
 
             return ApplicationResult<CoupleHeroBackgroundStateResponse>.Success(txResult.Value.State);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<CoupleHeroBackgroundStateResponse>(ex);
         }
@@ -1613,7 +1759,13 @@ public sealed class CoupleService : ICoupleService
     private ApplicationResult<T> MapExceptionFailure<T>(Exception ex)
     {
         var status = _dbExceptionMapper.GetStatusCode(ex);
-        var error = _dbExceptionMapper.Map(ex);
+        var error = _dbExceptionMapper.Map(ex, ErrorCodes.CoupleConcurrencyConflict);
+
+        if (status == ApplicationResultStatus.InternalServerError)
+        {
+            _logger.LogError(ex, "Unexpected error in {ServiceName}.", nameof(CoupleService));
+        }
+
         return ApplicationResult<T>.Failure(status, error.Code, error.Message);
     }
 

@@ -72,6 +72,7 @@ public static class ErrorCodes
     public const string CoupleHeroSyncRequestNotFound = "COUPLE_HERO_SYNC_REQUEST_NOT_FOUND";
     public const string CoupleHeroSyncTargetOnly = "COUPLE_HERO_SYNC_TARGET_ONLY";
     public const string CoupleHeroSyncNotPending = "COUPLE_HERO_SYNC_NOT_PENDING";
+    public const string CoupleConcurrencyConflict = "COUPLE_CONCURRENCY_CONFLICT";
 
     public const string FileNotFound = "FILE_NOT_FOUND";
     public const string FileAccessDenied = "FILE_ACCESS_DENIED";
@@ -84,6 +85,7 @@ public static class ErrorCodes
     public const string FileOwnerRequired = "FILE_OWNER_REQUIRED";
     public const string FileAttachInvalidProvenance = "FILE_ATTACH_INVALID_PROVENANCE";
     public const string FileStorageFailed = "FILE_STORAGE_FAILED";
+    public const string FileConcurrencyConflict = "FILE_CONCURRENCY_CONFLICT";
 
     public const string MemoryNotFound = "MEMORY_NOT_FOUND";
     public const string MemoryInvalidStatus = "MEMORY_INVALID_STATUS";
@@ -92,6 +94,7 @@ public static class ErrorCodes
     public const string MemoryCoordinateInvalid = "MEMORY_COORDINATE_INVALID";
     public const string MemoryPublicSharingNotAllowed = "MEMORY_PUBLIC_SHARING_NOT_ALLOWED";
     public const string MemoryCoupleReadonly = "MEMORY_COUPLE_READONLY";
+    public const string MemoryConcurrencyConflict = "MEMORY_CONCURRENCY_CONFLICT";
 
     public const string FoodItemNotFound = "FOOD_ITEM_NOT_FOUND";
     public const string FoodItemDuplicateName = "FOOD_ITEM_DUPLICATE_NAME";
@@ -99,6 +102,7 @@ public static class ErrorCodes
     public const string FoodCoupleReadonly = "FOOD_COUPLE_READONLY";
     public const string FoodCategoryNotFound = "FOOD_CATEGORY_NOT_FOUND";
     public const string FoodCategoryInactive = "FOOD_CATEGORY_INACTIVE";
+    public const string FoodItemConcurrencyConflict = "FOOD_ITEM_CONCURRENCY_CONFLICT";
 
     public const string DatePlanNotFound = "DATE_PLAN_NOT_FOUND";
     public const string DatePlanInvalidStatusTransition = "DATE_PLAN_INVALID_STATUS_TRANSITION";
@@ -111,6 +115,7 @@ public static class ErrorCodes
     public const string DatePlanDiaryNoteReadonly = "DATE_PLAN_DIARY_NOTE_READONLY";
     public const string DatePlanCoupleReadonly = "DATE_PLAN_COUPLE_READONLY";
     public const string DatePlanBudgetBelowPiggyCurrentAmount = "DATE_PLAN_BUDGET_BELOW_PIGGY_CURRENT_AMOUNT";
+    public const string DatePlanConcurrencyConflict = "DATE_PLAN_CONCURRENCY_CONFLICT";
 
     public const string InvitationNotFound = "INVITATION_NOT_FOUND";
     public const string InvitationAlreadyPending = "INVITATION_ALREADY_PENDING";

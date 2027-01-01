@@ -4,6 +4,7 @@ using DatingWeb.Application.Manager;
 using DatingWeb.Contracts.Manager;
 using DatingWeb.Domain.Entities;
 using DatingWeb.Domain.Enums;
+using DatingWeb.Infrastructure.Common;
 using DatingWeb.Infrastructure.Persistence;
 using DatingWeb.Infrastructure.Reports;
 using DatingWeb.Infrastructure.SupportTickets;
@@ -18,19 +19,22 @@ public sealed class ManagerContentService : IManagerContentService
     private readonly IAuditWriter _auditWriter;
     private readonly ReportService _reportService;
     private readonly SupportTicketService _supportTicketService;
+    private readonly IDbExceptionMapper _dbExceptionMapper;
 
     public ManagerContentService(
         DatingWebDbContext dbContext,
         TimeProvider timeProvider,
         IAuditWriter auditWriter,
         ReportService reportService,
-        SupportTicketService supportTicketService)
+        SupportTicketService supportTicketService,
+        IDbExceptionMapper? dbExceptionMapper = null)
     {
         _dbContext = dbContext;
         _timeProvider = timeProvider;
         _auditWriter = auditWriter;
         _reportService = reportService;
         _supportTicketService = supportTicketService;
+        _dbExceptionMapper = dbExceptionMapper ?? new DbExceptionMapper();
     }
 
     public async Task<ApplicationResult<ManagerDashboardResponse>> GetDashboardAsync(
@@ -176,7 +180,13 @@ public sealed class ManagerContentService : IManagerContentService
             JsonSerializer.Serialize(new { entity.Code, entity.Name, entity.SortOrder, entity.IsActive }),
             eventId: Guid.NewGuid());
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        var conflictFailure = await TrySaveChangesHandlingConflictAsync<ManagerFoodCategoryResponse>(
+            $"Food category with code '{code}' already exists.",
+            cancellationToken);
+        if (conflictFailure is not null)
+        {
+            return conflictFailure;
+        }
 
         return ApplicationResult<ManagerFoodCategoryResponse>.Success(
             new ManagerFoodCategoryResponse(
@@ -255,7 +265,13 @@ public sealed class ManagerContentService : IManagerContentService
             JsonSerializer.Serialize(new { entity.Code, entity.Name, entity.SortOrder, entity.IsActive }),
             eventId: Guid.NewGuid());
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        var conflictFailure = await TrySaveChangesHandlingConflictAsync<ManagerFoodCategoryResponse>(
+            $"Food category with code '{code}' already exists.",
+            cancellationToken);
+        if (conflictFailure is not null)
+        {
+            return conflictFailure;
+        }
 
         var refCount = await _dbContext.FoodItems
             .AsNoTracking()
@@ -349,7 +365,13 @@ public sealed class ManagerContentService : IManagerContentService
             JsonSerializer.Serialize(new { entity.Code, entity.Name, entity.DayNumber, entity.MonthNumber, entity.IsActive }),
             eventId: Guid.NewGuid());
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        var conflictFailure = await TrySaveChangesHandlingConflictAsync<ManagerMilestoneTemplateResponse>(
+            $"Milestone template with code '{code}' already exists.",
+            cancellationToken);
+        if (conflictFailure is not null)
+        {
+            return conflictFailure;
+        }
 
         return ApplicationResult<ManagerMilestoneTemplateResponse>.Success(
             new ManagerMilestoneTemplateResponse(
@@ -418,7 +440,13 @@ public sealed class ManagerContentService : IManagerContentService
             JsonSerializer.Serialize(new { entity.Code, entity.Name, entity.DayNumber, entity.MonthNumber, entity.IsActive }),
             eventId: Guid.NewGuid());
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        var conflictFailure = await TrySaveChangesHandlingConflictAsync<ManagerMilestoneTemplateResponse>(
+            $"Milestone template with code '{code}' already exists.",
+            cancellationToken);
+        if (conflictFailure is not null)
+        {
+            return conflictFailure;
+        }
 
         var refCount = await _dbContext.CoupleMilestones
             .AsNoTracking()
@@ -434,6 +462,32 @@ public sealed class ManagerContentService : IManagerContentService
                 entity.IsActive,
                 refCount,
                 UtcDateTimeHelper.NormalizeUtc(entity.CreatedAt)));
+    }
+
+    private async Task<ApplicationResult<T>?> TrySaveChangesHandlingConflictAsync<T>(
+        string duplicateMessage,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            return null;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return ApplicationResult<T>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.CommonConflict,
+                "The resource was updated by another user. Please refresh and try again.");
+        }
+        catch (DbUpdateException ex) when (_dbExceptionMapper.GetStatusCode(ex) == ApplicationResultStatus.Conflict)
+        {
+            return ApplicationResult<T>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.TemplateCodeDuplicate,
+                duplicateMessage,
+                "code");
+        }
     }
 
     private static ApplicationError? ValidateMilestoneInput(

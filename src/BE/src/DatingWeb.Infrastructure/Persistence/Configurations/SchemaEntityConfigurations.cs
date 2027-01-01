@@ -212,6 +212,9 @@ public sealed class RefreshTokenConfiguration : IEntityTypeConfiguration<Refresh
 
         builder.HasIndex(token => token.UserId).HasDatabaseName("IX_RefreshTokens_UserId");
         builder.HasIndex(token => token.ExpiresAt).HasDatabaseName("IX_RefreshTokens_ExpiresAt");
+        builder.HasIndex(token => token.TokenHash)
+            .IsUnique()
+            .HasDatabaseName("UX_RefreshTokens_TokenHash");
 
         builder.HasOne<User>()
             .WithMany()
@@ -899,6 +902,11 @@ public sealed class ReportConfiguration : IEntityTypeConfiguration<Report>
 
         builder.HasIndex(report => new { report.TargetType, report.TargetId })
             .HasDatabaseName("IX_Reports_Target");
+
+        builder.HasIndex(report => new { report.ReporterUserId, report.TargetType, report.TargetId })
+            .IsUnique()
+            .HasFilter("[Status] IN (1, 2)")
+            .HasDatabaseName("UX_Reports_OpenTargetPerReporter");
 
         builder.HasOne<User>()
             .WithMany()

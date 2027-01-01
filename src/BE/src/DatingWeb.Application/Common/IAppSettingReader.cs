@@ -11,6 +11,7 @@ public static class AppSettingKeys
     public const string CoupleDisconnectionRequestExpiryDays = "CoupleDisconnection.RequestExpiryDays";
     public const string CoupleDisconnectionAdminRejectCooldownDays = "CoupleDisconnection.AdminRejectCooldownDays";
     public const string PiggyBankAllowOverTargetContribution = "PiggyBank.AllowOverTargetContribution";
+    public const string PiggyBankAllowCompletedGoalTransaction = "PiggyBank.AllowCompletedGoalTransaction";
     public const string DashboardUpcomingMilestoneWindowDays = "Dashboard.UpcomingMilestoneWindowDays";
     public const string DashboardMaxUpcomingMilestones = "Dashboard.MaxUpcomingMilestones";
 }
