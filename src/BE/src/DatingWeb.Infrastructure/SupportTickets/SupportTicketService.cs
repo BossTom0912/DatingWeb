@@ -274,7 +274,17 @@ public sealed class SupportTicketService : ISupportTicketService
             JsonSerializer.Serialize(new { Status = ticket.Status.ToString() }),
             eventId: Guid.NewGuid());
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return ApplicationResult<SupportTicketDetailResponse>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.SupportTicketConcurrencyConflict,
+                "Support ticket was updated by another user. Please refresh and try again.");
+        }
 
         var detail = await BuildDetailAsync(ticket, cancellationToken);
         return ApplicationResult<SupportTicketDetailResponse>.Success(detail);
@@ -723,7 +733,17 @@ public sealed class SupportTicketService : ISupportTicketService
                 eventId);
         }
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return ApplicationResult<SupportTicketMessageResponse>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.SupportTicketConcurrencyConflict,
+                "Support ticket was updated by another user. Please refresh and try again.");
+        }
 
         if (notifyRecipient.HasValue)
         {

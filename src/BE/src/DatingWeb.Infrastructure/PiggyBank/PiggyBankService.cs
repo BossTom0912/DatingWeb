@@ -10,12 +10,15 @@ using DatingWeb.Infrastructure.Common;
 using DatingWeb.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace DatingWeb.Infrastructure.PiggyBank;
 
 public sealed class PiggyBankService : IPiggyBankService
 {
+    private const int MaxListGoalsLimit = 200;
     private const string TransactionOperationName = "PiggyBank.Transaction.Create";
     private static readonly JsonSerializerOptions WebJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -49,6 +52,7 @@ public sealed class PiggyBankService : IPiggyBankService
     private readonly TimeProvider _timeProvider;
     private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
     private readonly IAppSettingReader? _appSettingReader;
+    private readonly ILogger<PiggyBankService> _logger;
 
     public PiggyBankService(
         DatingWebDbContext dbContext,
@@ -61,7 +65,8 @@ public sealed class PiggyBankService : IPiggyBankService
         IOptions<PiggyBankOptions> options,
         TimeProvider timeProvider,
         IRealtimeCoupleNotifier? realtimeNotifier = null,
-        IAppSettingReader? appSettingReader = null)
+        IAppSettingReader? appSettingReader = null,
+        ILogger<PiggyBankService>? logger = null)
     {
         _dbContext = dbContext;
         _coupleAccessGuard = coupleAccessGuard;
@@ -74,6 +79,7 @@ public sealed class PiggyBankService : IPiggyBankService
         _timeProvider = timeProvider;
         _realtimeNotifier = realtimeNotifier;
         _appSettingReader = appSettingReader;
+        _logger = logger ?? NullLogger<PiggyBankService>.Instance;
     }
 
     public async Task<ApplicationResult<IReadOnlyList<PiggyBankGoalSummaryResponse>>> ListGoalsAsync(
@@ -162,7 +168,9 @@ public sealed class PiggyBankService : IPiggyBankService
         var ascending = string.Equals(sortDirection, "asc", StringComparison.OrdinalIgnoreCase);
         goalsQuery = ApplyGoalSorting(goalsQuery, sortBy, ascending);
 
-        var goals = await goalsQuery.ToListAsync(cancellationToken);
+        var goals = await goalsQuery
+            .Take(MaxListGoalsLimit)
+            .ToListAsync(cancellationToken);
         var linkedPlanIds = goals
             .Where(g => g.DatePlanId.HasValue)
             .Select(g => g.DatePlanId!.Value)
@@ -310,7 +318,7 @@ public sealed class PiggyBankService : IPiggyBankService
 
             return result;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<PiggyBankGoalDetailResponse>(ex);
         }
@@ -425,7 +433,8 @@ public sealed class PiggyBankService : IPiggyBankService
                             "currencyCode");
                     }
 
-                    var allowExistingOverTarget = _options.AllowOverTargetContribution && input.TargetAmount == goal.TargetAmount;
+                    var allowExistingOverTarget = input.TargetAmount == goal.TargetAmount
+                        && await GetAllowOverTargetContributionAsync(ct);
                     if (input.TargetAmount < goal.CurrentAmount && !allowExistingOverTarget)
                     {
                         return ApplicationResult<PiggyBankGoalDetailResponse>.Failure(
@@ -474,7 +483,7 @@ public sealed class PiggyBankService : IPiggyBankService
 
             return result;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<PiggyBankGoalDetailResponse>(ex);
         }
@@ -593,7 +602,7 @@ public sealed class PiggyBankService : IPiggyBankService
 
             return result;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<PiggyBankGoalDetailResponse>(ex);
         }
@@ -876,7 +885,7 @@ public sealed class PiggyBankService : IPiggyBankService
                         input.Type,
                         input.AdjustmentDirection);
 
-                    var allowCompletedGoalTransaction = _options.AllowCompletedGoalTransaction;
+                    var allowCompletedGoalTransaction = await GetAllowCompletedGoalTransactionAsync(ct);
                     if (!allowCompletedGoalTransaction
                         && goal.Status == PiggyBankGoalStatus.Completed
                         && goal.DatePlanId.HasValue
@@ -918,12 +927,7 @@ public sealed class PiggyBankService : IPiggyBankService
                             "amount");
                     }
 
-                    var allowOverTarget = _options.AllowOverTargetContribution
-                        || (_appSettingReader is not null
-                            && await _appSettingReader.GetBoolAsync(
-                                AppSettingKeys.PiggyBankAllowOverTargetContribution,
-                                false,
-                                ct));
+                    var allowOverTarget = await GetAllowOverTargetContributionAsync(ct);
 
                     if (signedDelta > 0m && newBalance > goal.TargetAmount && !allowOverTarget)
                     {
@@ -1029,7 +1033,7 @@ public sealed class PiggyBankService : IPiggyBankService
 
             return result;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<PiggyBankTransactionOutcome>(ex);
         }
@@ -1401,7 +1405,13 @@ public sealed class PiggyBankService : IPiggyBankService
     private ApplicationResult<T> MapExceptionFailure<T>(Exception ex)
     {
         var status = _dbExceptionMapper.GetStatusCode(ex);
-        var error = _dbExceptionMapper.Map(ex);
+        var error = _dbExceptionMapper.Map(ex, ErrorCodes.PiggyGoalConcurrencyConflict);
+
+        if (status == ApplicationResultStatus.InternalServerError)
+        {
+            _logger.LogError(ex, "Unexpected error in {ServiceName}.", nameof(PiggyBankService));
+        }
+
         return ApplicationResult<T>.Failure(status, error.Code, error.Message, error.Field);
     }
 
@@ -1664,6 +1674,26 @@ public sealed class PiggyBankService : IPiggyBankService
     private static string? NormalizeOptional(string? value)
     {
         return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    }
+
+    private Task<bool> GetAllowOverTargetContributionAsync(CancellationToken cancellationToken)
+    {
+        return _appSettingReader is not null
+            ? _appSettingReader.GetBoolAsync(
+                AppSettingKeys.PiggyBankAllowOverTargetContribution,
+                _options.AllowOverTargetContribution,
+                cancellationToken)
+            : Task.FromResult(_options.AllowOverTargetContribution);
+    }
+
+    private Task<bool> GetAllowCompletedGoalTransactionAsync(CancellationToken cancellationToken)
+    {
+        return _appSettingReader is not null
+            ? _appSettingReader.GetBoolAsync(
+                AppSettingKeys.PiggyBankAllowCompletedGoalTransaction,
+                _options.AllowCompletedGoalTransaction,
+                cancellationToken)
+            : Task.FromResult(_options.AllowCompletedGoalTransaction);
     }
 
     private static DateTime NormalizeUtc(DateTime value) => UtcDateTimeHelper.NormalizeUtc(value);

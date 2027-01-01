@@ -154,7 +154,17 @@ public sealed class ReportService : IReportService
             }),
             eventId: Guid.NewGuid());
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex is not DbUpdateConcurrencyException && _dbExceptionMapper.GetStatusCode(ex) == ApplicationResultStatus.Conflict)
+        {
+            return ApplicationResult<UserReportDetailResponse>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.ReportDuplicateOpen,
+                "You already have an open report for this target.");
+        }
 
         return ApplicationResult<UserReportDetailResponse>.Success(
             new UserReportDetailResponse(
@@ -1203,6 +1213,28 @@ public sealed class ReportService : IReportService
         if (targetType == ReportTargetType.User)
         {
             if (targetId == reporterUserId) return (false, null);
+
+            // BOLA: restrict User reports to current/former couple partners or users with couple invitation history.
+            var isCurrentOrFormerPartner = await (
+                from selfMember in _dbContext.CoupleMembers.AsNoTracking()
+                join targetMember in _dbContext.CoupleMembers.AsNoTracking()
+                    on selfMember.CoupleId equals targetMember.CoupleId
+                where selfMember.UserId == reporterUserId
+                    && targetMember.UserId == targetId
+                select selfMember.CoupleId)
+                .AnyAsync(cancellationToken);
+
+            var hasRelationship = isCurrentOrFormerPartner || await _dbContext.CoupleInvitations
+                .AsNoTracking()
+                .AnyAsync(
+                    ci => (ci.SenderUserId == reporterUserId && ci.ReceiverUserId == targetId)
+                        || (ci.SenderUserId == targetId && ci.ReceiverUserId == reporterUserId),
+                    cancellationToken);
+
+            if (!hasRelationship)
+            {
+                return (false, null);
+            }
 
             var targetUser = await (
                 from u in _dbContext.Users.AsNoTracking()

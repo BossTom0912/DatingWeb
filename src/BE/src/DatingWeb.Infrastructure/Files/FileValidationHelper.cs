@@ -4,7 +4,7 @@ using DatingWeb.Application.Files;
 
 namespace DatingWeb.Infrastructure.Files;
 
-internal enum DetectedImageFormat
+public enum DetectedImageFormat
 {
     Unknown = 0,
     Jpeg = 1,
@@ -12,18 +12,48 @@ internal enum DetectedImageFormat
     Webp = 3
 }
 
-internal sealed record ValidatedUploadPayload(
-    string SafeOriginalFileName,
-    string NormalizedExtension,
-    string NormalizedContentType,
-    long SizeBytes,
-    string Sha256Hash,
-    MemoryStream Buffer) : IDisposable
+public sealed class ValidatedUploadPayload : IDisposable, IAsyncDisposable
 {
-    public void Dispose() => Buffer.Dispose();
+    public ValidatedUploadPayload(
+        string safeOriginalFileName,
+        string normalizedExtension,
+        string normalizedContentType,
+        long sizeBytes,
+        string sha256Hash,
+        FileStream content,
+        string tempFilePath)
+    {
+        SafeOriginalFileName = safeOriginalFileName;
+        NormalizedExtension = normalizedExtension;
+        NormalizedContentType = normalizedContentType;
+        SizeBytes = sizeBytes;
+        Sha256Hash = sha256Hash;
+        Content = content;
+        TempFilePath = tempFilePath;
+    }
+
+    public string SafeOriginalFileName { get; }
+    public string NormalizedExtension { get; }
+    public string NormalizedContentType { get; }
+    public long SizeBytes { get; }
+    public string Sha256Hash { get; }
+    public FileStream Content { get; }
+    public string TempFilePath { get; }
+
+    public void Dispose()
+    {
+        Content.Dispose();
+        FileValidationHelper.TryDeleteTempFile(TempFilePath);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await Content.DisposeAsync();
+        FileValidationHelper.TryDeleteTempFile(TempFilePath);
+    }
 }
 
-internal static class FileValidationHelper
+public static class FileValidationHelper
 {
     public static bool TryParsePurpose(string? rawPurpose, out FilePurpose purpose)
     {
@@ -67,14 +97,15 @@ internal static class FileValidationHelper
         return false;
     }
 
-    public static async Task<ValidatedUploadPayload> ValidateAndBufferAsync(
+    public static async Task<ValidatedUploadPayload> ValidateAndStageToTempFileAsync(
         Stream? contentStream,
         string? originalFileName,
         string? contentType,
         FilePurpose purpose,
         FileStorageOptions options,
         CancellationToken cancellationToken,
-        long? maxBytesOverride = null)
+        long? maxBytesOverride = null,
+        string? tempDirectory = null)
     {
         if (contentStream is null || string.IsNullOrWhiteSpace(originalFileName))
         {
@@ -110,11 +141,28 @@ internal static class FileValidationHelper
             }
         }
 
-        var bufferStream = new MemoryStream();
+        var effectiveTempDir = string.IsNullOrWhiteSpace(tempDirectory)
+            ? Path.GetTempPath()
+            : tempDirectory;
+        Directory.CreateDirectory(effectiveTempDir);
+        var tempFilePath = Path.Combine(effectiveTempDir, $"dw_upload_{Guid.NewGuid():N}.tmp");
+
+        FileStream? tempStream = null;
+        var ownershipTransferred = false;
         try
         {
+            tempStream = new FileStream(
+                tempFilePath,
+                FileMode.CreateNew,
+                FileAccess.ReadWrite,
+                FileShare.None,
+                bufferSize: 81920,
+                useAsync: true);
+
             using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var chunk = new byte[81920];
+            var headerBuffer = new byte[32];
+            var headerLength = 0;
             long totalBytes = 0;
 
             int bytesRead;
@@ -130,8 +178,15 @@ internal static class FileValidationHelper
                         "file");
                 }
 
+                if (headerLength < headerBuffer.Length)
+                {
+                    var copyCount = Math.Min(bytesRead, headerBuffer.Length - headerLength);
+                    Buffer.BlockCopy(chunk, 0, headerBuffer, headerLength, copyCount);
+                    headerLength += copyCount;
+                }
+
                 hasher.AppendData(chunk, 0, bytesRead);
-                await bufferStream.WriteAsync(chunk.AsMemory(0, bytesRead), cancellationToken);
+                await tempStream.WriteAsync(chunk.AsMemory(0, bytesRead), cancellationToken);
             }
 
             if (totalBytes == 0)
@@ -143,7 +198,7 @@ internal static class FileValidationHelper
                     "file");
             }
 
-            if (!HasMatchingImageSignature(bufferStream.GetBuffer(), (int)Math.Min(totalBytes, 32), normalizedExtension, normalizedMime))
+            if (!HasMatchingImageSignature(headerBuffer, headerLength, normalizedExtension, normalizedMime))
             {
                 throw new FileOperationException(
                     ApplicationResultStatus.ValidationError,
@@ -154,20 +209,45 @@ internal static class FileValidationHelper
 
             var hashBytes = hasher.GetHashAndReset();
             var sha256Hex = Convert.ToHexString(hashBytes).ToLowerInvariant();
-            bufferStream.Position = 0;
+            await tempStream.FlushAsync(cancellationToken);
+            tempStream.Position = 0;
 
+            ownershipTransferred = true;
             return new ValidatedUploadPayload(
                 safeFileName,
                 normalizedExtension,
                 normalizedMime,
                 totalBytes,
                 sha256Hex,
-                bufferStream);
+                tempStream,
+                tempFilePath);
+        }
+        finally
+        {
+            if (!ownershipTransferred)
+            {
+                if (tempStream is not null)
+                {
+                    await tempStream.DisposeAsync();
+                }
+
+                TryDeleteTempFile(tempFilePath);
+            }
+        }
+    }
+
+    internal static void TryDeleteTempFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
         }
         catch
         {
-            await bufferStream.DisposeAsync();
-            throw;
+            // Best-effort temp cleanup
         }
     }
 

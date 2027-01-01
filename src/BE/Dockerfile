@@ -47,12 +47,11 @@ USER root
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /app/App_Data/Uploads /app/App_Data/DataProtectionKeys /app/db-scripts \
-    && chown -R app:app /app/App_Data /app/db-scripts
+    && mkdir -p /app/App_Data/Uploads /app/App_Data/DataProtectionKeys \
+    && chown -R app:app /app/App_Data
 
 # Keep application binaries read-only to `app`; only /app/App_Data/* is writable at runtime
 COPY --from=build /app/publish/api ./
-COPY --from=build --chown=app:app /src/docs/DB /app/db-scripts
 
 # Built-in non-root .NET 8 user `app` (UID 1654, GID 1654)
 USER app

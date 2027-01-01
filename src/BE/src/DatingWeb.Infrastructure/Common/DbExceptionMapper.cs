@@ -30,10 +30,19 @@ public sealed class DbExceptionMapper : IDbExceptionMapper
 
     public ApplicationError Map(Exception exception)
     {
+        return Map(exception, ErrorCodes.PiggyGoalConcurrencyConflict);
+    }
+
+    public ApplicationError Map(Exception exception, string? concurrencyErrorCode)
+    {
         if (exception is DbUpdateConcurrencyException)
         {
+            var resolvedCode = string.IsNullOrWhiteSpace(concurrencyErrorCode)
+                ? ErrorCodes.PiggyGoalConcurrencyConflict
+                : concurrencyErrorCode;
+
             return new ApplicationError(
-                ErrorCodes.PiggyGoalConcurrencyConflict,
+                resolvedCode,
                 "The resource has been modified by another concurrent transaction. Please reload and retry.");
         }
 
@@ -58,6 +67,13 @@ public sealed class DbExceptionMapper : IDbExceptionMapper
         return new ApplicationError(
             ErrorCodes.CommonUnexpectedError,
             "An unexpected error occurred.");
+    }
+
+    public ApplicationResult<T> MapFailure<T>(Exception exception, string? concurrencyErrorCode = null)
+    {
+        var status = GetStatusCode(exception);
+        var error = Map(exception, concurrencyErrorCode);
+        return ApplicationResult<T>.Failure(status, error.Code, error.Message, error.Field);
     }
 
     private static ApplicationError MapUniqueConstraint(string message)

@@ -1,4 +1,6 @@
 using System.IdentityModel.Tokens.Jwt;
+using System.Net;
+using System.Net.Sockets;
 using DatingWeb.Application.Auth;
 using DatingWeb.Application.Common;
 using DatingWeb.Application.Files;
@@ -541,5 +543,606 @@ public class AuthAndProfileBugfixUnitTests
         Assert.True(await db.PendingRegistrations.AnyAsync(p => p.Id == unrelatedExpired.Id));
         Assert.True(await db.PendingRegistrations.AnyAsync(p =>
             p.NormalizedEmail == "NEWOWNER@EXAMPLE.COM" && p.NormalizedUserName == "DESIRED_HANDLE"));
+    }
+
+    private sealed class CountingPasswordHashService : IPasswordHashService
+    {
+        private readonly PasswordHashService _inner = new(new PasswordHasher<User>());
+        public int VerifyCallCount { get; private set; }
+
+        public string HashPassword(User user, string password) => _inner.HashPassword(user, password);
+
+        public bool VerifyPassword(User user, string passwordHash, string providedPassword)
+        {
+            VerifyCallCount++;
+            return _inner.VerifyPassword(user, passwordHash, providedPassword);
+        }
+    }
+
+    private sealed class CancellingEmailSender : IEmailSender
+    {
+        public Task SendEmailVerificationCodeAsync(
+            string recipientEmail,
+            string displayName,
+            string code,
+            DateTime expiresAt,
+            CancellationToken cancellationToken)
+            => throw new OperationCanceledException(cancellationToken);
+
+        public Task SendPasswordResetCodeAsync(
+            string recipientEmail,
+            string displayName,
+            string code,
+            DateTime expiresAt,
+            CancellationToken cancellationToken)
+            => throw new OperationCanceledException(cancellationToken);
+    }
+
+    [Fact]
+    public async Task RefreshAsync_WhenTokenReused_RotatesSecurityStampInvalidatesCachePushesSessionRevokedAndRejectsOldAccessToken()
+    {
+        await using var db = CreateDb();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 10, 0, 0, TimeSpan.Zero));
+        var now = clock.GetUtcNow().UtcDateTime;
+
+        var passwordHasher = new PasswordHashService(new PasswordHasher<User>());
+        var user = CreateConfirmedUser("reuse@example.com", "reuse_user", now);
+        user.SetPasswordHash(passwordHasher.HashPassword(user, "StrongPass@123"));
+        db.Users.Add(user);
+        db.UserProfiles.Add(UserProfile.Create(user.Id, "Reuse User", "AURA-REU001", now));
+        await db.SaveChangesAsync();
+
+        var jwtOptions = Options.Create(CreateJwtOptions(securityStampCacheSeconds: 60));
+        var validator = new UserSessionSecurityValidator(db, new MemoryCache(new MemoryCacheOptions()), jwtOptions);
+        var tokenService = new TokenService(jwtOptions);
+        var notifier = new RecordingRealtimeNotifier();
+
+        var sut = new AuthService(
+            db,
+            passwordHasher,
+            tokenService,
+            new StubAuraIdGenerator(),
+            jwtOptions,
+            Options.Create(new AuthOptions()),
+            Options.Create(new EmailVerificationOptions
+            {
+                SmtpHost = "smtp.test.local",
+                SmtpPort = 587,
+                UseSsl = true,
+                SmtpUserName = "mailer",
+                SmtpPassword = "smtp-test-password",
+                SenderEmail = "noreply@test.local"
+            }),
+            new StubEmailSender(),
+            new PasswordHasher<PendingRegistration>(),
+            clock,
+            validator,
+            realtimeNotifier: notifier);
+
+        var loginResult = await sut.LoginAsync(new LoginRequest("reuse@example.com", "StrongPass@123"), null, null, CancellationToken.None);
+        Assert.True(loginResult.IsSuccess);
+        var oldAccessToken = loginResult.Value!.AccessToken;
+        var originalRefreshToken = loginResult.Value.RefreshToken;
+
+        var parsedOldJwt = new JwtSecurityTokenHandler().ReadJwtToken(oldAccessToken);
+        var oldStampClaim = parsedOldJwt.Claims.Single(c => c.Type == AuthClaimTypes.SecurityStamp).Value;
+        Assert.True(await validator.IsSessionValidAsync(user.Id, oldStampClaim));
+
+        // Rotate once legitimately
+        var rotatedResult = await sut.RefreshAsync(new RefreshTokenRequest(originalRefreshToken), null, null, CancellationToken.None);
+        Assert.True(rotatedResult.IsSuccess);
+        var rotatedRefreshToken = rotatedResult.Value!.RefreshToken;
+
+        // Replay originalRefreshToken -> 409 Conflict + rotates stamp + revokes all tokens + invalidates cache + SignalR SessionRevoked
+        var reuseResult = await sut.RefreshAsync(new RefreshTokenRequest(originalRefreshToken), null, null, CancellationToken.None);
+        Assert.False(reuseResult.IsSuccess);
+        Assert.Equal(ApplicationResultStatus.Conflict, reuseResult.Status);
+        Assert.Equal(ErrorCodes.AuthRefreshTokenReused, reuseResult.Error!.Code);
+
+        // Old access token stamp is immediately invalid even with SecurityStampCacheSeconds = 60
+        Assert.False(await validator.IsSessionValidAsync(user.Id, oldStampClaim));
+
+        // Rotated refresh token was also revoked
+        var secondReuseResult = await sut.RefreshAsync(new RefreshTokenRequest(rotatedRefreshToken), null, null, CancellationToken.None);
+        Assert.False(secondReuseResult.IsSuccess);
+        Assert.Equal(ErrorCodes.AuthRefreshTokenReused, secondReuseResult.Error!.Code);
+
+        Assert.Contains(notifier.Events, ev => ev.EventType == RealtimeCoupleEvents.SessionRevoked && ev.UserIds.Contains(user.Id));
+    }
+
+    [Fact]
+    public async Task RegisterAsync_And_LoginAsync_PasswordExceedingMaxLength_RejectedBeforePasswordHashing()
+    {
+        await using var db = CreateDb();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 10, 0, 0, TimeSpan.Zero));
+        var now = clock.GetUtcNow().UtcDateTime;
+
+        var countingHasher = new CountingPasswordHashService();
+        var user = CreateConfirmedUser("dos@example.com", "dos_user", now);
+        user.SetPasswordHash(countingHasher.HashPassword(user, "ValidPass@123"));
+        db.Users.Add(user);
+        await db.SaveChangesAsync();
+
+        var jwtOptions = Options.Create(CreateJwtOptions());
+        var emailSender = new StubEmailSender();
+        var sut = new AuthService(
+            db,
+            countingHasher,
+            new TokenService(jwtOptions),
+            new StubAuraIdGenerator(),
+            jwtOptions,
+            Options.Create(new AuthOptions { PasswordMaxLength = 128 }),
+            Options.Create(new EmailVerificationOptions
+            {
+                SmtpHost = "smtp.test.local",
+                SmtpPort = 587,
+                UseSsl = true,
+                SmtpUserName = "mailer",
+                SmtpPassword = "smtp-test-password",
+                SenderEmail = "noreply@test.local"
+            }),
+            emailSender,
+            new PasswordHasher<PendingRegistration>(),
+            clock);
+
+        var overlongPassword = new string('A', 129);
+        var regResult = await sut.RegisterAsync(
+            new RegisterRequest("newdos@example.com", "newdos_user", overlongPassword, "DoS Test"),
+            CancellationToken.None);
+
+        Assert.False(regResult.IsSuccess);
+        Assert.Equal(ApplicationResultStatus.ValidationError, regResult.Status);
+        Assert.Equal(ErrorCodes.ValidationMaxLength, regResult.Error!.Code);
+        Assert.Equal(nameof(RegisterRequest.Password), regResult.Error.Field);
+        Assert.Equal(0, emailSender.SendCount);
+
+        var loginResult = await sut.LoginAsync(new LoginRequest("dos@example.com", overlongPassword), null, null, CancellationToken.None);
+        Assert.False(loginResult.IsSuccess);
+        Assert.Equal(ApplicationResultStatus.Unauthorized, loginResult.Status);
+        Assert.Equal(ErrorCodes.AuthInvalidCredentials, loginResult.Error!.Code);
+        Assert.Equal(0, countingHasher.VerifyCallCount);
+    }
+
+    [Fact]
+    public async Task RegisterResendAndForgotPassword_WhenCancelledDuringSmtp_CompensatesDbAndPropagatesCancellation()
+    {
+        await using var db = CreateDb();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 10, 0, 0, TimeSpan.Zero));
+        var now = clock.GetUtcNow().UtcDateTime;
+
+        var passwordHasher = new PasswordHashService(new PasswordHasher<User>());
+        var confirmedUser = CreateConfirmedUser("cancel@example.com", "cancel_user", now);
+        confirmedUser.SetPasswordHash(passwordHasher.HashPassword(confirmedUser, "StrongPass@123"));
+        db.Users.Add(confirmedUser);
+        db.UserProfiles.Add(UserProfile.Create(confirmedUser.Id, "Cancel User", "AURA-CNC001", now));
+
+        var existingResetToken = PasswordResetToken.Create(
+            confirmedUser.Id,
+            confirmedUser.NormalizedEmail,
+            "old_reset_hash",
+            now.AddMinutes(15),
+            now.AddMinutes(-5));
+        db.PasswordResetTokens.Add(existingResetToken);
+        await db.SaveChangesAsync();
+
+        var jwtOptions = Options.Create(CreateJwtOptions());
+        var sut = new AuthService(
+            db,
+            passwordHasher,
+            new TokenService(jwtOptions),
+            new StubAuraIdGenerator(),
+            jwtOptions,
+            Options.Create(new AuthOptions()),
+            Options.Create(new EmailVerificationOptions
+            {
+                SmtpHost = "smtp.test.local",
+                SmtpPort = 587,
+                UseSsl = true,
+                SmtpUserName = "mailer",
+                SmtpPassword = "smtp-test-password",
+                SenderEmail = "noreply@test.local"
+            }),
+            new CancellingEmailSender(),
+            new PasswordHasher<PendingRegistration>(),
+            clock);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            sut.RegisterAsync(
+                new RegisterRequest("pendingcancel@example.com", "pend_cancel", "StrongPass@123", "Pending Cancel"),
+                cts.Token));
+        Assert.False(await db.PendingRegistrations.AnyAsync(p => p.NormalizedEmail == "PENDINGCANCEL@EXAMPLE.COM"));
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            sut.ForgotPasswordAsync(new ForgotPasswordRequest(confirmedUser.Email), cts.Token));
+        var tokensAfterCancel = await db.PasswordResetTokens.Where(t => t.UserId == confirmedUser.Id).ToListAsync();
+        var preservedToken = Assert.Single(tokensAfterCancel);
+        Assert.Equal(existingResetToken.Id, preservedToken.Id);
+        Assert.Null(preservedToken.UsedAt);
+
+        // ResendEmailVerificationAsync cancellation restores previous OTP and LastCodeSentAt
+        var prevSentAt = now.AddMinutes(-2);
+        var prevExpiresAt = now.AddMinutes(8);
+        var existingPending = PendingRegistration.Create(
+            "resendcancel@example.com",
+            "RESENDCANCEL@EXAMPLE.COM",
+            "resend_cancel",
+            "RESEND_CANCEL",
+            "Resend Cancel",
+            "pw_hash",
+            "prev_code_hash",
+            prevExpiresAt,
+            prevSentAt);
+        db.PendingRegistrations.Add(existingPending);
+        await db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            sut.ResendEmailVerificationAsync(new ResendEmailVerificationRequest("resendcancel@example.com"), cts.Token));
+        var pendingAfterCancel = await db.PendingRegistrations.SingleAsync(p => p.Id == existingPending.Id);
+        Assert.Equal("prev_code_hash", pendingAfterCancel.CodeHash);
+        Assert.Equal(prevSentAt, pendingAfterCancel.LastCodeSentAt);
+        Assert.Equal(prevExpiresAt, pendingAfterCancel.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task SmtpEmailSender_DefaultTimeoutIs15s_AndTimesOutPromptlyWhenServerStalls()
+    {
+        var defaultOptions = new EmailVerificationOptions();
+        Assert.Equal(15, defaultOptions.SmtpTimeoutSeconds);
+
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        using var acceptCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var acceptTask = listener.AcceptTcpClientAsync(acceptCts.Token).AsTask();
+
+        var sender = new SmtpEmailSender(
+            Options.Create(new EmailVerificationOptions
+            {
+                SmtpHost = "127.0.0.1",
+                SmtpPort = port,
+                UseSsl = false,
+                SmtpUserName = "mailer",
+                SmtpPassword = "smtp-test-password",
+                SenderEmail = "noreply@test.local",
+                SenderName = "Aura of Intimacy",
+                SmtpTimeoutSeconds = 1
+            }),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SmtpEmailSender>.Instance);
+
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            sender.SendEmailVerificationCodeAsync(
+                "user@example.com",
+                "Nguyễn Văn A",
+                "123456",
+                new DateTime(2026, 12, 10, 12, 0, 0, DateTimeKind.Utc),
+                CancellationToken.None));
+
+        using var accepted = await acceptTask;
+    }
+
+    [Fact]
+    public async Task ValidateSmtpConfiguration_DoesNotLeakInternalConfigFilename()
+    {
+        await using var db = CreateDb();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 10, 0, 0, TimeSpan.Zero));
+        var jwtOptions = Options.Create(CreateJwtOptions());
+
+        var sut = new AuthService(
+            db,
+            new PasswordHashService(new PasswordHasher<User>()),
+            new TokenService(jwtOptions),
+            new StubAuraIdGenerator(),
+            jwtOptions,
+            Options.Create(new AuthOptions()),
+            Options.Create(new EmailVerificationOptions()),
+            new StubEmailSender(),
+            new PasswordHasher<PendingRegistration>(),
+            clock);
+
+        var res = await sut.RegisterAsync(
+            new RegisterRequest("noleak@example.com", "noleak_user", "StrongPass@123", "No Leak"),
+            CancellationToken.None);
+
+        Assert.False(res.IsSuccess);
+        Assert.Equal(ErrorCodes.AuthEmailSmtpNotConfigured, res.Error!.Code);
+        Assert.DoesNotContain("appsettings.Local.json", res.Error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private sealed class InterceptingFailingEmailSender : IEmailSender
+    {
+        private readonly Func<string, Task> _onBeforeFail;
+
+        public InterceptingFailingEmailSender(Func<string, Task> onBeforeFail)
+        {
+            _onBeforeFail = onBeforeFail;
+        }
+
+        public async Task SendEmailVerificationCodeAsync(
+            string recipientEmail,
+            string displayName,
+            string code,
+            DateTime expiresAt,
+            CancellationToken cancellationToken)
+        {
+            await _onBeforeFail(code);
+            throw new InvalidOperationException("Simulated SMTP failure after concurrent DB update.");
+        }
+
+        public async Task SendPasswordResetCodeAsync(
+            string recipientEmail,
+            string displayName,
+            string code,
+            DateTime expiresAt,
+            CancellationToken cancellationToken)
+        {
+            await _onBeforeFail(code);
+            throw new InvalidOperationException("Simulated SMTP failure after concurrent DB update.");
+        }
+    }
+
+    [Fact]
+    public async Task CompensateForgotPassword_WhenConcurrentResetConsumedNewToken_DoesNotDeleteConsumedTokenOrResurrectOldOtp()
+    {
+        var dbName = Guid.NewGuid().ToString("N");
+        await using var db = CreateDb(dbName);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 10, 0, 0, TimeSpan.Zero));
+        var now = clock.GetUtcNow().UtcDateTime;
+
+        var passwordHasher = new PasswordHashService(new PasswordHasher<User>());
+        var user = CreateConfirmedUser("race_reset@example.com", "race_reset_user", now);
+        user.SetPasswordHash(passwordHasher.HashPassword(user, "InitialPass@123"));
+        db.Users.Add(user);
+        db.UserProfiles.Add(UserProfile.Create(user.Id, "Race Reset", "AURA-RAC001", now));
+
+        var oldToken = PasswordResetToken.Create(
+            user.Id,
+            user.NormalizedEmail,
+            "old_reset_hash",
+            now.AddMinutes(10),
+            now.AddMinutes(-5));
+        db.PasswordResetTokens.Add(oldToken);
+        await db.SaveChangesAsync();
+
+        var jwtOptions = Options.Create(CreateJwtOptions());
+        var smtpOptions = Options.Create(new EmailVerificationOptions
+        {
+            SmtpHost = "smtp.test.local",
+            SmtpPort = 587,
+            UseSsl = true,
+            SmtpUserName = "mailer",
+            SmtpPassword = "smtp-test-password",
+            SenderEmail = "noreply@test.local"
+        });
+        var resetOptions = Options.Create(new PasswordResetOptions());
+        var resetHasher = new PasswordHasher<PasswordResetToken>();
+
+        var emailSender = new InterceptingFailingEmailSender(async issuedCode =>
+        {
+            // Simulate concurrent ResetPasswordAsync consuming the newly committed token while SMTP is in flight
+            await using var concurrentDb = CreateDb(dbName);
+            var concurrentSut = new AuthService(
+                concurrentDb,
+                passwordHasher,
+                new TokenService(jwtOptions),
+                new StubAuraIdGenerator(),
+                jwtOptions,
+                Options.Create(new AuthOptions()),
+                smtpOptions,
+                new StubEmailSender(),
+                new PasswordHasher<PendingRegistration>(),
+                clock,
+                passwordResetOptions: resetOptions,
+                passwordResetTokenHasher: resetHasher);
+
+            var resetRes = await concurrentSut.ResetPasswordAsync(
+                new ResetPasswordRequest(user.Email, issuedCode, "ConcurrentNewPass@123"),
+                CancellationToken.None);
+            Assert.True(resetRes.IsSuccess);
+        });
+
+        var sut = new AuthService(
+            db,
+            passwordHasher,
+            new TokenService(jwtOptions),
+            new StubAuraIdGenerator(),
+            jwtOptions,
+            Options.Create(new AuthOptions()),
+            smtpOptions,
+            emailSender,
+            new PasswordHasher<PendingRegistration>(),
+            clock,
+            passwordResetOptions: resetOptions,
+            passwordResetTokenHasher: resetHasher);
+
+        var forgotRes = await sut.ForgotPasswordAsync(new ForgotPasswordRequest(user.Email), CancellationToken.None);
+        Assert.False(forgotRes.IsSuccess);
+        Assert.Equal(ApplicationResultStatus.ServiceUnavailable, forgotRes.Status);
+
+        await using var verifyDb = CreateDb(dbName);
+        var tokens = await verifyDb.PasswordResetTokens
+            .Where(t => t.UserId == user.Id)
+            .OrderBy(t => t.CreatedAt)
+            .ToListAsync();
+        Assert.Equal(2, tokens.Count);
+        Assert.All(tokens, t => Assert.NotNull(t.UsedAt));
+    }
+
+    [Fact]
+    public async Task CompensatePendingRegistration_WhenConcurrentOverwriteOrUsernameClaim_PreservesNewerAndPreventsConflict()
+    {
+        // Case A: Concurrent RegisterAsync overwrote CodeHash while SMTP was in-flight -> compensate must NOT overwrite newer registration
+        var dbNameA = Guid.NewGuid().ToString("N");
+        await using (var dbA = CreateDb(dbNameA))
+        {
+            var clockA = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 10, 0, 0, TimeSpan.Zero));
+            var jwtOptions = Options.Create(CreateJwtOptions());
+            var smtpOptions = Options.Create(new EmailVerificationOptions
+            {
+                SmtpHost = "smtp.test.local",
+                SmtpPort = 587,
+                UseSsl = true,
+                SmtpUserName = "mailer",
+                SmtpPassword = "smtp-test-password",
+                SenderEmail = "noreply@test.local",
+                ResendCooldownSeconds = 1
+            });
+            var pendingHasher = new PasswordHasher<PendingRegistration>();
+
+            var emailSenderA = new InterceptingFailingEmailSender(async _ =>
+            {
+                clockA.Advance(TimeSpan.FromSeconds(5));
+                await using var concurrentDb = CreateDb(dbNameA);
+                var concurrentSut = new AuthService(
+                    concurrentDb,
+                    new PasswordHashService(new PasswordHasher<User>()),
+                    new TokenService(jwtOptions),
+                    new StubAuraIdGenerator(),
+                    jwtOptions,
+                    Options.Create(new AuthOptions()),
+                    smtpOptions,
+                    new StubEmailSender(),
+                    pendingHasher,
+                    clockA);
+
+                var overwriteRes = await concurrentSut.RegisterAsync(
+                    new RegisterRequest("race_reg@example.com", "race_reg_new", "StrongPass@123", "Newer Name"),
+                    CancellationToken.None);
+                Assert.True(overwriteRes.IsSuccess);
+            });
+
+            var sutA = new AuthService(
+                dbA,
+                new PasswordHashService(new PasswordHasher<User>()),
+                new TokenService(jwtOptions),
+                new StubAuraIdGenerator(),
+                jwtOptions,
+                Options.Create(new AuthOptions()),
+                smtpOptions,
+                emailSenderA,
+                pendingHasher,
+                clockA);
+
+            var regRes = await sutA.RegisterAsync(
+                new RegisterRequest("race_reg@example.com", "race_reg_old", "StrongPass@123", "Old Name"),
+                CancellationToken.None);
+            Assert.False(regRes.IsSuccess);
+            Assert.Equal(ApplicationResultStatus.ServiceUnavailable, regRes.Status);
+
+            await using var verifyDbA = CreateDb(dbNameA);
+            var preserved = await verifyDbA.PendingRegistrations.SingleAsync(p => p.NormalizedEmail == "RACE_REG@EXAMPLE.COM");
+            Assert.Equal("Newer Name", preserved.DisplayName);
+            Assert.Equal("race_reg_new", preserved.UserName);
+        }
+
+        // Case B: Existing pending updates username (old_handle -> new_handle), concurrent pending claims old_handle during SMTP -> compensate deletes pending cleanly
+        var dbNameB = Guid.NewGuid().ToString("N");
+        await using (var dbB = CreateDb(dbNameB))
+        {
+            var clockB = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 10, 0, 0, TimeSpan.Zero));
+            var nowB = clockB.GetUtcNow().UtcDateTime;
+            var existingPending = PendingRegistration.Create(
+                "claimer@example.com",
+                "CLAIMER@EXAMPLE.COM",
+                "old_handle",
+                "OLD_HANDLE",
+                "Original",
+                "pw_hash",
+                "orig_code_hash",
+                nowB.AddMinutes(10),
+                nowB.AddMinutes(-5));
+            dbB.PendingRegistrations.Add(existingPending);
+            await dbB.SaveChangesAsync();
+
+            var jwtOptions = Options.Create(CreateJwtOptions());
+            var smtpOptions = Options.Create(new EmailVerificationOptions
+            {
+                SmtpHost = "smtp.test.local",
+                SmtpPort = 587,
+                UseSsl = true,
+                SmtpUserName = "mailer",
+                SmtpPassword = "smtp-test-password",
+                SenderEmail = "noreply@test.local"
+            });
+
+            var emailSenderB = new InterceptingFailingEmailSender(async _ =>
+            {
+                await using var concurrentDb = CreateDb(dbNameB);
+                concurrentDb.PendingRegistrations.Add(PendingRegistration.Create(
+                    "other@example.com",
+                    "OTHER@EXAMPLE.COM",
+                    "old_handle",
+                    "OLD_HANDLE",
+                    "Other User",
+                    "pw_hash",
+                    "other_code_hash",
+                    nowB.AddMinutes(10),
+                    nowB));
+                await concurrentDb.SaveChangesAsync();
+            });
+
+            var sutB = new AuthService(
+                dbB,
+                new PasswordHashService(new PasswordHasher<User>()),
+                new TokenService(jwtOptions),
+                new StubAuraIdGenerator(),
+                jwtOptions,
+                Options.Create(new AuthOptions()),
+                smtpOptions,
+                emailSenderB,
+                new PasswordHasher<PendingRegistration>(),
+                clockB);
+
+            var updateRes = await sutB.RegisterAsync(
+                new RegisterRequest("claimer@example.com", "new_handle", "StrongPass@123", "Updated"),
+                CancellationToken.None);
+            Assert.False(updateRes.IsSuccess);
+            Assert.Equal(ApplicationResultStatus.ServiceUnavailable, updateRes.Status);
+
+            await using var verifyDbB = CreateDb(dbNameB);
+            Assert.False(await verifyDbB.PendingRegistrations.AnyAsync(p => p.NormalizedEmail == "CLAIMER@EXAMPLE.COM"));
+            Assert.True(await verifyDbB.PendingRegistrations.AnyAsync(p => p.NormalizedEmail == "OTHER@EXAMPLE.COM"));
+        }
+    }
+
+    [Fact]
+    public async Task ChangePasswordAsync_CurrentPasswordExceedingMaxLength_RejectedBeforePasswordHashing()
+    {
+        await using var db = CreateDb();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 10, 0, 0, TimeSpan.Zero));
+        var now = clock.GetUtcNow().UtcDateTime;
+
+        var countingHasher = new CountingPasswordHashService();
+        var user = CreateConfirmedUser("chgmax@example.com", "chgmax_user", now);
+        user.SetPasswordHash(countingHasher.HashPassword(user, "ValidPass@123"));
+        db.Users.Add(user);
+        await db.SaveChangesAsync();
+
+        var jwtOptions = Options.Create(CreateJwtOptions());
+        var sut = new AuthService(
+            db,
+            countingHasher,
+            new TokenService(jwtOptions),
+            new StubAuraIdGenerator(),
+            jwtOptions,
+            Options.Create(new AuthOptions { PasswordMaxLength = 128 }),
+            Options.Create(new EmailVerificationOptions()),
+            new StubEmailSender(),
+            new PasswordHasher<PendingRegistration>(),
+            clock);
+
+        var res = await sut.ChangePasswordAsync(
+            user.Id,
+            new ChangePasswordRequest(new string('A', 129), "NewValidPass@123"),
+            CancellationToken.None);
+
+        Assert.False(res.IsSuccess);
+        Assert.Equal(ApplicationResultStatus.ValidationError, res.Status);
+        Assert.Equal(ErrorCodes.AuthCurrentPasswordInvalid, res.Error!.Code);
+        Assert.Equal(nameof(ChangePasswordRequest.CurrentPassword), res.Error.Field);
+        Assert.Equal(0, countingHasher.VerifyCallCount);
     }
 }

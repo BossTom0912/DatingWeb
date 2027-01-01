@@ -7,8 +7,10 @@ using DatingWeb.Contracts.Memories;
 using DatingWeb.Domain.Entities;
 using DatingWeb.Domain.Enums;
 using DatingWeb.Infrastructure.Common;
+using DatingWeb.Infrastructure.Files;
 using DatingWeb.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace DatingWeb.Infrastructure.Memories;
@@ -41,6 +43,8 @@ public sealed class MemoryService : IMemoryService
     private readonly FileStorageOptions _fileStorageOptions;
     private readonly TimeProvider _timeProvider;
     private readonly IAppSettingReader? _appSettingReader;
+    private readonly IFileStorageService? _fileStorageService;
+    private readonly ILogger<MemoryService>? _logger;
 
     public MemoryService(
         DatingWebDbContext dbContext,
@@ -52,7 +56,9 @@ public sealed class MemoryService : IMemoryService
         PagingOptions pagingOptions,
         IOptions<FileStorageOptions> fileStorageOptions,
         TimeProvider timeProvider,
-        IAppSettingReader? appSettingReader = null)
+        IAppSettingReader? appSettingReader = null,
+        IFileStorageService? fileStorageService = null,
+        ILogger<MemoryService>? logger = null)
     {
         _dbContext = dbContext;
         _coupleAccessGuard = coupleAccessGuard;
@@ -64,6 +70,8 @@ public sealed class MemoryService : IMemoryService
         _fileStorageOptions = fileStorageOptions.Value;
         _timeProvider = timeProvider;
         _appSettingReader = appSettingReader;
+        _fileStorageService = fileStorageService;
+        _logger = logger;
     }
 
     public async Task<ApplicationResult<PagedResult<MemorySummaryResponse>>> ListAsync(
@@ -404,7 +412,7 @@ public sealed class MemoryService : IMemoryService
                 },
                 cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<MemoryDetailResponse>(ex);
         }
@@ -615,7 +623,7 @@ public sealed class MemoryService : IMemoryService
                 },
                 cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<MemoryDetailResponse>(ex);
         }
@@ -712,7 +720,7 @@ public sealed class MemoryService : IMemoryService
                 },
                 cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<bool>(ex);
         }
@@ -803,7 +811,7 @@ public sealed class MemoryService : IMemoryService
                 },
                 cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return MapExceptionFailure<MemoryDetailResponse>(ex);
         }
@@ -1000,39 +1008,42 @@ public sealed class MemoryService : IMemoryService
             return ApplicationResult<IReadOnlyList<UploadedFile>>.Success(Array.Empty<UploadedFile>());
         }
 
-        var files = await _dbContext.Files
+        var fileStorageService = _fileStorageService
+            ?? new FileStorageService(
+                _dbContext,
+                _fileContentStore,
+                Options.Create(_fileStorageOptions),
+                _timeProvider,
+                _auditWriter,
+                _dbExceptionMapper,
+                _appSettingReader);
+
+        try
+        {
+            await fileStorageService.ValidateFilesOwnershipAndPurposeAsync(
+                fileIds,
+                FilePurpose.MemoryImage,
+                userId,
+                cancellationToken);
+        }
+        catch (FileOperationException ex)
+        {
+            return ApplicationResult<IReadOnlyList<UploadedFile>>.Failure(
+                ex.Status,
+                ex.ErrorCode,
+                ex.Message,
+                "fileIds");
+        }
+
+        var validatedFiles = await _dbContext.Files
             .Where(f => fileIds.Contains(f.Id) && !f.IsDeleted)
             .ToListAsync(cancellationToken);
 
-        var filesById = files.ToDictionary(f => f.Id);
-
-        var alreadyInMemoryImages = await _dbContext.MemoryImages
-            .AsNoTracking()
-            .Where(mi => fileIds.Contains(mi.FileId))
-            .Select(mi => mi.FileId)
-            .ToListAsync(cancellationToken);
-
-        var alreadyInDatePlans = await _dbContext.DatePlans
-            .AsNoTracking()
-            .Where(dp => dp.CoverFileId.HasValue && fileIds.Contains(dp.CoverFileId.Value))
-            .Select(dp => dp.CoverFileId!.Value)
-            .ToListAsync(cancellationToken);
-
-        var alreadyInProfiles = await _dbContext.UserProfiles
-            .AsNoTracking()
-            .Where(up => up.AvatarFileId.HasValue && fileIds.Contains(up.AvatarFileId.Value))
-            .Select(up => up.AvatarFileId!.Value)
-            .ToListAsync(cancellationToken);
-
-        var boundElsewhereSet = alreadyInMemoryImages
-            .Concat(alreadyInDatePlans)
-            .Concat(alreadyInProfiles)
-            .ToHashSet();
-
-        var orderedFiles = new List<UploadedFile>(fileIds.Count);
+        var validatedById = validatedFiles.ToDictionary(f => f.Id);
+        var orderedValidated = new List<UploadedFile>(fileIds.Count);
         foreach (var fileId in fileIds)
         {
-            if (!filesById.TryGetValue(fileId, out var file))
+            if (!validatedById.TryGetValue(fileId, out var file))
             {
                 return ApplicationResult<IReadOnlyList<UploadedFile>>.Failure(
                     ApplicationResultStatus.NotFound,
@@ -1041,112 +1052,10 @@ public sealed class MemoryService : IMemoryService
                     "fileIds");
             }
 
-            if (file.OwnerUserId != userId)
-            {
-                var visibleToUser = await IsFileVisibleToUserInCoupleAsync(file, userId, cancellationToken);
-                if (!visibleToUser)
-                {
-                    return ApplicationResult<IReadOnlyList<UploadedFile>>.Failure(
-                        ApplicationResultStatus.NotFound,
-                        ErrorCodes.FileNotFound,
-                        "One or more attached files were not found.",
-                        "fileIds");
-                }
-
-                return ApplicationResult<IReadOnlyList<UploadedFile>>.Failure(
-                    ApplicationResultStatus.UnprocessableEntity,
-                    ErrorCodes.FileAttachInvalidProvenance,
-                    "You can only attach files that you uploaded.",
-                    "fileIds");
-            }
-
-            if (file.Purpose != (byte)FilePurpose.MemoryImage)
-            {
-                return ApplicationResult<IReadOnlyList<UploadedFile>>.Failure(
-                    ApplicationResultStatus.UnprocessableEntity,
-                    ErrorCodes.FileAttachInvalidProvenance,
-                    "Attached file purpose must be MemoryImage.",
-                    "fileIds");
-            }
-
-            if (file.OriginCoupleId.HasValue && file.OriginCoupleId.Value != coupleId)
-            {
-                return ApplicationResult<IReadOnlyList<UploadedFile>>.Failure(
-                    ApplicationResultStatus.UnprocessableEntity,
-                    ErrorCodes.FileAttachInvalidProvenance,
-                    "Cannot attach a file that originated from another couple.",
-                    "fileIds");
-            }
-
-            if (file.BoundCoupleId.HasValue || file.BoundEntityId.HasValue || boundElsewhereSet.Contains(file.Id))
-            {
-                return ApplicationResult<IReadOnlyList<UploadedFile>>.Failure(
-                    ApplicationResultStatus.UnprocessableEntity,
-                    ErrorCodes.FileAttachInvalidProvenance,
-                    "File has already been bound to an entity or another couple.",
-                    "fileIds");
-            }
-
-            if (!await _fileContentStore.ExistsAsync(file.StoragePath, cancellationToken))
-            {
-                return ApplicationResult<IReadOnlyList<UploadedFile>>.Failure(
-                    ApplicationResultStatus.InternalServerError,
-                    ErrorCodes.FileStorageFailed,
-                    "Attached file content is missing from storage.",
-                    "fileIds");
-            }
-
-            orderedFiles.Add(file);
+            orderedValidated.Add(file);
         }
 
-        return ApplicationResult<IReadOnlyList<UploadedFile>>.Success(orderedFiles);
-    }
-
-    private async Task<bool> IsFileVisibleToUserInCoupleAsync(
-        UploadedFile file,
-        Guid userId,
-        CancellationToken cancellationToken)
-    {
-        var avatarExists = await _dbContext.UserProfiles
-            .AsNoTracking()
-            .AnyAsync(p => p.AvatarFileId == file.Id && file.Purpose == (byte)FilePurpose.Avatar && file.OwnerUserId == p.UserId, cancellationToken);
-        if (avatarExists)
-        {
-            return true;
-        }
-
-        var attachedMemory = await (
-            from mi in _dbContext.MemoryImages.AsNoTracking()
-            join m in _dbContext.Memories.AsNoTracking() on mi.MemoryId equals m.Id
-            where mi.FileId == file.Id && !m.IsDeleted && m.Status == MemoryStatus.Active
-            select new { m.CoupleId, m.Visibility, m.CreatedByUserId })
-            .FirstOrDefaultAsync(cancellationToken);
-
-        if (attachedMemory is not null)
-        {
-            var member = await _dbContext.CoupleMembers
-                .AsNoTracking()
-                .AnyAsync(cm => cm.CoupleId == attachedMemory.CoupleId && cm.UserId == userId, cancellationToken);
-
-            if (!member) return false;
-            return attachedMemory.Visibility == MemoryVisibility.CoupleOnly
-                || (attachedMemory.Visibility == MemoryVisibility.Private && attachedMemory.CreatedByUserId == userId);
-        }
-
-        var attachedDatePlanCoupleId = await _dbContext.DatePlans
-            .AsNoTracking()
-            .Where(dp => dp.CoverFileId == file.Id && !dp.IsDeleted)
-            .Select(dp => (Guid?)dp.CoupleId)
-            .FirstOrDefaultAsync(cancellationToken);
-
-        if (attachedDatePlanCoupleId.HasValue)
-        {
-            return await _dbContext.CoupleMembers
-                .AsNoTracking()
-                .AnyAsync(cm => cm.CoupleId == attachedDatePlanCoupleId.Value && cm.UserId == userId, cancellationToken);
-        }
-
-        return false;
+        return ApplicationResult<IReadOnlyList<UploadedFile>>.Success(orderedValidated);
     }
 
     private async Task<Dictionary<Guid, IReadOnlyList<MemoryImageResponse>>> LoadImagesForMemoriesAsync(
@@ -1194,11 +1103,22 @@ public sealed class MemoryService : IMemoryService
     private ApplicationResult<T> MapExceptionFailure<T>(Exception ex)
     {
         var status = _dbExceptionMapper.GetStatusCode(ex);
-        var error = _dbExceptionMapper.Map(ex);
+        var error = _dbExceptionMapper.Map(ex, ErrorCodes.MemoryConcurrencyConflict);
+
         if (error.Code == ErrorCodes.FileAttachInvalidProvenance)
         {
             status = ApplicationResultStatus.UnprocessableEntity;
         }
+
+        if (status == ApplicationResultStatus.InternalServerError)
+        {
+            _logger?.LogError(ex, "Unexpected database or storage error during memory operation.");
+        }
+        else
+        {
+            _logger?.LogWarning(ex, "Memory operation failed with status {Status} ({ErrorCode}).", status, error.Code);
+        }
+
         return ApplicationResult<T>.Failure(status, error.Code, error.Message, error.Field);
     }
 

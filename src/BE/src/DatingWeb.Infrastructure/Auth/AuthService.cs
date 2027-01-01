@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace DatingWeb.Infrastructure.Auth;
@@ -26,6 +27,7 @@ public sealed class AuthService : IAuthService
     private const string AuditActionPasswordResetRequested = "AUTH_PASSWORD_RESET_REQUESTED";
     private const string AuditActionPasswordResetCompleted = "AUTH_PASSWORD_RESET_COMPLETED";
     private const string AuditActionPasswordChanged = "AUTH_PASSWORD_CHANGED";
+    private const string RefreshTokenReusedReason = "RefreshTokenReused";
     private const string NeutralPasswordResetDispatchMessage =
         "Nếu email hợp lệ và tài khoản đang hoạt động, mã đặt lại mật khẩu đã được gửi. Vui lòng kiểm tra hộp thư của bạn.";
 
@@ -45,6 +47,17 @@ public sealed class AuthService : IAuthService
     private readonly IAppSettingReader? _appSettingReader;
     private readonly IAuditWriter? _auditWriter;
     private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
+    private readonly ILogger<AuthService>? _logger;
+
+    private sealed record PendingRegistrationSnapshot(
+        string UserName,
+        string NormalizedUserName,
+        string DisplayName,
+        string PasswordHash,
+        string CodeHash,
+        DateTime ExpiresAt,
+        DateTime LastCodeSentAt,
+        int FailedAttemptCount);
 
     public AuthService(
         DatingWebDbContext dbContext,
@@ -62,7 +75,8 @@ public sealed class AuthService : IAuthService
         IOptions<PasswordResetOptions>? passwordResetOptions = null,
         IPasswordHasher<PasswordResetToken>? passwordResetTokenHasher = null,
         IAuditWriter? auditWriter = null,
-        IRealtimeCoupleNotifier? realtimeNotifier = null)
+        IRealtimeCoupleNotifier? realtimeNotifier = null,
+        ILogger<AuthService>? logger = null)
     {
         _dbContext = dbContext;
         _passwordHashService = passwordHashService;
@@ -80,6 +94,7 @@ public sealed class AuthService : IAuthService
         _appSettingReader = appSettingReader;
         _auditWriter = auditWriter;
         _realtimeNotifier = realtimeNotifier;
+        _logger = logger;
     }
 
     public async Task<ApplicationResult<EmailVerificationDispatchResponse>> RegisterAsync(
@@ -108,191 +123,222 @@ public sealed class AuthService : IAuthService
         var normalizedEmail = Normalize(email);
         var normalizedUserName = Normalize(userName);
 
-        await using var transaction = _dbContext.Database.IsRelational()
+        Guid pendingId;
+        string code;
+        string codeHash;
+        DateTime expiresAt;
+        PendingRegistrationSnapshot? previousSnapshot = null;
+
+        await using (var transaction = _dbContext.Database.IsRelational()
             ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
-            : null;
-
-        try
+            : null)
         {
-            await AcquireRegistrationLocksAsync([GetEmailLockKey(normalizedEmail), GetUserNameLockKey(normalizedUserName)], cancellationToken);
-
-            var now = _timeProvider.GetUtcNow().UtcDateTime;
-
-            var existingEmailUser = await _dbContext.Users.SingleOrDefaultAsync(
-                user => user.NormalizedEmail == normalizedEmail && !user.IsDeleted,
-                cancellationToken);
-            if (existingEmailUser?.EmailConfirmed == true)
-            {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
-                return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
-                    ApplicationResultStatus.Conflict,
-                    ErrorCodes.UserEmailAlreadyExists,
-                    "Email is already registered.",
-                    nameof(RegisterRequest.Email));
-            }
-
-            var existingUserNameUser = await _dbContext.Users.SingleOrDefaultAsync(
-                user => user.NormalizedUserName == normalizedUserName && !user.IsDeleted,
-                cancellationToken);
-            if (existingUserNameUser is not null
-                && existingUserNameUser.Id != existingEmailUser?.Id
-                && existingUserNameUser.EmailConfirmed)
-            {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
-                return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
-                    ApplicationResultStatus.Conflict,
-                    ErrorCodes.UserUsernameAlreadyExists,
-                    "Username is already registered.",
-                    nameof(RegisterRequest.UserName));
-            }
-
-            var existingPendingRegistration = await _dbContext.PendingRegistrations
-                .SingleOrDefaultAsync(registration => registration.NormalizedEmail == normalizedEmail, cancellationToken);
-
-            if (existingPendingRegistration is not null && existingPendingRegistration.ExpiresAt > now)
-            {
-                if (existingPendingRegistration.LastCodeSentAt.AddSeconds(_emailVerificationOptions.ResendCooldownSeconds) > now)
-                {
-                    await RollbackIfActiveAsync(transaction, cancellationToken);
-                    return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
-                        ApplicationResultStatus.Conflict,
-                        ErrorCodes.AuthEmailOtpResendTooSoon,
-                        "A verification code was already sent. Enter it or wait before requesting another code.",
-                        nameof(RegisterRequest.Email));
-                }
-            }
-
-            var conflictingUserNamePending = await _dbContext.PendingRegistrations
-                .SingleOrDefaultAsync(
-                    registration => registration.NormalizedUserName == normalizedUserName
-                        && (existingPendingRegistration == null || registration.Id != existingPendingRegistration.Id),
-                    cancellationToken);
-
-            if (conflictingUserNamePending is not null && conflictingUserNamePending.ExpiresAt > now)
-            {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
-                return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
-                    ApplicationResultStatus.Conflict,
-                    ErrorCodes.UserUsernameAlreadyExists,
-                    "Username is being verified by another registration.",
-                    nameof(RegisterRequest.UserName));
-            }
-
-            var passwordHashSubject = User.Create(email, normalizedEmail, userName, normalizedUserName, string.Empty, now);
-            var passwordHash = _passwordHashService.HashPassword(passwordHashSubject, request.Password);
-            var code = GenerateVerificationCode(_emailVerificationOptions.CodeLength);
-            var expiresAt = now.AddMinutes(_emailVerificationOptions.CodeExpiryMinutes);
-
-            var hashTarget = existingPendingRegistration ?? PendingRegistration.Create(
-                email,
-                normalizedEmail,
-                userName,
-                normalizedUserName,
-                displayName,
-                passwordHash,
-                string.Empty,
-                expiresAt,
-                now);
-            var codeHash = _pendingRegistrationHasher.HashPassword(hashTarget, code);
-
-            // Send OTP BEFORE mutating or discarding any DB rows so SMTP failures never destroy existing state
             try
             {
-                await _emailSender.SendEmailVerificationCodeAsync(email, displayName, code, expiresAt, cancellationToken);
-            }
-            catch
-            {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
-                return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
-                    ApplicationResultStatus.ServiceUnavailable,
-                    ErrorCodes.AuthEmailDeliveryUnavailable,
-                    "Could not deliver the verification email. Check SMTP configuration and try again.");
-            }
+                await AcquireRegistrationLocksAsync([GetEmailLockKey(normalizedEmail), GetUserNameLockKey(normalizedUserName)], cancellationToken);
 
-            if (existingEmailUser is not null)
-            {
-                existingEmailUser.DiscardUnconfirmedRegistration(now);
-            }
+                var now = _timeProvider.GetUtcNow().UtcDateTime;
 
-            if (existingUserNameUser is not null && existingUserNameUser.Id != existingEmailUser?.Id)
-            {
-                existingUserNameUser.DiscardUnconfirmedRegistration(now);
-            }
-
-            if (conflictingUserNamePending is not null && conflictingUserNamePending.ExpiresAt <= now)
-            {
-                if (_dbContext.Database.IsRelational())
+                var existingEmailUser = await _dbContext.Users.SingleOrDefaultAsync(
+                    user => user.NormalizedEmail == normalizedEmail && !user.IsDeleted,
+                    cancellationToken);
+                if (existingEmailUser?.EmailConfirmed == true)
                 {
-                    _dbContext.Entry(conflictingUserNamePending).State = EntityState.Detached;
-                    await _dbContext.PendingRegistrations
-                        .Where(r => r.Id == conflictingUserNamePending.Id && r.ExpiresAt <= now)
-                        .ExecuteDeleteAsync(cancellationToken);
+                    await RollbackIfActiveAsync(transaction);
+                    return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                        ApplicationResultStatus.Conflict,
+                        ErrorCodes.UserEmailAlreadyExists,
+                        "Email is already registered.",
+                        nameof(RegisterRequest.Email));
                 }
-                else
-                {
-                    _dbContext.PendingRegistrations.Remove(conflictingUserNamePending);
-                }
-            }
 
-            if (existingPendingRegistration is not null)
-            {
-                existingPendingRegistration.RefreshRegistration(
+                var existingUserNameUser = await _dbContext.Users.SingleOrDefaultAsync(
+                    user => user.NormalizedUserName == normalizedUserName && !user.IsDeleted,
+                    cancellationToken);
+                if (existingUserNameUser is not null
+                    && existingUserNameUser.Id != existingEmailUser?.Id
+                    && existingUserNameUser.EmailConfirmed)
+                {
+                    await RollbackIfActiveAsync(transaction);
+                    return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                        ApplicationResultStatus.Conflict,
+                        ErrorCodes.UserUsernameAlreadyExists,
+                        "Username is already registered.",
+                        nameof(RegisterRequest.UserName));
+                }
+
+                var existingPendingRegistration = await _dbContext.PendingRegistrations
+                    .SingleOrDefaultAsync(registration => registration.NormalizedEmail == normalizedEmail, cancellationToken);
+
+                if (existingPendingRegistration is not null && existingPendingRegistration.ExpiresAt > now)
+                {
+                    if (existingPendingRegistration.LastCodeSentAt.AddSeconds(_emailVerificationOptions.ResendCooldownSeconds) > now)
+                    {
+                        await RollbackIfActiveAsync(transaction);
+                        return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                            ApplicationResultStatus.Conflict,
+                            ErrorCodes.AuthEmailOtpResendTooSoon,
+                            "A verification code was already sent. Enter it or wait before requesting another code.",
+                            nameof(RegisterRequest.Email));
+                    }
+                }
+
+                var conflictingUserNamePending = await _dbContext.PendingRegistrations
+                    .SingleOrDefaultAsync(
+                        registration => registration.NormalizedUserName == normalizedUserName
+                            && (existingPendingRegistration == null || registration.Id != existingPendingRegistration.Id),
+                        cancellationToken);
+
+                if (conflictingUserNamePending is not null && conflictingUserNamePending.ExpiresAt > now)
+                {
+                    await RollbackIfActiveAsync(transaction);
+                    return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                        ApplicationResultStatus.Conflict,
+                        ErrorCodes.UserUsernameAlreadyExists,
+                        "Username is being verified by another registration.",
+                        nameof(RegisterRequest.UserName));
+                }
+
+                var passwordHashSubject = User.Create(email, normalizedEmail, userName, normalizedUserName, string.Empty, now);
+                var passwordHash = _passwordHashService.HashPassword(passwordHashSubject, request.Password);
+                code = GenerateVerificationCode(_emailVerificationOptions.CodeLength);
+                expiresAt = now.AddMinutes(_emailVerificationOptions.CodeExpiryMinutes);
+
+                var hashTarget = existingPendingRegistration ?? PendingRegistration.Create(
+                    email,
+                    normalizedEmail,
                     userName,
                     normalizedUserName,
                     displayName,
                     passwordHash,
-                    codeHash,
+                    string.Empty,
                     expiresAt,
                     now);
-            }
-            else
-            {
-                hashTarget.ReplaceVerificationCode(codeHash, expiresAt, now);
-                _dbContext.PendingRegistrations.Add(hashTarget);
-            }
+                codeHash = _pendingRegistrationHasher.HashPassword(hashTarget, code);
 
-            try
-            {
-                await _dbContext.SaveChangesAsync(cancellationToken);
-                if (transaction is not null)
+                if (conflictingUserNamePending is not null && conflictingUserNamePending.ExpiresAt <= now)
                 {
-                    await transaction.CommitAsync(cancellationToken);
+                    if (_dbContext.Database.IsRelational())
+                    {
+                        _dbContext.Entry(conflictingUserNamePending).State = EntityState.Detached;
+                        await _dbContext.PendingRegistrations
+                            .Where(r => r.Id == conflictingUserNamePending.Id && r.ExpiresAt <= now)
+                            .ExecuteDeleteAsync(cancellationToken);
+                    }
+                    else
+                    {
+                        _dbContext.PendingRegistrations.Remove(conflictingUserNamePending);
+                    }
+                }
+
+                if (existingPendingRegistration is not null)
+                {
+                    previousSnapshot = new PendingRegistrationSnapshot(
+                        existingPendingRegistration.UserName,
+                        existingPendingRegistration.NormalizedUserName,
+                        existingPendingRegistration.DisplayName,
+                        existingPendingRegistration.PasswordHash,
+                        existingPendingRegistration.CodeHash,
+                        existingPendingRegistration.ExpiresAt,
+                        existingPendingRegistration.LastCodeSentAt,
+                        existingPendingRegistration.FailedAttemptCount);
+
+                    existingPendingRegistration.RefreshRegistration(
+                        userName,
+                        normalizedUserName,
+                        displayName,
+                        passwordHash,
+                        codeHash,
+                        expiresAt,
+                        now);
+                    pendingId = existingPendingRegistration.Id;
+                }
+                else
+                {
+                    hashTarget.ReplaceVerificationCode(codeHash, expiresAt, now);
+                    _dbContext.PendingRegistrations.Add(hashTarget);
+                    pendingId = hashTarget.Id;
+                }
+
+                try
+                {
+                    await _dbContext.SaveChangesAsync(cancellationToken);
+                    if (transaction is not null)
+                    {
+                        await transaction.CommitAsync(cancellationToken);
+                    }
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    await RollbackIfActiveAsync(transaction);
+                    return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                        ApplicationResultStatus.Conflict,
+                        ErrorCodes.AuthEmailOtpResendTooSoon,
+                        "A registration request for this account is already in progress. Please wait and try again.",
+                        nameof(RegisterRequest.Email));
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    await RollbackIfActiveAsync(transaction);
+                    var mapped = MapRegistrationConflictFailure<EmailVerificationDispatchResponse>(ex);
+                    if (mapped is not null)
+                    {
+                        return mapped;
+                    }
+
+                    _logger?.LogError(ex, "Unexpected database error while persisting pending registration.");
+                    throw;
                 }
             }
-            catch (DbUpdateConcurrencyException)
+            catch (Exception ex) when (IsDeadlock(ex))
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
                     ApplicationResultStatus.Conflict,
                     ErrorCodes.AuthEmailOtpResendTooSoon,
                     "A registration request for this account is already in progress. Please wait and try again.",
                     nameof(RegisterRequest.Email));
             }
-            catch (Exception ex)
+            catch (OperationCanceledException)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
-                var mapped = MapRegistrationConflictFailure<EmailVerificationDispatchResponse>(ex);
-                if (mapped is not null)
-                {
-                    return mapped;
-                }
-
+                await RollbackIfActiveAsync(transaction);
                 throw;
             }
+        }
 
-            return ApplicationResult<EmailVerificationDispatchResponse>.Success(
-                new EmailVerificationDispatchResponse(email, expiresAt),
-                ApplicationResultStatus.Created);
-        }
-        catch (Exception ex) when (IsDeadlock(ex))
+        // Send SMTP outside SQL transaction and sp_getapplock; compensate in a short transaction on failure.
+        try
         {
-            await RollbackIfActiveAsync(transaction, cancellationToken);
-            return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
-                ApplicationResultStatus.Conflict,
-                ErrorCodes.AuthEmailOtpResendTooSoon,
-                "A registration request for this account is already in progress. Please wait and try again.",
-                nameof(RegisterRequest.Email));
+            await _emailSender.SendEmailVerificationCodeAsync(email, displayName, code, expiresAt, cancellationToken);
         }
+        catch (OperationCanceledException)
+        {
+            await CompensatePendingRegistrationAsync(
+                normalizedEmail,
+                normalizedUserName,
+                pendingId,
+                codeHash,
+                previousSnapshot);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Failed to deliver registration verification email.");
+            await CompensatePendingRegistrationAsync(
+                normalizedEmail,
+                normalizedUserName,
+                pendingId,
+                codeHash,
+                previousSnapshot);
+            return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                ApplicationResultStatus.ServiceUnavailable,
+                ErrorCodes.AuthEmailDeliveryUnavailable,
+                "Could not deliver the verification email. Check SMTP configuration and try again.");
+        }
+
+        return ApplicationResult<EmailVerificationDispatchResponse>.Success(
+            new EmailVerificationDispatchResponse(email, expiresAt),
+            ApplicationResultStatus.Created);
     }
 
     public async Task<ApplicationResult<AuthTokenResponse>> VerifyEmailAsync(
@@ -338,7 +384,7 @@ public sealed class AuthService : IAuthService
 
             if (pendingRegistration is null)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<AuthTokenResponse>.Failure(
                     ApplicationResultStatus.Unauthorized,
                     ErrorCodes.AuthEmailOtpInvalid,
@@ -404,7 +450,7 @@ public sealed class AuthService : IAuthService
                 cancellationToken);
             if (existingEmailUser?.EmailConfirmed == true)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<AuthTokenResponse>.Failure(
                     ApplicationResultStatus.Conflict,
                     ErrorCodes.UserEmailAlreadyExists,
@@ -419,7 +465,7 @@ public sealed class AuthService : IAuthService
                 && existingUserNameUser.Id != existingEmailUser?.Id
                 && existingUserNameUser.EmailConfirmed)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<AuthTokenResponse>.Failure(
                     ApplicationResultStatus.Conflict,
                     ErrorCodes.UserUsernameAlreadyExists,
@@ -431,7 +477,7 @@ public sealed class AuthService : IAuthService
                 .SingleOrDefaultAsync(role => role.Code == AuthRoles.User, cancellationToken);
             if (userRole is null)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<AuthTokenResponse>.Failure(
                     ApplicationResultStatus.Conflict,
                     ErrorCodes.AuthRoleRequired,
@@ -441,7 +487,7 @@ public sealed class AuthService : IAuthService
             var auraId = await _auraIdGenerator.GenerateUniqueAuraIdAsync(cancellationToken);
             if (auraId is null)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<AuthTokenResponse>.Failure(
                     ApplicationResultStatus.Conflict,
                     ErrorCodes.ProfileAuraIdAlreadyExists,
@@ -500,21 +546,22 @@ public sealed class AuthService : IAuthService
             }
             catch (DbUpdateConcurrencyException)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<AuthTokenResponse>.Failure(
                     ApplicationResultStatus.Unauthorized,
                     ErrorCodes.AuthEmailOtpInvalid,
                     "Verification code is invalid.");
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 var mapped = MapVerifyConflictFailure(ex);
                 if (mapped is not null)
                 {
                     return mapped;
                 }
 
+                _logger?.LogError(ex, "Unexpected database error while verifying registration OTP.");
                 throw;
             }
 
@@ -522,11 +569,16 @@ public sealed class AuthService : IAuthService
         }
         catch (Exception ex) when (IsDeadlock(ex))
         {
-            await RollbackIfActiveAsync(transaction, cancellationToken);
+            await RollbackIfActiveAsync(transaction);
             return ApplicationResult<AuthTokenResponse>.Failure(
                 ApplicationResultStatus.Unauthorized,
                 ErrorCodes.AuthEmailOtpInvalid,
                 "Verification code is invalid.");
+        }
+        catch (OperationCanceledException)
+        {
+            await RollbackIfActiveAsync(transaction);
+            throw;
         }
     }
 
@@ -553,105 +605,154 @@ public sealed class AuthService : IAuthService
 
         var normalizedEmail = Normalize(request.Email);
 
-        await using var transaction = _dbContext.Database.IsRelational()
+        Guid pendingId;
+        string recipientEmail;
+        string displayName;
+        string code;
+        string codeHash;
+        DateTime expiresAt;
+        PendingRegistrationSnapshot previousSnapshot;
+
+        await using (var transaction = _dbContext.Database.IsRelational()
             ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
-            : null;
-
-        try
+            : null)
         {
-            await AcquireRegistrationLocksAsync([GetEmailLockKey(normalizedEmail)], cancellationToken);
-
-            var pendingRegistration = await _dbContext.PendingRegistrations.SingleOrDefaultAsync(
-                candidate => candidate.NormalizedEmail == normalizedEmail,
-                cancellationToken);
-
-            if (pendingRegistration is null)
+            try
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
-                return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
-                    ApplicationResultStatus.Unauthorized,
-                    ErrorCodes.AuthEmailOtpExpired,
-                    "The verification code has expired. Register again to request a new code.");
-            }
+                await AcquireRegistrationLocksAsync([GetEmailLockKey(normalizedEmail)], cancellationToken);
 
-            var now = _timeProvider.GetUtcNow().UtcDateTime;
-            if (pendingRegistration.ExpiresAt <= now)
-            {
-                _dbContext.PendingRegistrations.Remove(pendingRegistration);
-                await _dbContext.SaveChangesAsync(cancellationToken);
-                if (transaction is not null)
+                var pendingRegistration = await _dbContext.PendingRegistrations.SingleOrDefaultAsync(
+                    candidate => candidate.NormalizedEmail == normalizedEmail,
+                    cancellationToken);
+
+                if (pendingRegistration is null)
                 {
-                    await transaction.CommitAsync(cancellationToken);
+                    await RollbackIfActiveAsync(transaction);
+                    return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                        ApplicationResultStatus.Unauthorized,
+                        ErrorCodes.AuthEmailOtpExpired,
+                        "The verification code has expired. Register again to request a new code.");
                 }
 
-                return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
-                    ApplicationResultStatus.Unauthorized,
-                    ErrorCodes.AuthEmailOtpExpired,
-                    "The verification code has expired. Register again to request a new code.");
-            }
+                var now = _timeProvider.GetUtcNow().UtcDateTime;
+                if (pendingRegistration.ExpiresAt <= now)
+                {
+                    _dbContext.PendingRegistrations.Remove(pendingRegistration);
+                    await _dbContext.SaveChangesAsync(cancellationToken);
+                    if (transaction is not null)
+                    {
+                        await transaction.CommitAsync(cancellationToken);
+                    }
 
-            if (pendingRegistration.LastCodeSentAt.AddSeconds(_emailVerificationOptions.ResendCooldownSeconds) > now)
+                    return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                        ApplicationResultStatus.Unauthorized,
+                        ErrorCodes.AuthEmailOtpExpired,
+                        "The verification code has expired. Register again to request a new code.");
+                }
+
+                if (pendingRegistration.LastCodeSentAt.AddSeconds(_emailVerificationOptions.ResendCooldownSeconds) > now)
+                {
+                    await RollbackIfActiveAsync(transaction);
+                    return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                        ApplicationResultStatus.Conflict,
+                        ErrorCodes.AuthEmailOtpResendTooSoon,
+                        "Please wait before requesting another verification code.");
+                }
+
+                previousSnapshot = new PendingRegistrationSnapshot(
+                    pendingRegistration.UserName,
+                    pendingRegistration.NormalizedUserName,
+                    pendingRegistration.DisplayName,
+                    pendingRegistration.PasswordHash,
+                    pendingRegistration.CodeHash,
+                    pendingRegistration.ExpiresAt,
+                    pendingRegistration.LastCodeSentAt,
+                    pendingRegistration.FailedAttemptCount);
+
+                pendingId = pendingRegistration.Id;
+                recipientEmail = pendingRegistration.Email;
+                displayName = pendingRegistration.DisplayName;
+                code = GenerateVerificationCode(_emailVerificationOptions.CodeLength);
+                expiresAt = now.AddMinutes(_emailVerificationOptions.CodeExpiryMinutes);
+                codeHash = _pendingRegistrationHasher.HashPassword(pendingRegistration, code);
+
+                pendingRegistration.ReplaceVerificationCode(codeHash, expiresAt, now);
+
+                try
+                {
+                    await _dbContext.SaveChangesAsync(cancellationToken);
+                    if (transaction is not null)
+                    {
+                        await transaction.CommitAsync(cancellationToken);
+                    }
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    await RollbackIfActiveAsync(transaction);
+                    return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                        ApplicationResultStatus.Unauthorized,
+                        ErrorCodes.AuthEmailOtpExpired,
+                        "The verification code has expired. Register again to request a new code.");
+                }
+            }
+            catch (Exception ex) when (IsDeadlock(ex))
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
                     ApplicationResultStatus.Conflict,
                     ErrorCodes.AuthEmailOtpResendTooSoon,
                     "Please wait before requesting another verification code.");
             }
-
-            var code = GenerateVerificationCode(_emailVerificationOptions.CodeLength);
-            var expiresAt = now.AddMinutes(_emailVerificationOptions.CodeExpiryMinutes);
-            var codeHash = _pendingRegistrationHasher.HashPassword(pendingRegistration, code);
-
-            // Dispatch SMTP BEFORE modifying CodeHash / LastCodeSentAt so delivery failures preserve old OTP and cooldown
-            try
+            catch (OperationCanceledException)
             {
-                await _emailSender.SendEmailVerificationCodeAsync(
-                    pendingRegistration.Email,
-                    pendingRegistration.DisplayName,
-                    code,
-                    expiresAt,
-                    cancellationToken);
+                await RollbackIfActiveAsync(transaction);
+                throw;
             }
-            catch
+            catch (Exception ex)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
-                return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
-                    ApplicationResultStatus.ServiceUnavailable,
-                    ErrorCodes.AuthEmailDeliveryUnavailable,
-                    "Could not deliver the verification email. Check SMTP configuration and try again.");
+                await RollbackIfActiveAsync(transaction);
+                _logger?.LogError(ex, "Unexpected database error while preparing resend verification email.");
+                throw;
             }
-
-            pendingRegistration.ReplaceVerificationCode(codeHash, expiresAt, now);
-
-            try
-            {
-                await _dbContext.SaveChangesAsync(cancellationToken);
-                if (transaction is not null)
-                {
-                    await transaction.CommitAsync(cancellationToken);
-                }
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
-                return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
-                    ApplicationResultStatus.Unauthorized,
-                    ErrorCodes.AuthEmailOtpExpired,
-                    "The verification code has expired. Register again to request a new code.");
-            }
-
-            return ApplicationResult<EmailVerificationDispatchResponse>.Success(
-                new EmailVerificationDispatchResponse(pendingRegistration.Email, UtcDateTimeHelper.NormalizeUtc(expiresAt)));
         }
-        catch (Exception ex) when (IsDeadlock(ex))
+
+        // Dispatch SMTP outside SQL transaction and sp_getapplock; restore previous OTP & cooldown on failure.
+        try
         {
-            await RollbackIfActiveAsync(transaction, cancellationToken);
-            return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
-                ApplicationResultStatus.Conflict,
-                ErrorCodes.AuthEmailOtpResendTooSoon,
-                "Please wait before requesting another verification code.");
+            await _emailSender.SendEmailVerificationCodeAsync(
+                recipientEmail,
+                displayName,
+                code,
+                expiresAt,
+                cancellationToken);
         }
+        catch (OperationCanceledException)
+        {
+            await CompensatePendingRegistrationAsync(
+                normalizedEmail,
+                previousSnapshot.NormalizedUserName,
+                pendingId,
+                codeHash,
+                previousSnapshot);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Failed to deliver resend verification email.");
+            await CompensatePendingRegistrationAsync(
+                normalizedEmail,
+                previousSnapshot.NormalizedUserName,
+                pendingId,
+                codeHash,
+                previousSnapshot);
+            return ApplicationResult<EmailVerificationDispatchResponse>.Failure(
+                ApplicationResultStatus.ServiceUnavailable,
+                ErrorCodes.AuthEmailDeliveryUnavailable,
+                "Could not deliver the verification email. Check SMTP configuration and try again.");
+        }
+
+        return ApplicationResult<EmailVerificationDispatchResponse>.Success(
+            new EmailVerificationDispatchResponse(recipientEmail, UtcDateTimeHelper.NormalizeUtc(expiresAt)));
     }
 
     public async Task<ApplicationResult<AuthTokenResponse>> LoginAsync(
@@ -660,7 +761,10 @@ public sealed class AuthService : IAuthService
         string? ipAddress,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(request.Login) || string.IsNullOrWhiteSpace(request.Password))
+        if (request is null
+            || string.IsNullOrWhiteSpace(request.Login)
+            || string.IsNullOrWhiteSpace(request.Password)
+            || request.Password.Length > _authOptions.PasswordMaxLength)
         {
             return InvalidCredentials();
         }
@@ -723,7 +827,13 @@ public sealed class AuthService : IAuthService
                 nameof(RefreshTokenRequest.RefreshToken));
         }
 
-        await using var transaction = await _dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+        var transaction = _dbContext.Database.IsRelational()
+            ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
+            : null;
+
+        bool sessionRevokedOnReuse = false;
+        Guid revokedUserId = Guid.Empty;
+        AuthTokenResponse? rotatedResponse = null;
 
         try
         {
@@ -734,7 +844,7 @@ public sealed class AuthService : IAuthService
 
             if (refreshToken is null)
             {
-                await transaction.RollbackAsync(cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<AuthTokenResponse>.Failure(
                     ApplicationResultStatus.Unauthorized,
                     ErrorCodes.AuthRefreshTokenInvalid,
@@ -745,22 +855,28 @@ public sealed class AuthService : IAuthService
             var now = _timeProvider.GetUtcNow().UtcDateTime;
             if (refreshToken.IsRevoked())
             {
-                await RevokeAllActiveTokensAsync(refreshToken.UserId, now, cancellationToken);
+                var revokedUser = await _dbContext.Users
+                    .SingleOrDefaultAsync(candidate => candidate.Id == refreshToken.UserId && !candidate.IsDeleted, cancellationToken);
+                revokedUser?.RotateSecurityStamp(now);
+
+                await RevokeAllActiveTokensAsync(
+                    refreshToken.UserId,
+                    now,
+                    cancellationToken,
+                    RefreshTokenReusedReason);
                 await _dbContext.SaveChangesAsync(cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
+                await CommitAndDisposeAsync(transaction, cancellationToken);
+                transaction = null;
 
-                return ApplicationResult<AuthTokenResponse>.Failure(
-                    ApplicationResultStatus.Conflict,
-                    ErrorCodes.AuthRefreshTokenReused,
-                    "Refresh token was already used and has been revoked.",
-                    nameof(RefreshTokenRequest.RefreshToken));
+                sessionRevokedOnReuse = true;
+                revokedUserId = refreshToken.UserId;
             }
-
-            if (refreshToken.IsExpired(now))
+            else if (refreshToken.IsExpired(now))
             {
                 refreshToken.Revoke(now);
                 await _dbContext.SaveChangesAsync(cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
+                await CommitAndDisposeAsync(transaction, cancellationToken);
+                transaction = null;
 
                 return ApplicationResult<AuthTokenResponse>.Failure(
                     ApplicationResultStatus.Unauthorized,
@@ -768,44 +884,84 @@ public sealed class AuthService : IAuthService
                     "Refresh token has expired.",
                     nameof(RefreshTokenRequest.RefreshToken));
             }
-
-            var user = await _dbContext.Users
-                .SingleOrDefaultAsync(candidate => candidate.Id == refreshToken.UserId && !candidate.IsDeleted, cancellationToken);
-
-            if (user is null)
+            else
             {
-                await transaction.RollbackAsync(cancellationToken);
-                return ApplicationResult<AuthTokenResponse>.Failure(
-                    ApplicationResultStatus.Unauthorized,
-                    ErrorCodes.AuthRefreshTokenInvalid,
-                    "Refresh token is invalid.",
-                    nameof(RefreshTokenRequest.RefreshToken));
+                var user = await _dbContext.Users
+                    .SingleOrDefaultAsync(candidate => candidate.Id == refreshToken.UserId && !candidate.IsDeleted, cancellationToken);
+
+                if (user is null)
+                {
+                    await RollbackIfActiveAsync(transaction);
+                    return ApplicationResult<AuthTokenResponse>.Failure(
+                        ApplicationResultStatus.Unauthorized,
+                        ErrorCodes.AuthRefreshTokenInvalid,
+                        "Refresh token is invalid.",
+                        nameof(RefreshTokenRequest.RefreshToken));
+                }
+
+                var statusError = ValidateUserCanAuthenticate<AuthTokenResponse>(user);
+                if (statusError is not null)
+                {
+                    await RollbackIfActiveAsync(transaction);
+                    return statusError;
+                }
+
+                refreshToken.Revoke(now);
+                rotatedResponse = await CreateTokenResponseAsync(user, deviceInfo, ipAddress, now, cancellationToken);
+
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                await CommitAndDisposeAsync(transaction, cancellationToken);
+                transaction = null;
             }
-
-            var statusError = ValidateUserCanAuthenticate<AuthTokenResponse>(user);
-            if (statusError is not null)
-            {
-                await transaction.RollbackAsync(cancellationToken);
-                return statusError;
-            }
-
-            refreshToken.Revoke(now);
-            var response = await CreateTokenResponseAsync(user, deviceInfo, ipAddress, now, cancellationToken);
-
-            await _dbContext.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-
-            return ApplicationResult<AuthTokenResponse>.Success(response);
         }
         catch (Exception ex) when (IsDeadlock(ex))
         {
-            await transaction.RollbackAsync(cancellationToken);
+            await RollbackIfActiveAsync(transaction);
             return ApplicationResult<AuthTokenResponse>.Failure(
                 ApplicationResultStatus.Conflict,
                 ErrorCodes.AuthRefreshTokenReused,
                 "Refresh token was already used and has been revoked.",
                 nameof(RefreshTokenRequest.RefreshToken));
         }
+        catch (OperationCanceledException)
+        {
+            await RollbackIfActiveAsync(transaction);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await RollbackIfActiveAsync(transaction);
+            _logger?.LogError(ex, "Unexpected database error during token refresh.");
+            throw;
+        }
+        finally
+        {
+            if (transaction is not null)
+            {
+                await transaction.DisposeAsync();
+            }
+        }
+
+        if (sessionRevokedOnReuse)
+        {
+            _sessionSecurityValidator?.InvalidateUser(revokedUserId);
+            if (_realtimeNotifier is not null)
+            {
+                await _realtimeNotifier.NotifyUsersAsync(
+                    [revokedUserId],
+                    RealtimeCoupleEvents.SessionRevoked,
+                    new { reason = RefreshTokenReusedReason },
+                    CancellationToken.None);
+            }
+
+            return ApplicationResult<AuthTokenResponse>.Failure(
+                ApplicationResultStatus.Conflict,
+                ErrorCodes.AuthRefreshTokenReused,
+                "Refresh token was already used and has been revoked.",
+                nameof(RefreshTokenRequest.RefreshToken));
+        }
+
+        return ApplicationResult<AuthTokenResponse>.Success(rotatedResponse!);
     }
 
     public async Task<ApplicationResult<LogoutResponse>> LogoutAsync(
@@ -839,23 +995,43 @@ public sealed class AuthService : IAuthService
         Guid userId,
         CancellationToken cancellationToken)
     {
-        await using var transaction = _dbContext.Database.IsRelational()
+        var transaction = _dbContext.Database.IsRelational()
             ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
             : null;
 
-        await AcquireUserLockAsync(userId, cancellationToken);
-
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var user = await _dbContext.Users
-            .SingleOrDefaultAsync(candidate => candidate.Id == userId && !candidate.IsDeleted, cancellationToken);
-        user?.RotateSecurityStamp(now);
-
-        var revokedCount = await RevokeAllActiveTokensAsync(userId, now, cancellationToken);
-        await _dbContext.SaveChangesAsync(cancellationToken);
-
-        if (transaction is not null)
+        int revokedCount;
+        try
         {
-            await transaction.CommitAsync(cancellationToken);
+            await AcquireUserLockAsync(userId, cancellationToken);
+
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+            var user = await _dbContext.Users
+                .SingleOrDefaultAsync(candidate => candidate.Id == userId && !candidate.IsDeleted, cancellationToken);
+            user?.RotateSecurityStamp(now);
+
+            revokedCount = await RevokeAllActiveTokensAsync(userId, now, cancellationToken);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+
+            await CommitAndDisposeAsync(transaction, cancellationToken);
+            transaction = null;
+        }
+        catch (OperationCanceledException)
+        {
+            await RollbackIfActiveAsync(transaction);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await RollbackIfActiveAsync(transaction);
+            _logger?.LogError(ex, "Unexpected database error during logout-all.");
+            throw;
+        }
+        finally
+        {
+            if (transaction is not null)
+            {
+                await transaction.DisposeAsync();
+            }
         }
 
         _sessionSecurityValidator?.InvalidateUser(userId);
@@ -886,103 +1062,153 @@ public sealed class AuthService : IAuthService
         var email = request!.Email.Trim();
         var normalizedEmail = Normalize(email);
 
-        await using var transaction = _dbContext.Database.IsRelational()
+        Guid userId;
+        string recipientEmail;
+        string displayName;
+        string code;
+        DateTime expiresAt;
+        DateTime issuedAt;
+        Guid newTokenId;
+        Guid[] invalidatedTokenIds;
+        Guid? auditEventId = null;
+
+        await using (var transaction = _dbContext.Database.IsRelational()
             ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
-            : null;
-
-        try
+            : null)
         {
-            await AcquireRegistrationLocksAsync([GetPasswordResetEmailLockKey(normalizedEmail)], cancellationToken);
-
-            var user = await _dbContext.Users
-                .SingleOrDefaultAsync(
-                    candidate => candidate.NormalizedEmail == normalizedEmail && !candidate.IsDeleted,
-                    cancellationToken);
-
-            // Anti-Enumeration: unknown, deleted, locked, or unconfirmed emails return identical 200 OK without sending mail or creating tokens.
-            if (user is null || user.Status != UserStatus.Active || !user.EmailConfirmed)
-            {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
-                return ApplicationResult<PasswordResetDispatchResponse>.Success(CreateNeutralPasswordResetDispatchResponse());
-            }
-
-            var now = _timeProvider.GetUtcNow().UtcDateTime;
-            var unusedTokens = await _dbContext.PasswordResetTokens
-                .Where(token => token.UserId == user.Id && token.UsedAt == null)
-                .OrderByDescending(token => token.CreatedAt)
-                .ThenByDescending(token => token.Id)
-                .ToListAsync(cancellationToken);
-
-            // Silent Cooldown (Anti-Enumeration): if an active token is still within ResendCooldownSeconds,
-            // do not send another email or overwrite the active OTP, and return the same neutral 200 OK response.
-            var latestActiveToken = unusedTokens.FirstOrDefault(token => token.ExpiresAt > now);
-            if (latestActiveToken is not null
-                && latestActiveToken.LastCodeSentAt.AddSeconds(_passwordResetOptions.ResendCooldownSeconds) > now)
-            {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
-                return ApplicationResult<PasswordResetDispatchResponse>.Success(CreateNeutralPasswordResetDispatchResponse());
-            }
-
-            var code = GeneratePasswordResetCode(_passwordResetOptions.CodeLength);
-            var expiresAt = now.AddMinutes(_passwordResetOptions.CodeExpiryMinutes);
-            var newToken = PasswordResetToken.Create(user.Id, normalizedEmail, string.Empty, expiresAt, now);
-            var codeHash = _passwordResetTokenHasher.HashPassword(newToken, code);
-            newToken.SetCodeHash(codeHash);
-
-            var displayName = await _dbContext.UserProfiles
-                .AsNoTracking()
-                .Where(profile => profile.UserId == user.Id)
-                .Select(profile => profile.DisplayName)
-                .SingleOrDefaultAsync(cancellationToken) ?? user.UserName;
-
-            // Dispatch SMTP BEFORE invalidating previous tokens or persisting the new token so SMTP errors preserve existing state.
             try
             {
-                await _emailSender.SendPasswordResetCodeAsync(user.Email, displayName, code, expiresAt, cancellationToken);
-            }
-            catch
-            {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
-                return ApplicationResult<PasswordResetDispatchResponse>.Failure(
-                    ApplicationResultStatus.ServiceUnavailable,
-                    ErrorCodes.AuthEmailDeliveryUnavailable,
-                    "Could not deliver the password reset email. Check SMTP configuration and try again.");
-            }
+                await AcquireRegistrationLocksAsync([GetPasswordResetEmailLockKey(normalizedEmail)], cancellationToken);
 
-            foreach (var oldToken in unusedTokens)
-            {
-                oldToken.MarkUsed(now);
-            }
+                var user = await _dbContext.Users
+                    .SingleOrDefaultAsync(
+                        candidate => candidate.NormalizedEmail == normalizedEmail && !candidate.IsDeleted,
+                        cancellationToken);
 
-            _dbContext.PasswordResetTokens.Add(newToken);
-
-            _auditWriter?.Stage(
-                actorUserId: user.Id,
-                action: AuditActionPasswordResetRequested,
-                entityName: nameof(PasswordResetToken),
-                entityId: newToken.Id,
-                oldValueJson: null,
-                newValueJson: JsonSerializer.Serialize(new
+                // Anti-Enumeration: unknown, deleted, locked, or unconfirmed emails return identical 200 OK without sending mail or creating tokens.
+                if (user is null || user.Status != UserStatus.Active || !user.EmailConfirmed)
                 {
-                    UserId = user.Id,
-                    ExpiresAt = UtcDateTimeHelper.NormalizeUtc(expiresAt),
-                    InvalidatedPreviousTokenCount = unusedTokens.Count
-                }),
-                eventId: Guid.NewGuid());
+                    await RollbackIfActiveAsync(transaction);
+                    return ApplicationResult<PasswordResetDispatchResponse>.Success(CreateNeutralPasswordResetDispatchResponse());
+                }
 
-            await _dbContext.SaveChangesAsync(cancellationToken);
-            if (transaction is not null)
-            {
-                await transaction.CommitAsync(cancellationToken);
+                var now = _timeProvider.GetUtcNow().UtcDateTime;
+                var unusedTokens = await _dbContext.PasswordResetTokens
+                    .Where(token => token.UserId == user.Id && token.UsedAt == null)
+                    .OrderByDescending(token => token.CreatedAt)
+                    .ThenByDescending(token => token.Id)
+                    .ToListAsync(cancellationToken);
+
+                // Silent Cooldown (Anti-Enumeration): if an active token is still within ResendCooldownSeconds,
+                // do not send another email or overwrite the active OTP, and return the same neutral 200 OK response.
+                var latestActiveToken = unusedTokens.FirstOrDefault(token => token.ExpiresAt > now);
+                if (latestActiveToken is not null
+                    && latestActiveToken.LastCodeSentAt.AddSeconds(_passwordResetOptions.ResendCooldownSeconds) > now)
+                {
+                    await RollbackIfActiveAsync(transaction);
+                    return ApplicationResult<PasswordResetDispatchResponse>.Success(CreateNeutralPasswordResetDispatchResponse());
+                }
+
+                code = GeneratePasswordResetCode(_passwordResetOptions.CodeLength);
+                expiresAt = now.AddMinutes(_passwordResetOptions.CodeExpiryMinutes);
+                issuedAt = now;
+                var newToken = PasswordResetToken.Create(user.Id, normalizedEmail, string.Empty, expiresAt, now);
+                var codeHash = _passwordResetTokenHasher.HashPassword(newToken, code);
+                newToken.SetCodeHash(codeHash);
+
+                displayName = await _dbContext.UserProfiles
+                    .AsNoTracking()
+                    .Where(profile => profile.UserId == user.Id)
+                    .Select(profile => profile.DisplayName)
+                    .SingleOrDefaultAsync(cancellationToken) ?? user.UserName;
+
+                userId = user.Id;
+                recipientEmail = user.Email;
+                newTokenId = newToken.Id;
+                invalidatedTokenIds = unusedTokens.Select(token => token.Id).ToArray();
+
+                foreach (var oldToken in unusedTokens)
+                {
+                    oldToken.MarkUsed(now);
+                }
+
+                _dbContext.PasswordResetTokens.Add(newToken);
+
+                if (_auditWriter is not null)
+                {
+                    auditEventId = Guid.NewGuid();
+                    _auditWriter.Stage(
+                        actorUserId: user.Id,
+                        action: AuditActionPasswordResetRequested,
+                        entityName: nameof(PasswordResetToken),
+                        entityId: newToken.Id,
+                        oldValueJson: null,
+                        newValueJson: JsonSerializer.Serialize(new
+                        {
+                            UserId = user.Id,
+                            ExpiresAt = UtcDateTimeHelper.NormalizeUtc(expiresAt),
+                            InvalidatedPreviousTokenCount = unusedTokens.Count
+                        }),
+                        eventId: auditEventId);
+                }
+
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                if (transaction is not null)
+                {
+                    await transaction.CommitAsync(cancellationToken);
+                }
             }
+            catch (Exception ex) when (IsDeadlock(ex))
+            {
+                await RollbackIfActiveAsync(transaction);
+                return ApplicationResult<PasswordResetDispatchResponse>.Success(CreateNeutralPasswordResetDispatchResponse());
+            }
+            catch (OperationCanceledException)
+            {
+                await RollbackIfActiveAsync(transaction);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                await RollbackIfActiveAsync(transaction);
+                _logger?.LogError(ex, "Unexpected database error while preparing password reset email.");
+                throw;
+            }
+        }
 
-            return ApplicationResult<PasswordResetDispatchResponse>.Success(CreateNeutralPasswordResetDispatchResponse());
-        }
-        catch (Exception ex) when (IsDeadlock(ex))
+        // Dispatch SMTP outside SQL transaction and sp_getapplock; compensate in a short transaction on failure.
+        try
         {
-            await RollbackIfActiveAsync(transaction, cancellationToken);
-            return ApplicationResult<PasswordResetDispatchResponse>.Success(CreateNeutralPasswordResetDispatchResponse());
+            await _emailSender.SendPasswordResetCodeAsync(recipientEmail, displayName, code, expiresAt, cancellationToken);
         }
+        catch (OperationCanceledException)
+        {
+            await CompensateForgotPasswordAsync(
+                normalizedEmail,
+                userId,
+                newTokenId,
+                invalidatedTokenIds,
+                issuedAt,
+                auditEventId);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Failed to deliver password reset email.");
+            await CompensateForgotPasswordAsync(
+                normalizedEmail,
+                userId,
+                newTokenId,
+                invalidatedTokenIds,
+                issuedAt,
+                auditEventId);
+            return ApplicationResult<PasswordResetDispatchResponse>.Failure(
+                ApplicationResultStatus.ServiceUnavailable,
+                ErrorCodes.AuthEmailDeliveryUnavailable,
+                "Could not deliver the password reset email. Check SMTP configuration and try again.");
+        }
+
+        return ApplicationResult<PasswordResetDispatchResponse>.Success(CreateNeutralPasswordResetDispatchResponse());
     }
 
     public async Task<ApplicationResult<PasswordResetResponse>> ResetPasswordAsync(
@@ -1044,10 +1270,11 @@ public sealed class AuthService : IAuthService
                 nameof(ResetPasswordRequest.Code));
         }
 
-        await using var transaction = _dbContext.Database.IsRelational()
+        var transaction = _dbContext.Database.IsRelational()
             ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
             : null;
 
+        Guid resetUserId;
         try
         {
             await AcquireRegistrationLocksAsync([GetPasswordResetEmailLockKey(normalizedEmail)], cancellationToken);
@@ -1060,7 +1287,7 @@ public sealed class AuthService : IAuthService
 
             if (user is null || user.Status != UserStatus.Active || !user.EmailConfirmed)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<PasswordResetResponse>.Failure(
                     ApplicationResultStatus.ValidationError,
                     ErrorCodes.AuthPasswordResetCodeInvalid,
@@ -1077,7 +1304,7 @@ public sealed class AuthService : IAuthService
             var resetToken = unusedTokens.FirstOrDefault();
             if (resetToken is null)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<PasswordResetResponse>.Failure(
                     ApplicationResultStatus.ValidationError,
                     ErrorCodes.AuthPasswordResetCodeInvalid,
@@ -1088,7 +1315,7 @@ public sealed class AuthService : IAuthService
             var now = _timeProvider.GetUtcNow().UtcDateTime;
             if (resetToken.ExpiresAt <= now)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<PasswordResetResponse>.Failure(
                     ApplicationResultStatus.ValidationError,
                     ErrorCodes.AuthPasswordResetCodeExpired,
@@ -1098,7 +1325,7 @@ public sealed class AuthService : IAuthService
 
             if (resetToken.FailedAttemptCount >= _passwordResetOptions.MaxFailedAttempts)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<PasswordResetResponse>.Failure(
                     ApplicationResultStatus.ValidationError,
                     ErrorCodes.AuthPasswordResetTooManyAttempts,
@@ -1115,10 +1342,8 @@ public sealed class AuthService : IAuthService
             {
                 resetToken.RecordFailedAttempt();
                 await _dbContext.SaveChangesAsync(cancellationToken);
-                if (transaction is not null)
-                {
-                    await transaction.CommitAsync(cancellationToken);
-                }
+                await CommitAndDisposeAsync(transaction, cancellationToken);
+                transaction = null;
 
                 if (resetToken.FailedAttemptCount >= _passwordResetOptions.MaxFailedAttempts)
                 {
@@ -1168,14 +1393,12 @@ public sealed class AuthService : IAuthService
             try
             {
                 await _dbContext.SaveChangesAsync(cancellationToken);
-                if (transaction is not null)
-                {
-                    await transaction.CommitAsync(cancellationToken);
-                }
+                await CommitAndDisposeAsync(transaction, cancellationToken);
+                transaction = null;
             }
             catch (DbUpdateConcurrencyException)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<PasswordResetResponse>.Failure(
                     ApplicationResultStatus.ValidationError,
                     ErrorCodes.AuthPasswordResetCodeInvalid,
@@ -1183,28 +1406,48 @@ public sealed class AuthService : IAuthService
                     nameof(ResetPasswordRequest.Code));
             }
 
-            _sessionSecurityValidator?.InvalidateUser(user.Id);
-            if (_realtimeNotifier is not null)
-            {
-                await _realtimeNotifier.NotifyUsersAsync(
-                    [user.Id],
-                    RealtimeCoupleEvents.SessionRevoked,
-                    new { reason = RefreshTokenRevocationReasons.PasswordReset },
-                    CancellationToken.None);
-            }
-
-            return ApplicationResult<PasswordResetResponse>.Success(
-                new PasswordResetResponse("Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại bằng mật khẩu mới."));
+            resetUserId = user.Id;
         }
         catch (Exception ex) when (IsDeadlock(ex))
         {
-            await RollbackIfActiveAsync(transaction, cancellationToken);
+            await RollbackIfActiveAsync(transaction);
             return ApplicationResult<PasswordResetResponse>.Failure(
                 ApplicationResultStatus.ValidationError,
                 ErrorCodes.AuthPasswordResetCodeInvalid,
                 "Password reset code is invalid.",
                 nameof(ResetPasswordRequest.Code));
         }
+        catch (OperationCanceledException)
+        {
+            await RollbackIfActiveAsync(transaction);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await RollbackIfActiveAsync(transaction);
+            _logger?.LogError(ex, "Unexpected database error during password reset.");
+            throw;
+        }
+        finally
+        {
+            if (transaction is not null)
+            {
+                await transaction.DisposeAsync();
+            }
+        }
+
+        _sessionSecurityValidator?.InvalidateUser(resetUserId);
+        if (_realtimeNotifier is not null)
+        {
+            await _realtimeNotifier.NotifyUsersAsync(
+                [resetUserId],
+                RealtimeCoupleEvents.SessionRevoked,
+                new { reason = RefreshTokenRevocationReasons.PasswordReset },
+                CancellationToken.None);
+        }
+
+        return ApplicationResult<PasswordResetResponse>.Success(
+            new PasswordResetResponse("Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại bằng mật khẩu mới."));
     }
 
     public async Task<ApplicationResult<ChangePasswordResponse>> ChangePasswordAsync(
@@ -1221,10 +1464,20 @@ public sealed class AuthService : IAuthService
                 nameof(ChangePasswordRequest.CurrentPassword));
         }
 
-        await using var transaction = _dbContext.Database.IsRelational()
+        if (request.CurrentPassword.Length > _authOptions.PasswordMaxLength)
+        {
+            return ApplicationResult<ChangePasswordResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                ErrorCodes.AuthCurrentPasswordInvalid,
+                "Current password is incorrect.",
+                nameof(ChangePasswordRequest.CurrentPassword));
+        }
+
+        var transaction = _dbContext.Database.IsRelational()
             ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
             : null;
 
+        int revokedCount;
         try
         {
             await AcquireUserLockAsync(userId, cancellationToken);
@@ -1234,7 +1487,7 @@ public sealed class AuthService : IAuthService
 
             if (user is null || user.IsDeleted)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<ChangePasswordResponse>.Failure(
                     ApplicationResultStatus.Unauthorized,
                     user is null ? ErrorCodes.AuthAccessTokenInvalid : ErrorCodes.AuthUserDeleted,
@@ -1244,13 +1497,13 @@ public sealed class AuthService : IAuthService
             var statusError = ValidateUserCanAuthenticate<ChangePasswordResponse>(user);
             if (statusError is not null)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return statusError;
             }
 
             if (!_passwordHashService.VerifyPassword(user, user.PasswordHash, request.CurrentPassword))
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<ChangePasswordResponse>.Failure(
                     ApplicationResultStatus.ValidationError,
                     ErrorCodes.AuthCurrentPasswordInvalid,
@@ -1261,7 +1514,7 @@ public sealed class AuthService : IAuthService
             var newPasswordError = ValidateNewPasswordField(request.NewPassword, nameof(ChangePasswordRequest.NewPassword));
             if (newPasswordError is not null)
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<ChangePasswordResponse>.Failure(
                     ApplicationResultStatus.ValidationError,
                     newPasswordError.Code,
@@ -1272,7 +1525,7 @@ public sealed class AuthService : IAuthService
             if (string.Equals(request.NewPassword, request.CurrentPassword, StringComparison.Ordinal)
                 || _passwordHashService.VerifyPassword(user, user.PasswordHash, request.NewPassword))
             {
-                await RollbackIfActiveAsync(transaction, cancellationToken);
+                await RollbackIfActiveAsync(transaction);
                 return ApplicationResult<ChangePasswordResponse>.Failure(
                     ApplicationResultStatus.ValidationError,
                     ErrorCodes.AuthNewPasswordSameAsCurrent,
@@ -1293,7 +1546,7 @@ public sealed class AuthService : IAuthService
                 token.MarkUsed(now);
             }
 
-            var revokedCount = await RevokeAllActiveTokensAsync(
+            revokedCount = await RevokeAllActiveTokensAsync(
                 user.Id,
                 now,
                 cancellationToken,
@@ -1313,34 +1566,50 @@ public sealed class AuthService : IAuthService
                 eventId: Guid.NewGuid());
 
             await _dbContext.SaveChangesAsync(cancellationToken);
-            if (transaction is not null)
-            {
-                await transaction.CommitAsync(cancellationToken);
-            }
-
-            _sessionSecurityValidator?.InvalidateUser(user.Id);
-            if (_realtimeNotifier is not null)
-            {
-                await _realtimeNotifier.NotifyUsersAsync(
-                    [user.Id],
-                    RealtimeCoupleEvents.SessionRevoked,
-                    new { reason = RefreshTokenRevocationReasons.PasswordChanged },
-                    CancellationToken.None);
-            }
-
-            return ApplicationResult<ChangePasswordResponse>.Success(
-                new ChangePasswordResponse(
-                    "Đổi mật khẩu thành công. Tất cả phiên đăng nhập trước đó đã được thu hồi.",
-                    revokedCount));
+            await CommitAndDisposeAsync(transaction, cancellationToken);
+            transaction = null;
         }
         catch (Exception ex) when (IsDeadlock(ex))
         {
-            await RollbackIfActiveAsync(transaction, cancellationToken);
+            await RollbackIfActiveAsync(transaction);
             return ApplicationResult<ChangePasswordResponse>.Failure(
                 ApplicationResultStatus.Conflict,
                 ErrorCodes.CommonConflict,
                 "A concurrent security update occurred. Please try again.");
         }
+        catch (OperationCanceledException)
+        {
+            await RollbackIfActiveAsync(transaction);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await RollbackIfActiveAsync(transaction);
+            _logger?.LogError(ex, "Unexpected database error during password change.");
+            throw;
+        }
+        finally
+        {
+            if (transaction is not null)
+            {
+                await transaction.DisposeAsync();
+            }
+        }
+
+        _sessionSecurityValidator?.InvalidateUser(userId);
+        if (_realtimeNotifier is not null)
+        {
+            await _realtimeNotifier.NotifyUsersAsync(
+                [userId],
+                RealtimeCoupleEvents.SessionRevoked,
+                new { reason = RefreshTokenRevocationReasons.PasswordChanged },
+                CancellationToken.None);
+        }
+
+        return ApplicationResult<ChangePasswordResponse>.Success(
+            new ChangePasswordResponse(
+                "Đổi mật khẩu thành công. Tất cả phiên đăng nhập trước đó đã được thu hồi.",
+                revokedCount));
     }
 
     private async Task<AuthTokenResponse> CreateTokenResponseAsync(
@@ -1508,11 +1777,202 @@ public sealed class AuthService : IAuthService
         await _dbContext.Database.SqlQueryRaw<Guid>(lockTokenSql, tokenHash).ToListAsync(cancellationToken);
     }
 
-    private static async Task RollbackIfActiveAsync(IDbContextTransaction? transaction, CancellationToken cancellationToken)
+    private async Task CompensatePendingRegistrationAsync(
+        string normalizedEmail,
+        string normalizedUserName,
+        Guid pendingId,
+        string expectedCodeHash,
+        PendingRegistrationSnapshot? previousSnapshot)
+    {
+        try
+        {
+            _dbContext.ChangeTracker.Clear();
+
+            var transaction = _dbContext.Database.IsRelational()
+                ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, CancellationToken.None)
+                : null;
+
+            try
+            {
+                var lockKeys = new List<string>(3)
+                {
+                    GetEmailLockKey(normalizedEmail),
+                    GetUserNameLockKey(normalizedUserName)
+                };
+                if (previousSnapshot is not null)
+                {
+                    lockKeys.Add(GetUserNameLockKey(previousSnapshot.NormalizedUserName));
+                }
+
+                await AcquireRegistrationLocksAsync(lockKeys, CancellationToken.None);
+
+                var pending = await _dbContext.PendingRegistrations
+                    .SingleOrDefaultAsync(candidate => candidate.Id == pendingId, CancellationToken.None);
+
+                if (pending is null || !string.Equals(pending.CodeHash, expectedCodeHash, StringComparison.Ordinal))
+                {
+                    await RollbackIfActiveAsync(transaction);
+                    return;
+                }
+
+                if (previousSnapshot is null)
+                {
+                    _dbContext.PendingRegistrations.Remove(pending);
+                }
+                else
+                {
+                    var prevUserNameClaimedByConfirmedUser = await _dbContext.Users
+                        .AnyAsync(
+                            user => !user.IsDeleted
+                                && user.EmailConfirmed
+                                && user.NormalizedUserName == previousSnapshot.NormalizedUserName,
+                            CancellationToken.None);
+
+                    var prevUserNameClaimedByOtherPending = await _dbContext.PendingRegistrations
+                        .AnyAsync(
+                            candidate => candidate.Id != pending.Id
+                                && candidate.NormalizedUserName == previousSnapshot.NormalizedUserName,
+                            CancellationToken.None);
+
+                    if (prevUserNameClaimedByConfirmedUser || prevUserNameClaimedByOtherPending)
+                    {
+                        _dbContext.PendingRegistrations.Remove(pending);
+                    }
+                    else
+                    {
+                        pending.RefreshRegistration(
+                            previousSnapshot.UserName,
+                            previousSnapshot.NormalizedUserName,
+                            previousSnapshot.DisplayName,
+                            previousSnapshot.PasswordHash,
+                            previousSnapshot.CodeHash,
+                            previousSnapshot.ExpiresAt,
+                            previousSnapshot.LastCodeSentAt);
+                        _dbContext.Entry(pending).Property(p => p.FailedAttemptCount).CurrentValue = previousSnapshot.FailedAttemptCount;
+                    }
+                }
+
+                await _dbContext.SaveChangesAsync(CancellationToken.None);
+                await CommitAndDisposeAsync(transaction, CancellationToken.None);
+                transaction = null;
+            }
+            catch
+            {
+                await RollbackIfActiveAsync(transaction);
+                throw;
+            }
+            finally
+            {
+                if (transaction is not null)
+                {
+                    await transaction.DisposeAsync();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex, "Compensating cleanup for pending registration failed after SMTP dispatch failure.");
+        }
+    }
+
+    private async Task CompensateForgotPasswordAsync(
+        string normalizedEmail,
+        Guid userId,
+        Guid newTokenId,
+        Guid[] invalidatedTokenIds,
+        DateTime issuedAt,
+        Guid? auditEventId)
+    {
+        try
+        {
+            _dbContext.ChangeTracker.Clear();
+
+            var transaction = _dbContext.Database.IsRelational()
+                ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, CancellationToken.None)
+                : null;
+
+            try
+            {
+                await AcquireRegistrationLocksAsync([GetPasswordResetEmailLockKey(normalizedEmail)], CancellationToken.None);
+
+                var newToken = await _dbContext.PasswordResetTokens
+                    .SingleOrDefaultAsync(token => token.Id == newTokenId, CancellationToken.None);
+
+                if (newToken is null || newToken.UsedAt is not null)
+                {
+                    await RollbackIfActiveAsync(transaction);
+                    return;
+                }
+
+                _dbContext.PasswordResetTokens.Remove(newToken);
+
+                var hasNewerToken = await _dbContext.PasswordResetTokens
+                    .AnyAsync(
+                        token => token.UserId == userId
+                            && token.Id != newTokenId
+                            && !invalidatedTokenIds.Contains(token.Id)
+                            && token.CreatedAt >= issuedAt,
+                        CancellationToken.None);
+
+                if (!hasNewerToken && invalidatedTokenIds.Length > 0)
+                {
+                    var tokensToRestore = await _dbContext.PasswordResetTokens
+                        .Where(token => invalidatedTokenIds.Contains(token.Id) && token.UsedAt == issuedAt)
+                        .ToListAsync(CancellationToken.None);
+
+                    foreach (var oldToken in tokensToRestore)
+                    {
+                        _dbContext.Entry(oldToken).Property(token => token.UsedAt).CurrentValue = null;
+                    }
+                }
+
+                if (auditEventId.HasValue)
+                {
+                    var auditLog = await _dbContext.AuditLogs
+                        .SingleOrDefaultAsync(log => log.EventId == auditEventId.Value, CancellationToken.None);
+                    if (auditLog is not null)
+                    {
+                        _dbContext.AuditLogs.Remove(auditLog);
+                    }
+                }
+
+                await _dbContext.SaveChangesAsync(CancellationToken.None);
+                await CommitAndDisposeAsync(transaction, CancellationToken.None);
+                transaction = null;
+            }
+            catch
+            {
+                await RollbackIfActiveAsync(transaction);
+                throw;
+            }
+            finally
+            {
+                if (transaction is not null)
+                {
+                    await transaction.DisposeAsync();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex, "Compensating cleanup for password reset token failed after SMTP dispatch failure.");
+        }
+    }
+
+    private static async Task CommitAndDisposeAsync(IDbContextTransaction? transaction, CancellationToken cancellationToken)
     {
         if (transaction is not null)
         {
-            await transaction.RollbackAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            await transaction.DisposeAsync();
+        }
+    }
+
+    private static async Task RollbackIfActiveAsync(IDbContextTransaction? transaction)
+    {
+        if (transaction is not null)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
         }
     }
 
@@ -1747,7 +2207,7 @@ public sealed class AuthService : IAuthService
         return ApplicationResult<T>.Failure(
             ApplicationResultStatus.ServiceUnavailable,
             ErrorCodes.AuthEmailSmtpNotConfigured,
-            "Email delivery is not configured. Complete EmailVerification SMTP settings in appsettings.Local.json.");
+            "Email delivery is not configured. Complete SMTP settings and try again.");
     }
 
     private ApplicationError? ValidateRegisterRequest(RegisterRequest request)
@@ -1810,6 +2270,14 @@ public sealed class AuthService : IAuthService
                 nameof(RegisterRequest.Password));
         }
 
+        if (request.Password.Length > _authOptions.PasswordMaxLength)
+        {
+            return new ApplicationError(
+                ErrorCodes.ValidationMaxLength,
+                $"Password cannot exceed {_authOptions.PasswordMaxLength} characters.",
+                nameof(RegisterRequest.Password));
+        }
+
         return null;
     }
 
@@ -1855,7 +2323,7 @@ public sealed class AuthService : IAuthService
         {
             return new MailAddress(email).Address.Equals(email.Trim(), StringComparison.OrdinalIgnoreCase);
         }
-        catch
+        catch (Exception ex) when (ex is FormatException or ArgumentException)
         {
             return false;
         }

@@ -5,6 +5,7 @@ using DatingWeb.Domain.Enums;
 using DatingWeb.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace DatingWeb.Infrastructure.Couples;
 
@@ -17,6 +18,8 @@ public sealed class CoupleDisconnectionExpiryProcessor : ICoupleDisconnectionExp
     private readonly ITransactionLockHelper _transactionLockHelper;
     private readonly ILogger<CoupleDisconnectionExpiryProcessor> _logger;
     private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
+    private readonly CoupleDisconnectionOptions _disconnectionOptions;
+    private readonly IAppSettingReader? _appSettingReader;
 
     public CoupleDisconnectionExpiryProcessor(
         DatingWebDbContext dbContext,
@@ -25,7 +28,9 @@ public sealed class CoupleDisconnectionExpiryProcessor : ICoupleDisconnectionExp
         IAuditWriter auditWriter,
         ITransactionLockHelper transactionLockHelper,
         ILogger<CoupleDisconnectionExpiryProcessor> logger,
-        IRealtimeCoupleNotifier? realtimeNotifier = null)
+        IRealtimeCoupleNotifier? realtimeNotifier = null,
+        IOptions<CoupleDisconnectionOptions>? disconnectionOptions = null,
+        IAppSettingReader? appSettingReader = null)
     {
         _dbContext = dbContext;
         _timeProvider = timeProvider;
@@ -34,6 +39,8 @@ public sealed class CoupleDisconnectionExpiryProcessor : ICoupleDisconnectionExp
         _transactionLockHelper = transactionLockHelper;
         _logger = logger;
         _realtimeNotifier = realtimeNotifier;
+        _disconnectionOptions = disconnectionOptions?.Value ?? new CoupleDisconnectionOptions();
+        _appSettingReader = appSettingReader;
     }
 
     public async Task<int> ProcessExpiredRequestsAsync(CancellationToken cancellationToken = default)
@@ -56,6 +63,16 @@ public sealed class CoupleDisconnectionExpiryProcessor : ICoupleDisconnectionExp
             return 0;
         }
 
+        var requestExpiryDays = _appSettingReader is not null
+            ? await _appSettingReader.GetIntAsync(
+                AppSettingKeys.CoupleDisconnectionRequestExpiryDays,
+                _disconnectionOptions.RequestExpiryDays,
+                min: 1,
+                max: 90,
+                cancellationToken: cancellationToken)
+            : _disconnectionOptions.RequestExpiryDays;
+        var dayUnit = requestExpiryDays == 1 ? "day" : "days";
+
         var processedCount = 0;
 
         foreach (var candidate in expiredCandidateIds)
@@ -73,20 +90,20 @@ public sealed class CoupleDisconnectionExpiryProcessor : ICoupleDisconnectionExp
                 if (request == null || !request.IsOpen)
                 {
                     // Already processed or transitioned by another instance
-                    await transaction.RollbackAsync(cancellationToken);
+                    await transaction.RollbackAsync(CancellationToken.None);
                     continue;
                 }
 
                 if (request.Status != CoupleDisconnectionRequestStatus.PendingPartnerApproval
                     && request.Status != CoupleDisconnectionRequestStatus.PartnerRejected)
                 {
-                    await transaction.RollbackAsync(cancellationToken);
+                    await transaction.RollbackAsync(CancellationToken.None);
                     continue;
                 }
 
                 if (!request.ExpiresAt.HasValue || request.ExpiresAt.Value > now)
                 {
-                    await transaction.RollbackAsync(cancellationToken);
+                    await transaction.RollbackAsync(CancellationToken.None);
                     continue;
                 }
 
@@ -104,7 +121,7 @@ public sealed class CoupleDisconnectionExpiryProcessor : ICoupleDisconnectionExp
                     userId,
                     1,
                     "Couple cancellation request expired",
-                    "The couple cancellation request has expired after 7 days without response or escalation.",
+                    $"The couple cancellation request has expired after {requestExpiryDays} {dayUnit} without response or escalation.",
                     $"{{\"requestId\":\"{request.Id}\",\"coupleId\":\"{request.CoupleId}\"}}"
                 )).ToList();
 
@@ -136,7 +153,7 @@ public sealed class CoupleDisconnectionExpiryProcessor : ICoupleDisconnectionExp
                         CancellationToken.None);
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _logger.LogWarning(ex, "Failed to process expiration for request {RequestId}.", candidate.Id);
             }

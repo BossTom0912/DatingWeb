@@ -15,4 +15,5 @@ public sealed class EmailVerificationOptions
     public string SmtpPassword { get; init; } = string.Empty;
     public string SenderEmail { get; init; } = string.Empty;
     public string SenderName { get; init; } = "Aura of Intimacy";
+    public int SmtpTimeoutSeconds { get; init; } = 15;
 }

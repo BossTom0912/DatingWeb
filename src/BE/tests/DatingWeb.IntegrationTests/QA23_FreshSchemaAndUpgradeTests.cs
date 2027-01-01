@@ -209,11 +209,27 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             await using var revokedReasonCmd = new SqlCommand(checkRevokedReasonCol, conn);
             Assert.Equal(1, (int)(await revokedReasonCmd.ExecuteScalarAsync())!);
 
+            // 10d. Verify Migration 12 indexes: UX_RefreshTokens_TokenHash & UX_Reports_OpenTargetPerReporter
+            var checkRefreshTokenHashIdx = "SELECT COUNT(1) FROM sys.indexes WHERE name = N'UX_RefreshTokens_TokenHash' AND is_unique = 1 AND object_id = OBJECT_ID(N'app.RefreshTokens')";
+            await using var rtHashIdxCmd = new SqlCommand(checkRefreshTokenHashIdx, conn);
+            Assert.Equal(1, (int)(await rtHashIdxCmd.ExecuteScalarAsync())!);
+
+            var checkReportsOpenIdx = "SELECT is_unique, filter_definition FROM sys.indexes WHERE name = N'UX_Reports_OpenTargetPerReporter' AND object_id = OBJECT_ID(N'app.Reports')";
+            await using var repIdxCmd = new SqlCommand(checkReportsOpenIdx, conn);
+            await using (var repReader = await repIdxCmd.ExecuteReaderAsync())
+            {
+                Assert.True(await repReader.ReadAsync());
+                Assert.True(repReader.GetBoolean(0));
+                var filter = repReader.GetString(1);
+                Assert.Contains("1", filter, StringComparison.Ordinal);
+                Assert.Contains("2", filter, StringComparison.Ordinal);
+            }
+
             // 11. Verify schema versions tracked
             var checkVersions = "SELECT COUNT(1) FROM app.SchemaVersions";
             await using var verCmd = new SqlCommand(checkVersions, conn);
             var versionCount = (int)(await verCmd.ExecuteScalarAsync())!;
-            Assert.Equal(14, versionCount);
+            Assert.Equal(15, versionCount);
         }
         finally
         {
@@ -433,7 +449,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 }
                 await vReader.CloseAsync();
 
-                Assert.Equal(14, versions.Count);
+                Assert.Equal(15, versions.Count);
                 Assert.Equal("DB_DATINGWEB_V1.sql", versions[0]);
                 Assert.Equal("2026-07-13-add-pending-registrations.sql", versions[1]);
                 Assert.Equal("2026-07-15-add-couple-disconnection-requests.sql", versions[2]);
@@ -448,6 +464,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 Assert.Equal("migrations/2026-12-05-09-security-stamp-invitation-message-dateplan-cancelled.sql", versions[11]);
                 Assert.Equal("migrations/2026-12-06-10-phase3-manager-admin-ops.sql", versions[12]);
                 Assert.Equal("migrations/2026-12-07-11-password-reset-tokens.sql", versions[13]);
+                Assert.Equal("migrations/2027-01-01-12-refresh-token-hash-index-and-report-guard.sql", versions[14]);
 
                 var pwdResetTableCheck = "SELECT COUNT(1) FROM sys.tables t JOIN sys.schemas s ON t.schema_id = s.schema_id WHERE s.name = 'app' AND t.name = 'PasswordResetTokens'";
                 await using var prCmd = new SqlCommand(pwdResetTableCheck, verifyConn);
@@ -540,7 +557,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                 var checkVersions = "SELECT COUNT(1) FROM app.SchemaVersions";
                 await using var verCmd = new SqlCommand(checkVersions, conn);
                 var versionCount = (int)(await verCmd.ExecuteScalarAsync())!;
-                Assert.Equal(14, versionCount);
+                Assert.Equal(15, versionCount);
 
                 // 3. Direct SQL script rerun: execute raw batches of G01..G06 migration scripts a second time directly
                 // Proves the SQL script itself is idempotent (IF NOT EXISTS checks for tables, columns, indexes, FKs)
@@ -654,10 +671,20 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
                     await rawCmd.ExecuteNonQueryAsync(); // Must not throw object already exists error
                 }
 
-                // Verify version count remains exactly 14 after direct script execution
+                var g12PatchPath = Path.Combine(_scriptsPath, "migrations", "2027-01-01-12-refresh-token-hash-index-and-report-guard.sql");
+                var g12Content = await File.ReadAllTextAsync(g12PatchPath);
+                var g12Batches = SqlMigrationRunner.SanitizeAndSplitBatches(g12Content, targetDb);
+
+                foreach (var batch in g12Batches)
+                {
+                    await using var rawCmd = new SqlCommand(batch, conn);
+                    await rawCmd.ExecuteNonQueryAsync(); // Must not throw object already exists error
+                }
+
+                // Verify version count remains exactly 15 after direct script execution
                 var checkVersionsAfter = "SELECT COUNT(1) FROM app.SchemaVersions";
                 await using var verCmdAfter = new SqlCommand(checkVersionsAfter, conn);
-                Assert.Equal(14, (int)(await verCmdAfter.ExecuteScalarAsync())!);
+                Assert.Equal(15, (int)(await verCmdAfter.ExecuteScalarAsync())!);
             }
         }
         finally
@@ -1317,7 +1344,7 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             {
                 await finalConn.OpenAsync();
                 await using var verCmd = new SqlCommand("SELECT COUNT(1) FROM app.SchemaVersions", finalConn);
-                Assert.Equal(14, (int)(await verCmd.ExecuteScalarAsync())!);
+                Assert.Equal(15, (int)(await verCmd.ExecuteScalarAsync())!);
             }
         }
         finally
@@ -1502,7 +1529,151 @@ public class QA23_FreshSchemaAndUpgradeTests : IClassFixture<SqlServerDatabaseFi
             {
                 await finalConn.OpenAsync();
                 await using var verCmd = new SqlCommand("SELECT COUNT(1) FROM app.SchemaVersions", finalConn);
-                Assert.Equal(14, (int)(await verCmd.ExecuteScalarAsync())!);
+                Assert.Equal(15, (int)(await verCmd.ExecuteScalarAsync())!);
+            }
+        }
+        finally
+        {
+            await runner.DropDatabaseAsync(masterConn, targetDb);
+        }
+    }
+
+    [Fact]
+    public async Task QA23_Migration12_UpgradeFromM11WithDuplicateOpenReportsAndTokenHashes_DeduplicatesAndCreatesUniqueIndexes()
+    {
+        _fixture.AssertAvailable();
+
+        var masterConn = _fixture.MasterConnectionString;
+        var targetDb = $"DatingWeb_Test_M12Dedup_{Guid.NewGuid():N}";
+        var runner = new SqlMigrationRunner();
+
+        try
+        {
+            await using (var master = new SqlConnection(masterConn))
+            {
+                await master.OpenAsync();
+                await using var createCmd = new SqlCommand($"CREATE DATABASE [{targetDb}];", master);
+                await createCmd.ExecuteNonQueryAsync();
+            }
+
+            var targetConnStr = new SqlConnectionStringBuilder(masterConn) { InitialCatalog = targetDb }.ConnectionString;
+
+            var preM12Scripts = new[]
+            {
+                ("DB_DATINGWEB_V1.sql", Path.Combine(_scriptsPath, "DB_DATINGWEB_V1.sql")),
+                ("2026-07-13-add-pending-registrations.sql", Path.Combine(_scriptsPath, "2026-07-13-add-pending-registrations.sql")),
+                ("2026-07-15-add-couple-disconnection-requests.sql", Path.Combine(_scriptsPath, "2026-07-15-add-couple-disconnection-requests.sql")),
+                ("migrations/2026-11-20-01-g01-core-idempotency-audit-settings.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-01-g01-core-idempotency-audit-settings.sql")),
+                ("migrations/2026-11-20-02-g02-couple-lifecycle.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-02-g02-couple-lifecycle.sql")),
+                ("migrations/2026-11-20-03-g03-files-memory.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-03-g03-files-memory.sql")),
+                ("migrations/2026-11-20-04-g04-food-roulette.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-04-g04-food-roulette.sql")),
+                ("migrations/2026-11-20-05-g05-date-planner.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-05-g05-date-planner.sql")),
+                ("migrations/2026-11-20-06-g06-piggy-bank.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-20-06-g06-piggy-bank.sql")),
+                ("migrations/2026-11-29-07-g09-hero-sync-and-dateplan-locations.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-29-07-g09-hero-sync-and-dateplan-locations.sql")),
+                ("migrations/2026-11-29-08-g10-piggy-dateplan-sync.sql", Path.Combine(_scriptsPath, "migrations", "2026-11-29-08-g10-piggy-dateplan-sync.sql")),
+                ("migrations/2026-12-05-09-security-stamp-invitation-message-dateplan-cancelled.sql", Path.Combine(_scriptsPath, "migrations", "2026-12-05-09-security-stamp-invitation-message-dateplan-cancelled.sql")),
+                ("migrations/2026-12-06-10-phase3-manager-admin-ops.sql", Path.Combine(_scriptsPath, "migrations", "2026-12-06-10-phase3-manager-admin-ops.sql")),
+                ("migrations/2026-12-07-11-password-reset-tokens.sql", Path.Combine(_scriptsPath, "migrations", "2026-12-07-11-password-reset-tokens.sql"))
+            };
+
+            var reporterId = Guid.NewGuid();
+            var targetId = Guid.NewGuid();
+            var pendingReportId = Guid.NewGuid();
+            var reviewingReportId = Guid.NewGuid();
+            var duplicateTokenHash = "dup_sha256_hash_value_001";
+
+            await using (var conn = new SqlConnection(targetConnStr))
+            {
+                await conn.OpenAsync();
+                var initVersionSql = @"
+                    IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = 'app') EXEC('CREATE SCHEMA app');
+                    IF OBJECT_ID(N'app.SchemaVersions', N'U') IS NULL
+                    BEGIN
+                        CREATE TABLE app.SchemaVersions (
+                            Id INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_SchemaVersions PRIMARY KEY,
+                            ScriptName NVARCHAR(255) NOT NULL CONSTRAINT UQ_SchemaVersions_ScriptName UNIQUE,
+                            AppliedAt DATETIME2 NOT NULL CONSTRAINT DF_SchemaVersions_AppliedAt DEFAULT SYSUTCDATETIME()
+                        );
+                    END;";
+                await using (var initCmd = new SqlCommand(initVersionSql, conn))
+                {
+                    await initCmd.ExecuteNonQueryAsync();
+                }
+
+                foreach (var (scriptName, path) in preM12Scripts)
+                {
+                    var content = await File.ReadAllTextAsync(path);
+                    foreach (var batch in SqlMigrationRunner.SanitizeAndSplitBatches(content, targetDb))
+                    {
+                        await using var cmd = new SqlCommand(batch, conn);
+                        await cmd.ExecuteNonQueryAsync();
+                    }
+
+                    await using var recCmd = new SqlCommand("INSERT INTO app.SchemaVersions (ScriptName) VALUES (@name);", conn);
+                    recCmd.Parameters.AddWithValue("@name", scriptName);
+                    await recCmd.ExecuteNonQueryAsync();
+                }
+
+                var seedSql = @"
+                    INSERT INTO app.Users (Id, Email, NormalizedEmail, UserName, NormalizedUserName, PasswordHash, Status)
+                    VALUES (@u, 'm12_dup@example.com', 'M12_DUP@EXAMPLE.COM', 'm12_dup', 'M12_DUP', 'hash', 1);
+
+                    INSERT INTO app.Reports (Id, ReporterUserId, TargetType, TargetId, ReasonCode, Status, CreatedAt)
+                    VALUES
+                        (@rPending, @u, 3, @target, N'SPAM', 1, '2026-12-01T10:00:00'),
+                        (@rReviewing, @u, 3, @target, N'SPAM', 2, '2026-12-02T10:00:00');
+
+                    INSERT INTO app.RefreshTokens (Id, UserId, TokenHash, ExpiresAt, RevokedAt, CreatedAt)
+                    VALUES
+                        (NEWID(), @u, @hash, '2027-02-01T00:00:00', NULL, '2026-12-02T10:00:00'),
+                        (NEWID(), @u, @hash, '2027-02-01T00:00:00', '2026-12-01T12:00:00', '2026-12-01T10:00:00');";
+                await using var seedCmd = new SqlCommand(seedSql, conn);
+                seedCmd.Parameters.AddWithValue("@u", reporterId);
+                seedCmd.Parameters.AddWithValue("@target", targetId);
+                seedCmd.Parameters.AddWithValue("@rPending", pendingReportId);
+                seedCmd.Parameters.AddWithValue("@rReviewing", reviewingReportId);
+                seedCmd.Parameters.AddWithValue("@hash", duplicateTokenHash);
+                await seedCmd.ExecuteNonQueryAsync();
+            }
+
+            // Apply Migration 12
+            await runner.ApplyMigrationsAsync(targetConnStr, _scriptsPath);
+
+            await using (var verifyConn = new SqlConnection(targetConnStr))
+            {
+                await verifyConn.OpenAsync();
+
+                await using var openCmd = new SqlCommand(
+                    "SELECT COUNT(1) FROM app.Reports WHERE ReporterUserId = @u AND TargetType = 3 AND TargetId = @target AND Status IN (1, 2)",
+                    verifyConn);
+                openCmd.Parameters.AddWithValue("@u", reporterId);
+                openCmd.Parameters.AddWithValue("@target", targetId);
+                Assert.Equal(1, (int)(await openCmd.ExecuteScalarAsync())!);
+
+                await using var keptCmd = new SqlCommand("SELECT Status FROM app.Reports WHERE Id = @id", verifyConn);
+                keptCmd.Parameters.AddWithValue("@id", reviewingReportId);
+                Assert.Equal((byte)2, (byte)(await keptCmd.ExecuteScalarAsync())!);
+
+                await using var closedCmd = new SqlCommand("SELECT Status, ResolutionNote, ResolvedAt FROM app.Reports WHERE Id = @id", verifyConn);
+                closedCmd.Parameters.AddWithValue("@id", pendingReportId);
+                await using (var r = await closedCmd.ExecuteReaderAsync())
+                {
+                    Assert.True(await r.ReadAsync());
+                    Assert.Equal((byte)4, r.GetByte(0));
+                    Assert.False(r.IsDBNull(1));
+                    Assert.False(string.IsNullOrWhiteSpace(r.GetString(1)));
+                    Assert.False(r.IsDBNull(2));
+                }
+
+                await using var tokenCmd = new SqlCommand("SELECT COUNT(1) FROM app.RefreshTokens WHERE TokenHash = @hash", verifyConn);
+                tokenCmd.Parameters.AddWithValue("@hash", duplicateTokenHash);
+                Assert.Equal(1, (int)(await tokenCmd.ExecuteScalarAsync())!);
+
+                await using var idxRepCmd = new SqlCommand("SELECT COUNT(1) FROM sys.indexes WHERE name = N'UX_Reports_OpenTargetPerReporter' AND object_id = OBJECT_ID(N'app.Reports')", verifyConn);
+                Assert.Equal(1, (int)(await idxRepCmd.ExecuteScalarAsync())!);
+
+                await using var idxRtCmd = new SqlCommand("SELECT COUNT(1) FROM sys.indexes WHERE name = N'UX_RefreshTokens_TokenHash' AND object_id = OBJECT_ID(N'app.RefreshTokens')", verifyConn);
+                Assert.Equal(1, (int)(await idxRtCmd.ExecuteScalarAsync())!);
             }
         }
         finally

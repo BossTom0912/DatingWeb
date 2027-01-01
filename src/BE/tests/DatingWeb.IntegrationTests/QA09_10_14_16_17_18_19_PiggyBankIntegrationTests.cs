@@ -449,51 +449,90 @@ public class QA09_10_14_16_17_18_19_PiggyBankIntegrationTests : IClassFixture<Sq
             });
         });
 
-        var client = factory.CreateClient();
-        var userA = await RegisterAndLoginAsync(baseFactory, client, "g06_opt_a");
-        var userB = await RegisterAndLoginAsync(baseFactory, client, "g06_opt_b");
-        await PairUsersAsync(client, userA, userB);
+        List<AppSetting> removedSettings;
+        using (var scope = baseFactory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DatingWebDbContext>();
+            removedSettings = await db.AppSettings
+                .AsNoTracking()
+                .Where(s => s.Key == AppSettingKeys.PiggyBankAllowOverTargetContribution
+                    || s.Key == AppSettingKeys.PiggyBankAllowCompletedGoalTransaction)
+                .ToListAsync();
+            if (removedSettings.Count > 0)
+            {
+                await db.AppSettings
+                    .Where(s => s.Key == AppSettingKeys.PiggyBankAllowOverTargetContribution
+                        || s.Key == AppSettingKeys.PiggyBankAllowCompletedGoalTransaction)
+                    .ExecuteDeleteAsync();
+            }
+        }
 
-        var goal = (await (await SendJsonAsync(client, HttpMethod.Post, "/api/piggy-bank/goals", userA.Token,
-            new CreatePiggyBankGoalRequest("Flexible Goal", 1000.00m, "VND")))
-            .Content.ReadFromJsonAsync<ApiResponse<PiggyBankGoalDetailResponse>>())!.Data!;
+        try
+        {
+            var client = factory.CreateClient();
+            var userA = await RegisterAndLoginAsync(baseFactory, client, "g06_opt_a");
+            var userB = await RegisterAndLoginAsync(baseFactory, client, "g06_opt_b");
+            await PairUsersAsync(client, userA, userB);
 
-        // 1. Contribution 800 -> Active
-        var tx1 = (await (await SendJsonAsync(client, HttpMethod.Post, $"/api/piggy-bank/goals/{goal.Id}/transactions", userA.Token,
-            new CreatePiggyBankTransactionRequest(800.00m, "Contribution", null, "Save 1", goal.RowVersion), Guid.NewGuid().ToString()))
-            .Content.ReadFromJsonAsync<ApiResponse<PiggyBankTransactionResultResponse>>())!.Data!;
-        Assert.Equal("Active", tx1.Status);
+            var goal = (await (await SendJsonAsync(client, HttpMethod.Post, "/api/piggy-bank/goals", userA.Token,
+                new CreatePiggyBankGoalRequest("Flexible Goal", 1000.00m, "VND")))
+                .Content.ReadFromJsonAsync<ApiResponse<PiggyBankGoalDetailResponse>>())!.Data!;
 
-        // 2. Adjustment Increase 300 -> 1100 (> 1000 target) allowed and transitions Active -> Completed
-        var tx2 = (await (await SendJsonAsync(client, HttpMethod.Post, $"/api/piggy-bank/goals/{goal.Id}/transactions", userB.Token,
-            new CreatePiggyBankTransactionRequest(300.00m, "Adjustment", "Increase", "Bonus exceeds target", tx1.RowVersion), Guid.NewGuid().ToString()))
-            .Content.ReadFromJsonAsync<ApiResponse<PiggyBankTransactionResultResponse>>())!.Data!;
-        Assert.Equal(1100.00m, tx2.CurrentAmount);
-        Assert.Equal("Completed", tx2.Status);
+            // 1. Contribution 800 -> Active
+            var tx1 = (await (await SendJsonAsync(client, HttpMethod.Post, $"/api/piggy-bank/goals/{goal.Id}/transactions", userA.Token,
+                new CreatePiggyBankTransactionRequest(800.00m, "Contribution", null, "Save 1", goal.RowVersion), Guid.NewGuid().ToString()))
+                .Content.ReadFromJsonAsync<ApiResponse<PiggyBankTransactionResultResponse>>())!.Data!;
+            Assert.Equal("Active", tx1.Status);
 
-        // 3. Withdrawal 500 on Completed -> 600 (< 1000 target), status MUST stay Completed!
-        var tx3 = (await (await SendJsonAsync(client, HttpMethod.Post, $"/api/piggy-bank/goals/{goal.Id}/transactions", userA.Token,
-            new CreatePiggyBankTransactionRequest(500.00m, "Withdrawal", null, "Partial withdraw", tx2.RowVersion), Guid.NewGuid().ToString()))
-            .Content.ReadFromJsonAsync<ApiResponse<PiggyBankTransactionResultResponse>>())!.Data!;
-        Assert.Equal(600.00m, tx3.CurrentAmount);
-        Assert.Equal("Completed", tx3.Status);
+            // 2. Adjustment Increase 300 -> 1100 (> 1000 target) allowed and transitions Active -> Completed
+            var tx2 = (await (await SendJsonAsync(client, HttpMethod.Post, $"/api/piggy-bank/goals/{goal.Id}/transactions", userB.Token,
+                new CreatePiggyBankTransactionRequest(300.00m, "Adjustment", "Increase", "Bonus exceeds target", tx1.RowVersion), Guid.NewGuid().ToString()))
+                .Content.ReadFromJsonAsync<ApiResponse<PiggyBankTransactionResultResponse>>())!.Data!;
+            Assert.Equal(1100.00m, tx2.CurrentAmount);
+            Assert.Equal("Completed", tx2.Status);
 
-        // 4. Negative balance STILL blocked even with permissive options
-        var overdraftResp = await SendJsonAsync(client, HttpMethod.Post, $"/api/piggy-bank/goals/{goal.Id}/transactions", userA.Token,
-            new CreatePiggyBankTransactionRequest(600.01m, "Withdrawal", null, "Overdraft", tx3.RowVersion), Guid.NewGuid().ToString());
-        Assert.Equal(HttpStatusCode.Conflict, overdraftResp.StatusCode);
-        await AssertErrorCodeAsync(overdraftResp, ErrorCodes.PiggyCurrentAmountNegative);
+            // 3. Withdrawal 500 on Completed -> 600 (< 1000 target), status MUST stay Completed!
+            var tx3 = (await (await SendJsonAsync(client, HttpMethod.Post, $"/api/piggy-bank/goals/{goal.Id}/transactions", userA.Token,
+                new CreatePiggyBankTransactionRequest(500.00m, "Withdrawal", null, "Partial withdraw", tx2.RowVersion), Guid.NewGuid().ToString()))
+                .Content.ReadFromJsonAsync<ApiResponse<PiggyBankTransactionResultResponse>>())!.Data!;
+            Assert.Equal(600.00m, tx3.CurrentAmount);
+            Assert.Equal("Completed", tx3.Status);
 
-        // 5. Archived STILL blocks all transactions even when both options are true
-        var archived = (await (await SendJsonAsync(client, HttpMethod.Post, $"/api/piggy-bank/goals/{goal.Id}/archive", userA.Token,
-            new ArchivePiggyBankGoalRequest(tx3.RowVersion)))
-            .Content.ReadFromJsonAsync<ApiResponse<PiggyBankGoalDetailResponse>>())!.Data!;
-        Assert.Equal("Archived", archived.Status);
+            // 4. Negative balance STILL blocked even with permissive options
+            var overdraftResp = await SendJsonAsync(client, HttpMethod.Post, $"/api/piggy-bank/goals/{goal.Id}/transactions", userA.Token,
+                new CreatePiggyBankTransactionRequest(600.01m, "Withdrawal", null, "Overdraft", tx3.RowVersion), Guid.NewGuid().ToString());
+            Assert.Equal(HttpStatusCode.Conflict, overdraftResp.StatusCode);
+            await AssertErrorCodeAsync(overdraftResp, ErrorCodes.PiggyCurrentAmountNegative);
 
-        var txOnArchived = await SendJsonAsync(client, HttpMethod.Post, $"/api/piggy-bank/goals/{goal.Id}/transactions", userA.Token,
-            new CreatePiggyBankTransactionRequest(50.00m, "Contribution", null, "Blocked", archived.RowVersion), Guid.NewGuid().ToString());
-        Assert.Equal(HttpStatusCode.Conflict, txOnArchived.StatusCode);
-        await AssertErrorCodeAsync(txOnArchived, ErrorCodes.PiggyGoalArchived);
+            // 5. Archived STILL blocks all transactions even when both options are true
+            var archived = (await (await SendJsonAsync(client, HttpMethod.Post, $"/api/piggy-bank/goals/{goal.Id}/archive", userA.Token,
+                new ArchivePiggyBankGoalRequest(tx3.RowVersion)))
+                .Content.ReadFromJsonAsync<ApiResponse<PiggyBankGoalDetailResponse>>())!.Data!;
+            Assert.Equal("Archived", archived.Status);
+
+            var txOnArchived = await SendJsonAsync(client, HttpMethod.Post, $"/api/piggy-bank/goals/{goal.Id}/transactions", userA.Token,
+                new CreatePiggyBankTransactionRequest(50.00m, "Contribution", null, "Blocked", archived.RowVersion), Guid.NewGuid().ToString());
+            Assert.Equal(HttpStatusCode.Conflict, txOnArchived.StatusCode);
+            await AssertErrorCodeAsync(txOnArchived, ErrorCodes.PiggyGoalArchived);
+        }
+        finally
+        {
+            if (removedSettings.Count > 0)
+            {
+                using var restoreScope = baseFactory.Services.CreateScope();
+                var db = restoreScope.ServiceProvider.GetRequiredService<DatingWebDbContext>();
+                var reader = restoreScope.ServiceProvider.GetRequiredService<IAppSettingReader>();
+                foreach (var setting in removedSettings)
+                {
+                    if (!await db.AppSettings.AnyAsync(s => s.Key == setting.Key))
+                    {
+                        db.AppSettings.Add(AppSetting.Create(setting.Key, setting.Value, setting.ValueType, setting.GroupName, setting.Description, setting.IsSensitive));
+                    }
+                    reader.InvalidateKey(setting.Key);
+                }
+                await db.SaveChangesAsync();
+            }
+        }
     }
 
     [Fact]

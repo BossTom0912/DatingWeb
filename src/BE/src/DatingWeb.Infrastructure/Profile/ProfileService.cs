@@ -19,6 +19,7 @@ public sealed class ProfileService : IProfileService
     private readonly TimeProvider _timeProvider;
     private readonly IRealtimeCoupleNotifier? _realtimeNotifier;
     private readonly IAppSettingReader? _appSettingReader;
+    private readonly IFileStorageService? _fileStorageService;
 
     public ProfileService(
         DatingWebDbContext dbContext,
@@ -26,7 +27,8 @@ public sealed class ProfileService : IProfileService
         IOptions<AuthOptions> authOptions,
         TimeProvider? timeProvider = null,
         IRealtimeCoupleNotifier? realtimeNotifier = null,
-        IAppSettingReader? appSettingReader = null)
+        IAppSettingReader? appSettingReader = null,
+        IFileStorageService? fileStorageService = null)
     {
         _dbContext = dbContext;
         _auraIdGenerator = auraIdGenerator;
@@ -34,6 +36,7 @@ public sealed class ProfileService : IProfileService
         _timeProvider = timeProvider ?? TimeProvider.System;
         _realtimeNotifier = realtimeNotifier;
         _appSettingReader = appSettingReader;
+        _fileStorageService = fileStorageService;
     }
 
     public async Task<ApplicationResult<CurrentProfileResponse>> GetCurrentProfileAsync(
@@ -84,26 +87,55 @@ public sealed class ProfileService : IProfileService
         if (request.AvatarFileId.HasValue)
         {
             var avatarFileId = request.AvatarFileId.Value;
-            var avatarFile = await _dbContext.Files
-                .AsNoTracking()
-                .FirstOrDefaultAsync(file => file.Id == avatarFileId && !file.IsDeleted, cancellationToken);
-
-            var validAvatar = avatarFile is not null
-                && avatarFile.OwnerUserId == userId
-                && avatarFile.Purpose == (byte)FilePurpose.Avatar
-                && !avatarFile.BoundCoupleId.HasValue
-                && !avatarFile.BoundEntityId.HasValue
-                && !await _dbContext.MemoryImages.AsNoTracking().AnyAsync(mi => mi.FileId == avatarFileId, cancellationToken)
-                && !await _dbContext.DatePlans.AsNoTracking().AnyAsync(dp => dp.CoverFileId == avatarFileId, cancellationToken)
-                && !await _dbContext.UserProfiles.AsNoTracking().AnyAsync(up => up.AvatarFileId == avatarFileId && up.UserId != userId, cancellationToken);
-
-            if (!validAvatar)
+            if (_fileStorageService is not null)
             {
-                return ApplicationResult<CurrentProfileResponse>.Failure(
-                    ApplicationResultStatus.ValidationError,
-                    ErrorCodes.ProfileAvatarInvalidFile,
-                    "Avatar file is invalid.",
-                    nameof(UpdateProfileRequest.AvatarFileId));
+                try
+                {
+                    await _fileStorageService.ValidateFileOwnershipAndPurposeAsync(
+                        avatarFileId,
+                        FilePurpose.Avatar,
+                        userId,
+                        cancellationToken);
+                }
+                catch (FileOperationException ex) when (ex.Status != ApplicationResultStatus.InternalServerError)
+                {
+                    return ApplicationResult<CurrentProfileResponse>.Failure(
+                        ApplicationResultStatus.ValidationError,
+                        ErrorCodes.ProfileAvatarInvalidFile,
+                        "Avatar file is invalid.",
+                        nameof(UpdateProfileRequest.AvatarFileId));
+                }
+                catch (FileOperationException ex)
+                {
+                    return ex.ToFailure<CurrentProfileResponse>();
+                }
+            }
+            else
+            {
+                var avatarFile = await _dbContext.Files
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(file => file.Id == avatarFileId && !file.IsDeleted, cancellationToken);
+
+                var validAvatar = avatarFile is not null
+                    && avatarFile.OwnerUserId == userId
+                    && avatarFile.Purpose == (byte)FilePurpose.Avatar
+                    && !avatarFile.BoundCoupleId.HasValue
+                    && !avatarFile.BoundEntityId.HasValue
+                    && !await _dbContext.MemoryImages.AsNoTracking().AnyAsync(mi => mi.FileId == avatarFileId, cancellationToken)
+                    && !await _dbContext.DatePlans.AsNoTracking().AnyAsync(dp => dp.CoverFileId == avatarFileId, cancellationToken)
+                    && !await _dbContext.CoupleMembers.AsNoTracking().AnyAsync(cm => cm.HeroBackgroundFileId == avatarFileId, cancellationToken)
+                    && !await _dbContext.CoupleHeroSyncRequests.AsNoTracking().AnyAsync(sr => sr.FileId == avatarFileId, cancellationToken)
+                    && !await _dbContext.SupportTicketMessages.AsNoTracking().AnyAsync(sm => sm.AttachmentFileId == avatarFileId, cancellationToken)
+                    && !await _dbContext.UserProfiles.AsNoTracking().AnyAsync(up => up.AvatarFileId == avatarFileId && up.UserId != userId, cancellationToken);
+
+                if (!validAvatar)
+                {
+                    return ApplicationResult<CurrentProfileResponse>.Failure(
+                        ApplicationResultStatus.ValidationError,
+                        ErrorCodes.ProfileAvatarInvalidFile,
+                        "Avatar file is invalid.",
+                        nameof(UpdateProfileRequest.AvatarFileId));
+                }
             }
         }
 

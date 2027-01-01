@@ -1,12 +1,23 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   sqlserver:
-    image: mcr.microsoft.com/mssql/server:2022-latest
+    image: mcr.microsoft.com/mssql/server:2022-CU23-ubuntu-22.04
     restart: unless-stopped
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: "${SQL_SA_PASSWORD:?SQL_SA_PASSWORD is required in .env}"
     volumes:
       - sql_data:/var/opt/mssql
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+    logging: *default-logging
     healthcheck:
       test:
         - CMD-SHELL
@@ -32,9 +43,80 @@ services:
     environment:
       ConnectionStrings__DefaultConnection: "Server=sqlserver,1433;Database=${SQL_DB_NAME:-DatingWebDb};User Id=sa;Password=${SQL_SA_PASSWORD:?SQL_SA_PASSWORD is required in .env};Encrypt=True;TrustServerCertificate=True;"
       MIGRATOR_SCRIPTS_PATH: "/app/db-scripts"
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    logging: *default-logging
     depends_on:
       sqlserver:
         condition: service_healthy
+    networks:
+      - datingweb_net
+
+  db-init:
+    image: mcr.microsoft.com/mssql/server:2022-CU23-ubuntu-22.04
+    restart: "no"
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - >-
+        set -euo pipefail;
+        if [ -z "$${SQL_APP_USER}" ] || [ "$${SQL_APP_USER}" = "sa" ]; then
+          echo "SQL_APP_USER must be a non-empty, non-sa login name." >&2;
+          exit 1;
+        fi;
+        if [[ ! "$${SQL_APP_USER}" =~ ^[A-Za-z_][A-Za-z0-9_]*$$ ]]; then
+          echo "SQL_APP_USER must match ^[A-Za-z_][A-Za-z0-9_]*$$." >&2;
+          exit 1;
+        fi;
+        if [[ ! "$${SQL_DB_NAME}" =~ ^[A-Za-z_][A-Za-z0-9_-]*$$ ]]; then
+          echo "SQL_DB_NAME must match ^[A-Za-z_][A-Za-z0-9_-]*$$." >&2;
+          exit 1;
+        fi;
+        if [ -x /opt/mssql-tools18/bin/sqlcmd ]; then
+          SQLCMD="/opt/mssql-tools18/bin/sqlcmd";
+          SQLCMD_TLS_ARGS="-C";
+        else
+          SQLCMD="/opt/mssql-tools/bin/sqlcmd";
+          SQLCMD_TLS_ARGS="";
+        fi;
+        sq="'";
+        APP_PW_SQL="$${SQL_APP_PASSWORD//$${sq}/$${sq}$${sq}}";
+        "$${SQLCMD}" -S sqlserver,1433 -U sa -P "$${MSSQL_SA_PASSWORD}" $${SQLCMD_TLS_ARGS} -x -b -Q "
+        IF SUSER_ID(N'$${SQL_APP_USER}') IS NULL
+        BEGIN
+            CREATE LOGIN [$${SQL_APP_USER}] WITH PASSWORD = N'$${APP_PW_SQL}', CHECK_POLICY = ON, CHECK_EXPIRATION = OFF;
+        END
+        ELSE
+        BEGIN
+            ALTER LOGIN [$${SQL_APP_USER}] WITH PASSWORD = N'$${APP_PW_SQL}';
+        END;
+        USE [$${SQL_DB_NAME}];
+        IF DATABASE_PRINCIPAL_ID(N'$${SQL_APP_USER}') IS NULL
+        BEGIN
+            CREATE USER [$${SQL_APP_USER}] FOR LOGIN [$${SQL_APP_USER}] WITH DEFAULT_SCHEMA = [app];
+        END
+        ELSE
+        BEGIN
+            ALTER USER [$${SQL_APP_USER}] WITH LOGIN = [$${SQL_APP_USER}], DEFAULT_SCHEMA = [app];
+        END;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON SCHEMA::[app] TO [$${SQL_APP_USER}];
+        "
+    environment:
+      MSSQL_SA_PASSWORD: "${SQL_SA_PASSWORD:?SQL_SA_PASSWORD is required in .env}"
+      SQL_DB_NAME: "${SQL_DB_NAME:-DatingWebDb}"
+      SQL_APP_USER: "${SQL_APP_USER:-datingweb_app}"
+      SQL_APP_PASSWORD: "${SQL_APP_PASSWORD:?SQL_APP_PASSWORD is required in .env}"
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    logging: *default-logging
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+      migrator:
+        condition: service_completed_successfully
     networks:
       - datingweb_net
 
@@ -47,7 +129,7 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: "Production"
       ASPNETCORE_URLS: "http://+:8080"
-      ConnectionStrings__DefaultConnection: "Server=sqlserver,1433;Database=${SQL_DB_NAME:-DatingWebDb};User Id=sa;Password=${SQL_SA_PASSWORD:?SQL_SA_PASSWORD is required in .env};Encrypt=True;TrustServerCertificate=True;"
+      ConnectionStrings__DefaultConnection: "Server=sqlserver,1433;Database=${SQL_DB_NAME:-DatingWebDb};User Id=${SQL_APP_USER:-datingweb_app};Password=${SQL_APP_PASSWORD:?SQL_APP_PASSWORD is required in .env};Encrypt=True;TrustServerCertificate=True;"
       Jwt__SigningKey: "${JWT_SIGNING_KEY:?JWT_SIGNING_KEY is required in .env}"
       Jwt__Issuer: "${JWT_ISSUER:-DatingWeb}"
       Jwt__Audience: "${JWT_AUDIENCE:-DatingWeb.Client}"
@@ -63,9 +145,9 @@ services:
       AdminBootstrap__UserName: "${ADMIN_BOOTSTRAP_USERNAME:-}"
       AdminBootstrap__Password: "${ADMIN_BOOTSTRAP_PASSWORD:-}"
       AdminBootstrap__DisplayName: "${ADMIN_BOOTSTRAP_DISPLAY_NAME:-System Administrator}"
-      Cors__AllowedOrigins__0: "${CORS_ALLOWED_ORIGINS:-http://localhost:8080}"
+      Cors__AllowedOrigins__0: "${CORS_ALLOWED_ORIGIN:-${CORS_ALLOWED_ORIGINS:-http://localhost:8080}}"
       ReverseProxy__Enabled: "true"
-      ReverseProxy__ForwardLimit: "1"
+      ReverseProxy__ForwardLimit: "${REVERSE_PROXY_FORWARD_LIMIT:-1}"
       ReverseProxy__KnownNetworks__0: "${REVERSE_PROXY_KNOWN_NETWORK:-172.28.0.0/24}"
       DataProtection__KeysPath: "/app/App_Data/DataProtectionKeys"
       DataProtection__ApplicationName: "DatingWeb"
@@ -74,10 +156,17 @@ services:
     volumes:
       - app_uploads:/app/App_Data/Uploads
       - dataprotection_keys:/app/App_Data/DataProtectionKeys
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+    logging: *default-logging
     depends_on:
       sqlserver:
         condition: service_healthy
       migrator:
+        condition: service_completed_successfully
+      db-init:
         condition: service_completed_successfully
     healthcheck:
       test:
@@ -98,14 +187,19 @@ services:
         VITE_API_BASE_URL: ""
     restart: unless-stopped
     ports:
-      - "${WEB_PORT:-8080}:80"
+      - "${WEB_PORT:-8080}:8080"
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    logging: *default-logging
     depends_on:
       api:
         condition: service_healthy
     healthcheck:
       test:
         - CMD-SHELL
-        - "wget -q --spider http://127.0.0.1:80/ || exit 1"
+        - "wget -q --spider http://127.0.0.1:8080/ || exit 1"
       interval: 30s
       timeout: 5s
       retries: 3

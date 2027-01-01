@@ -7,9 +7,12 @@ using DatingWeb.Api.Services;
 using DatingWeb.Application;
 using DatingWeb.Application.Auth;
 using DatingWeb.Application.Common;
+using DatingWeb.Application.Files;
 using DatingWeb.Contracts.Common;
 using DatingWeb.Infrastructure;
 using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Options;
 using Microsoft.OpenApi.Models;
 using Serilog;
 using Serilog.Context;
@@ -17,12 +20,29 @@ using Serilog.Events;
 using Serilog.Formatting.Compact;
 
 const string FrontendCorsPolicy = "FrontendCorsPolicy";
+const long DefaultApiMaxRequestBodyBytes = 2L * 1024L * 1024L;
+const long MultipartOverheadBytes = 1024L * 1024L;
+const long MaxConfigurableUploadBytes = 50L * 1024L * 1024L;
 
 var builder = WebApplication.CreateBuilder(args);
+
+var startupFileStorageOptions = builder.Configuration
+    .GetSection(FileStorageOptions.SectionName)
+    .Get<FileStorageOptions>() ?? new FileStorageOptions();
+var staticMaxPurposeBytes = new[]
+{
+    startupFileStorageOptions.MaxAvatarBytes,
+    startupFileStorageOptions.MaxMemoryImageBytes,
+    startupFileStorageOptions.MaxDatePlanCoverBytes,
+    startupFileStorageOptions.MaxCoupleHeroBackgroundBytes,
+    startupFileStorageOptions.MaxSupportAttachmentBytes
+}.Max();
+var maxUploadRequestBodyBytes = Math.Max(MaxConfigurableUploadBytes, staticMaxPurposeBytes) + MultipartOverheadBytes;
 
 builder.WebHost.ConfigureKestrel(options =>
 {
     options.AddServerHeader = false;
+    options.Limits.MaxRequestBodySize = DefaultApiMaxRequestBodyBytes;
 });
 
 if (builder.Environment.IsDevelopment())
@@ -49,6 +69,10 @@ builder.Host.UseSerilog(
     writeToProviders: true);
 
 builder.Services.AddDatingWebSecurityHardening(builder.Configuration, builder.Environment);
+builder.Services.Configure<FormOptions>(options =>
+{
+    options.MultipartBodyLengthLimit = maxUploadRequestBodyBytes;
+});
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
 builder.Services.AddControllers();
@@ -180,8 +204,11 @@ app.UseSerilogRequestLogging(options =>
     };
 });
 
+app.UseCors(FrontendCorsPolicy);
+
 app.UseExceptionHandler(exceptionHandlerApp =>
 {
+    exceptionHandlerApp.UseCors(FrontendCorsPolicy);
     exceptionHandlerApp.Run(async context =>
     {
         if (context.Response.HasStarted)
@@ -242,11 +269,46 @@ if (!app.Environment.IsDevelopment())
     app.UseHttpsRedirection();
 }
 
-app.UseCors(FrontendCorsPolicy);
-
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseRateLimiter();
+
+app.Use(async (context, next) =>
+{
+    if (HttpMethods.IsPost(context.Request.Method)
+        && (context.Request.Path.Value ?? string.Empty).TrimEnd('/').Equals("/api/files", StringComparison.OrdinalIgnoreCase))
+    {
+        var maxSizeFeature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+        if (maxSizeFeature is { IsReadOnly: false })
+        {
+            var appSettingReader = context.RequestServices.GetService<IAppSettingReader>();
+            var fileOptions = context.RequestServices.GetService<IOptions<FileStorageOptions>>()?.Value
+                ?? startupFileStorageOptions;
+            var defaultMaxPurposeBytes = new[]
+            {
+                fileOptions.MaxAvatarBytes,
+                fileOptions.MaxMemoryImageBytes,
+                fileOptions.MaxDatePlanCoverBytes,
+                fileOptions.MaxCoupleHeroBackgroundBytes,
+                fileOptions.MaxSupportAttachmentBytes
+            }.Max();
+            var fallbackMb = Math.Max(1, (int)Math.Ceiling(defaultMaxPurposeBytes / (1024d * 1024d)));
+            var configuredMb = appSettingReader is not null
+                ? await appSettingReader.GetIntAsync(
+                    AppSettingKeys.FileMaxUploadSizeMb,
+                    fallbackMb,
+                    min: 1,
+                    max: 50,
+                    cancellationToken: context.RequestAborted)
+                : fallbackMb;
+
+            var effectiveUploadBytes = Math.Max(configuredMb * 1024L * 1024L, fileOptions.MaxAvatarBytes);
+            maxSizeFeature.MaxRequestBodySize = effectiveUploadBytes + MultipartOverheadBytes;
+        }
+    }
+
+    await next();
+});
 
 app.MapControllers();
 app.MapHub<CoupleSyncHub>(CoupleSyncHub.HubRoute);
