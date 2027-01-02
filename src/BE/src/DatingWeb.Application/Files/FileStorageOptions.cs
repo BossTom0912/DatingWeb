@@ -12,6 +12,7 @@ public sealed class FileStorageOptions
     public long MaxCoupleHeroBackgroundBytes { get; set; } = 10 * 1024 * 1024;
     public long MaxSupportAttachmentBytes { get; set; } = 10 * 1024 * 1024;
     public int MaxImagesPerMemory { get; set; } = 10;
+    public int MaxUnattachedFilesPerUser { get; set; } = 30;
     public string[] AllowedExtensions { get; set; } = [".jpg", ".jpeg", ".png", ".webp"];
     public string[] AllowedContentTypes { get; set; } = ["image/jpeg", "image/png", "image/webp"];
     public bool AllowMultipleDotsInFileName { get; set; } = false;

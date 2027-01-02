@@ -256,6 +256,15 @@ public sealed class ProfileService : IProfileService
                 "auraId");
         }
 
+        if (auraId.Trim().Length > 64)
+        {
+            return ApplicationResult<AuraLookupResponse>.Failure(
+                ApplicationResultStatus.ValidationError,
+                ErrorCodes.ValidationMaxLength,
+                "Aura ID cannot exceed 64 characters.",
+                "auraId");
+        }
+
         var caller = await _dbContext.Users
             .AsNoTracking()
             .Where(u => u.Id == currentUserId && !u.IsDeleted)

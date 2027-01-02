@@ -1,6 +1,7 @@
 using System.Data;
 using System.Net.Mail;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using DatingWeb.Application.Auth;
 using DatingWeb.Application.Common;
@@ -23,6 +24,17 @@ public sealed class AuthService : IAuthService
     private const int MaxEmailLength = 256;
     private const int MaxUserNameLength = 100;
     private const int MaxDisplayNameLength = 120;
+
+    // Precomputed dummy PBKDF2 hash used on unknown-user logins to equalize response timing (SEC-M03).
+    private static readonly User DummyTimingUser = User.Create(
+        "dummy@invalid.local",
+        "DUMMY@INVALID.LOCAL",
+        "dummy_timing_user",
+        "DUMMY_TIMING_USER",
+        string.Empty,
+        DateTime.UnixEpoch);
+    private static readonly string DummyTimingPasswordHash =
+        new PasswordHasher<User>().HashPassword(DummyTimingUser, "Dummy!TimingEqualization#2027");
 
     private const string AuditActionPasswordResetRequested = "AUTH_PASSWORD_RESET_REQUESTED";
     private const string AuditActionPasswordResetCompleted = "AUTH_PASSWORD_RESET_COMPLETED";
@@ -767,6 +779,7 @@ public sealed class AuthService : IAuthService
     {
         if (request is null
             || string.IsNullOrWhiteSpace(request.Login)
+            || request.Login.Trim().Length > MaxEmailLength
             || string.IsNullOrWhiteSpace(request.Password)
             || request.Password.Length > _authOptions.PasswordMaxLength)
         {
@@ -774,13 +787,23 @@ public sealed class AuthService : IAuthService
         }
 
         var normalizedLogin = Normalize(request.Login);
-        var user = await _dbContext.Users
-            .SingleOrDefaultAsync(
-                candidate => !candidate.IsDeleted
-                    && (candidate.NormalizedEmail == normalizedLogin || candidate.NormalizedUserName == normalizedLogin),
-                cancellationToken);
+        var user = normalizedLogin.Contains('@', StringComparison.Ordinal)
+            ? await _dbContext.Users
+                .SingleOrDefaultAsync(
+                    candidate => !candidate.IsDeleted && candidate.NormalizedEmail == normalizedLogin,
+                    cancellationToken)
+            : await _dbContext.Users
+                .SingleOrDefaultAsync(
+                    candidate => !candidate.IsDeleted && candidate.NormalizedUserName == normalizedLogin,
+                    cancellationToken);
 
-        if (user is null || !_passwordHashService.VerifyPassword(user, user.PasswordHash, request.Password))
+        if (user is null)
+        {
+            _ = _passwordHashService.VerifyPassword(DummyTimingUser, DummyTimingPasswordHash, request.Password);
+            return InvalidCredentials();
+        }
+
+        if (!_passwordHashService.VerifyPassword(user, user.PasswordHash, request.Password))
         {
             return InvalidCredentials();
         }
@@ -2115,9 +2138,15 @@ public sealed class AuthService : IAuthService
         return null;
     }
 
-    private static string GetEmailLockKey(string normalizedEmail) => $"auth:reg:email:{normalizedEmail}";
-    private static string GetUserNameLockKey(string normalizedUserName) => $"auth:reg:user:{normalizedUserName}";
-    private static string GetPasswordResetEmailLockKey(string normalizedEmail) => $"auth:pwdreset:email:{normalizedEmail}";
+    internal static string GetEmailLockKey(string normalizedEmail) => $"auth:reg:email:{ComputeLockKeyHash(normalizedEmail)}";
+    internal static string GetUserNameLockKey(string normalizedUserName) => $"auth:reg:user:{ComputeLockKeyHash(normalizedUserName)}";
+    internal static string GetPasswordResetEmailLockKey(string normalizedEmail) => $"auth:pwdreset:email:{ComputeLockKeyHash(normalizedEmail)}";
+
+    private static string ComputeLockKeyHash(string normalizedValue)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalizedValue));
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
 
     private static string GenerateVerificationCode(int length)
     {
@@ -2242,11 +2271,20 @@ public sealed class AuthService : IAuthService
             return new ApplicationError(ErrorCodes.ValidationRequired, "Username is required.", nameof(RegisterRequest.UserName));
         }
 
-        if (request.UserName.Trim().Length > MaxUserNameLength)
+        var trimmedUserName = request.UserName.Trim();
+        if (trimmedUserName.Length > MaxUserNameLength)
         {
             return new ApplicationError(
                 ErrorCodes.ValidationMaxLength,
                 $"Username cannot exceed {MaxUserNameLength} characters.",
+                nameof(RegisterRequest.UserName));
+        }
+
+        if (!IsValidUserName(trimmedUserName))
+        {
+            return new ApplicationError(
+                ErrorCodes.ValidationInvalidFormat,
+                "Username may only contain letters, digits, dots, underscores, or hyphens and cannot contain '@'.",
                 nameof(RegisterRequest.UserName));
         }
 
@@ -2321,6 +2359,12 @@ public sealed class AuthService : IAuthService
                 ErrorCodes.UserInvalidStatus,
                 "User status is invalid.")
         };
+    }
+
+    private static bool IsValidUserName(string trimmedUserName)
+    {
+        return trimmedUserName.Length > 0
+            && trimmedUserName.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
     }
 
     private static bool IsValidEmail(string email)
