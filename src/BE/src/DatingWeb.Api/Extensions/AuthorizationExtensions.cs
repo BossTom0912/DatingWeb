@@ -34,6 +34,7 @@ public static class AuthorizationExtensions
                     ValidAudience = jwtOptions.Audience,
                     ValidateIssuerSigningKey = true,
                     IssuerSigningKey = CreateSecurityKey(jwtOptions),
+                    ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
                     ValidateLifetime = true,
                     ClockSkew = TimeSpan.FromSeconds(jwtOptions.ClockSkewSeconds),
                     NameClaimType = "name",

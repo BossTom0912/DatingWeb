@@ -1998,12 +1998,17 @@ public sealed class AdminService : IAdminService
         return false;
     }
 
-    private static string CsvEscape(string value)
+    internal static string CsvEscape(string value)
     {
         var safe = value;
-        if (safe.Length > 0 && (safe[0] == '=' || safe[0] == '+' || safe[0] == '-' || safe[0] == '@'))
+        if (safe.Length > 0)
         {
-            safe = "'" + safe;
+            var trimmedStart = safe.TrimStart(' ', '\t', '\r', '\n');
+            if (safe[0] is '=' or '+' or '-' or '@' or '\t' or '\r'
+                || (trimmedStart.Length > 0 && trimmedStart[0] is '=' or '+' or '-' or '@'))
+            {
+                safe = "'" + safe;
+            }
         }
 
         return $"\"{safe.Replace("\"", "\"\"")}\"";

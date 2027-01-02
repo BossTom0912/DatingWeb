@@ -157,6 +157,31 @@ public sealed class FileStorageService : IFileStorageService, IFileApplicationSe
                 "Authenticated file owner is invalid or inactive.");
         }
 
+        if (_options.MaxUnattachedFilesPerUser > 0)
+        {
+            var pendingUnattachedCount = await _dbContext.Files
+                .AsNoTracking()
+                .CountAsync(
+                    f => f.OwnerUserId == ownerUserId
+                        && !f.IsDeleted
+                        && f.BoundEntityId == null
+                        && !_dbContext.UserProfiles.Any(up => up.AvatarFileId == f.Id)
+                        && !_dbContext.MemoryImages.Any(mi => mi.FileId == f.Id)
+                        && !_dbContext.DatePlans.Any(dp => dp.CoverFileId == f.Id)
+                        && !_dbContext.CoupleMembers.Any(cm => cm.HeroBackgroundFileId == f.Id)
+                        && !_dbContext.CoupleHeroSyncRequests.Any(sr => sr.FileId == f.Id)
+                        && !_dbContext.SupportTicketMessages.Any(sm => sm.AttachmentFileId == f.Id),
+                    cancellationToken);
+
+            if (pendingUnattachedCount >= _options.MaxUnattachedFilesPerUser)
+            {
+                throw new FileOperationException(
+                    ApplicationResultStatus.Conflict,
+                    ErrorCodes.CommonConflict,
+                    $"You have reached the limit of {_options.MaxUnattachedFilesPerUser} pending unattached uploads. Please attach existing uploads before uploading more.");
+            }
+        }
+
         long? maxBytesOverride = null;
         if (purpose != FilePurpose.Avatar && _appSettingReader is not null)
         {
