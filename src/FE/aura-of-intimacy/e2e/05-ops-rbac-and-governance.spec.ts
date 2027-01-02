@@ -349,4 +349,99 @@ test.describe('05 - Ops RBAC & Governance (USER / MANAGER / ADMIN)', () => {
       await admin.cleanup();
     }
   });
+
+  test('regular USER cold-loading /#/admin, /#/admin/users, and /#/manager/reports is blocked without loading ops chunks and normalizes hash to #/app/...', async ({
+    page,
+  }) => {
+    const user = await acquireTestAccount('USER');
+    const pageErrors: string[] = [];
+    const coldLoadRequests: string[] = [];
+
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    page.on('request', (req) => coldLoadRequests.push(req.url()));
+
+    try {
+      await gotoLanding(page);
+      await loginViaUi(page, user.login, user.password);
+      await enterUserDashboard(page);
+
+      for (const blockedHash of ['/#/admin', '/#/admin/users', '/#/manager/reports'] as const) {
+        await page.goto('about:blank');
+        coldLoadRequests.length = 0;
+
+        await page.goto(blockedHash);
+        await expect(page.locator('#app-sidebar')).toBeVisible({ timeout: 15_000 });
+        await expect(page).toHaveURL(/#\/app\/dashboard$/i, { timeout: 15_000 });
+
+        await expect(page.getByText('Admin Governance')).toHaveCount(0);
+        await expect(page.getByRole('heading', { name: 'Trung tâm Quản trị Hệ thống' })).toHaveCount(0);
+        await expect(page.getByText('Manager Operations')).toHaveCount(0);
+        await expect(page.getByRole('heading', { name: 'Tổng quan Vận hành & Kiểm duyệt' })).toHaveCount(0);
+
+        const perfUrls = await page.evaluate(() =>
+          performance.getEntriesByType('resource').map((entry) => entry.name),
+        );
+        const allUrls = Array.from(new Set([...coldLoadRequests, ...perfUrls]));
+
+        const loadedUserChunks = allUrls.filter((u) => /(DashboardScreen|Sidebar|LandingScreen)/i.test(u));
+        expect(loadedUserChunks.length).toBeGreaterThan(0);
+
+        const opsChunkRequests = allUrls.filter((u) =>
+          /(AdminConsole|\/components\/admin\/|ManagerConsole|\/components\/manager\/)/i.test(u),
+        );
+        expect(opsChunkRequests, `Unexpected ops chunk requests on ${blockedHash}`).toEqual([]);
+      }
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await user.cleanup();
+    }
+  });
+
+  test('ADMIN deep-link hash navigation (#/admin/users, #/admin/roles) syncs UI and invalid #/admin/khong-ton-tai normalizes back to valid tab', async ({
+    page,
+  }) => {
+    const tag = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const admin = await acquireTestAccount('ADMIN', { displayName: `HashAdmin ${tag}` });
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    try {
+      await gotoLanding(page);
+      await loginViaUi(page, admin.login, admin.password);
+      await enterOpsWorkspace(page, 'admin');
+
+      await page.goto('/#/admin/users');
+      await expect(page).toHaveURL(/#\/admin\/users$/);
+      await expect(page.getByPlaceholder('Email, username, tên, Aura ID...')).toBeVisible({
+        timeout: 15_000,
+      });
+
+      await page.goto('/#/admin/roles');
+      await expect(page).toHaveURL(/#\/admin\/roles$/);
+      await expect(
+        page.getByRole('heading', { name: 'Ma trận Phân quyền RBAC (Roles × Permissions)' }),
+      ).toBeVisible({ timeout: 15_000 });
+
+      // Invalid sub-tab hash during active session normalizes back to current valid tab without UI drift
+      await page.goto('/#/admin/khong-ton-tai');
+      await expect(page).toHaveURL(/#\/admin\/roles$/, { timeout: 15_000 });
+      await expect(
+        page.getByRole('heading', { name: 'Ma trận Phân quyền RBAC (Roles × Permissions)' }),
+      ).toBeVisible();
+
+      // Cold-loading an invalid sub-tab hash also normalizes to a valid default tab (#/admin/overview)
+      await page.goto('about:blank');
+      await page.goto('/#/admin/khong-ton-tai');
+      await expect(page.getByRole('heading', { name: 'Trung tâm Quản trị Hệ thống' })).toBeVisible({
+        timeout: 15_000,
+      });
+      await expect(page).toHaveURL(/#\/admin\/overview$/, { timeout: 15_000 });
+      await expect(page.getByText('Tổng người dùng')).toBeVisible({ timeout: 15_000 });
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await admin.cleanup();
+    }
+  });
 });

@@ -217,6 +217,7 @@ export default function ManagerReportsQueueView({
   // J/K keyboard triage navigation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (reports.length === 0) return;

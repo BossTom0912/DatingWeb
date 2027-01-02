@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Demo avatar Thảo">
+  <defs>
+    <linearGradient id="herBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffd9e2" />
+      <stop offset="55%" stop-color="#fefccf" />
+      <stop offset="100%" stop-color="#fed9b8" />
+    </linearGradient>
+    <linearGradient id="herHair" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#5e3e47" />
+      <stop offset="100%" stop-color="#3a232a" />
+    </linearGradient>
+    <linearGradient id="herDress" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8c4b55" />
+      <stop offset="100%" stop-color="#78555e" />
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="128" fill="url(#herBg)" />
+  <circle cx="48" cy="56" r="24" fill="#ffffff" opacity="0.45" />
+  <circle cx="210" cy="72" r="14" fill="#ffb2bc" opacity="0.45" />
+  <!-- Back hair -->
+  <path d="M70 118c0-40 26-66 58-66s58 26 58 66v66c0 12-10 22-22 22H92c-12 0-22-10-22-22v-66z" fill="url(#herHair)" />
+  <!-- Shoulders & dress -->
+  <path d="M52 256c8-42 36-64 76-64s68 22 76 64H52z" fill="url(#herDress)" />
+  <path d="M104 196c8 12 16 18 24 18s16-6 24-18c-8-3-16-4-24-4s-16 1-24 4z" fill="#ffd9e2" opacity="0.85" />
+  <!-- Neck -->
+  <rect x="114" y="162" width="28" height="36" rx="14" fill="#f5cfb8" />
+  <!-- Face -->
+  <ellipse cx="128" cy="122" rx="44" ry="48" fill="#fae0cf" />
+  <!-- Hair bangs -->
+  <path d="M84 114c4-32 24-50 48-50 22 0 40 16 44 46-12-14-26-20-42-18-18 2-34 10-50 22z" fill="url(#herHair)" />
+  <!-- Cheeks -->
+  <ellipse cx="101" cy="134" rx="8.5" ry="5" fill="#f29bab" opacity="0.45" />
+  <ellipse cx="155" cy="134" rx="8.5" ry="5" fill="#f29bab" opacity="0.45" />
+  <!-- Eyes & brows -->
+  <path d="M101 112c5-4 11-4 16 0" fill="none" stroke="#4f333b" stroke-width="2.6" stroke-linecap="round" />
+  <path d="M139 112c5-4 11-4 16 0" fill="none" stroke="#4f333b" stroke-width="2.6" stroke-linecap="round" />
+  <circle cx="109" cy="122" r="4.2" fill="#3a232a" />
+  <circle cx="147" cy="122" r="4.2" fill="#3a232a" />
+  <circle cx="110.5" cy="120.5" r="1.4" fill="#ffffff" />
+  <circle cx="148.5" cy="120.5" r="1.4" fill="#ffffff" />
+  <!-- Smile -->
+  <path d="M118 142c6 6 14 6 20 0" fill="none" stroke="#9e5a65" stroke-width="3" stroke-linecap="round" />
+  <!-- Hairpin heart accent -->
+  <path d="M162 84c-2.2-2.8-6.4-2.4-8.2.4-1.8-2.8-6-3.2-8.2-.4-2 2.6-.6 6.4 8.2 12.2 8.8-5.8 10.2-9.6 8.2-12.2z" fill="#ffd1dc" />
+</svg>

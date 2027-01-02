@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Demo avatar Minh">
+  <defs>
+    <linearGradient id="himBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fed9b8" />
+      <stop offset="55%" stop-color="#fefccf" />
+      <stop offset="100%" stop-color="#e7bbc6" />
+    </linearGradient>
+    <linearGradient id="himHair" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#4a342a" />
+      <stop offset="100%" stop-color="#2e1e17" />
+    </linearGradient>
+    <linearGradient id="himShirt" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#74593f" />
+      <stop offset="100%" stop-color="#5a422a" />
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="128" fill="url(#himBg)" />
+  <circle cx="204" cy="54" r="22" fill="#ffffff" opacity="0.45" />
+  <circle cx="48" cy="84" r="12" fill="#e3c0a0" opacity="0.45" />
+  <!-- Shoulders & shirt -->
+  <path d="M48 256c8-44 38-66 80-66s72 22 80 66H48z" fill="url(#himShirt)" />
+  <path d="M102 192l26 24 26-24" fill="none" stroke="#fefccf" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity="0.85" />
+  <!-- Neck -->
+  <rect x="112" y="160" width="32" height="38" rx="14" fill="#ebc0a4" />
+  <!-- Ears -->
+  <circle cx="82" cy="126" r="10" fill="#f0cab1" />
+  <circle cx="174" cy="126" r="10" fill="#f0cab1" />
+  <!-- Face -->
+  <ellipse cx="128" cy="122" rx="45" ry="48" fill="#f5d2ba" />
+  <!-- Hair -->
+  <path d="M82 116c-2-36 22-62 50-62 28 0 46 22 44 58-6-18-20-26-44-24-22 2-38 10-50 28z" fill="url(#himHair)" />
+  <path d="M98 72c12-16 38-22 58-10" fill="none" stroke="#5a422a" stroke-width="6" stroke-linecap="round" opacity="0.5" />
+  <!-- Cheeks -->
+  <ellipse cx="101" cy="134" rx="8" ry="4.5" fill="#e6968c" opacity="0.35" />
+  <ellipse cx="155" cy="134" rx="8" ry="4.5" fill="#e6968c" opacity="0.35" />
+  <!-- Eyes & brows -->
+  <path d="M100 110c6-4 12-4 18 0" fill="none" stroke="#3b2820" stroke-width="3" stroke-linecap="round" />
+  <path d="M138 110c6-4 12-4 18 0" fill="none" stroke="#3b2820" stroke-width="3" stroke-linecap="round" />
+  <circle cx="109" cy="122" r="4.2" fill="#2e1e17" />
+  <circle cx="147" cy="122" r="4.2" fill="#2e1e17" />
+  <circle cx="110.5" cy="120.5" r="1.4" fill="#ffffff" />
+  <circle cx="148.5" cy="120.5" r="1.4" fill="#ffffff" />
+  <!-- Smile -->
+  <path d="M117 142c7 6 15 6 22 0" fill="none" stroke="#8f5547" stroke-width="3" stroke-linecap="round" />
+  <!-- Warm sparkle -->
+  <path d="M196 92l3 8 8 3-8 3-3 8-3-8-8-3 8-3z" fill="#78555e" opacity="0.5" />
+</svg>

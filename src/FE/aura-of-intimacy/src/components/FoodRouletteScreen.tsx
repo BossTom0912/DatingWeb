@@ -78,6 +78,8 @@ export default function FoodRouletteScreen({
 }: FoodRouletteScreenProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const spinTimeoutRef = useRef<number | null>(null);
+  const confettiTimeoutsRef = useRef<Set<number>>(new Set());
+  const confettiNodesRef = useRef<Set<HTMLElement>>(new Set());
 
   const [isSpinning, setIsSpinning] = useState(false);
   const [isRequestingSpin, setIsRequestingSpin] = useState(false);
@@ -120,6 +122,17 @@ export default function FoodRouletteScreen({
   const canQueryServer = !isDemoMode && (couple.isConnected || isReadOnlyHistory);
   const canWrite = isDemoMode || (couple.isConnected && !isReadOnlyHistory);
 
+  const clearConfetti = () => {
+    confettiTimeoutsRef.current.forEach((timeoutId) => {
+      window.clearTimeout(timeoutId);
+    });
+    confettiTimeoutsRef.current.clear();
+    confettiNodesRef.current.forEach((node) => {
+      node.remove();
+    });
+    confettiNodesRef.current.clear();
+  };
+
   useEffect(() => {
     setServerItems([]);
     setCategories([]);
@@ -137,6 +150,7 @@ export default function FoodRouletteScreen({
       window.clearTimeout(spinTimeoutRef.current);
       spinTimeoutRef.current = null;
     }
+    clearConfetti();
   }, [contextGeneration, selectedCoupleId]);
 
   useEffect(() => {
@@ -144,6 +158,7 @@ export default function FoodRouletteScreen({
       if (spinTimeoutRef.current !== null) {
         window.clearTimeout(spinTimeoutRef.current);
       }
+      clearConfetti();
     };
   }, []);
 
@@ -415,9 +430,18 @@ export default function FoodRouletteScreen({
 
   const createConfetti = (slices: FoodOption[]) => {
     if (slices.length === 0) return;
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
+
     for (let i = 0; i < 40; i += 1) {
       const confetti = document.createElement('div');
       confetti.style.position = 'fixed';
+      confetti.style.pointerEvents = 'none';
       confetti.style.width = `${Math.random() * 8 + 6}px`;
       confetti.style.height = `${Math.random() * 8 + 6}px`;
       confetti.style.backgroundColor = slices[i % slices.length].color;
@@ -431,14 +455,22 @@ export default function FoodRouletteScreen({
       const duration = Math.random() * 2.5 + 1.5;
       confetti.style.transition = `transform ${duration}s linear, top ${duration}s linear, opacity ${duration}s ease-out`;
       document.body.appendChild(confetti);
+      confettiNodesRef.current.add(confetti);
 
-      setTimeout(() => {
+      const animateTimeoutId = window.setTimeout(() => {
+        confettiTimeoutsRef.current.delete(animateTimeoutId);
         confetti.style.top = '110vh';
         confetti.style.transform = `translate(${Math.random() * 100 - 50}px, 100vh) rotate(${Math.random() * 720}deg)`;
         confetti.style.opacity = '0';
       }, 50);
+      confettiTimeoutsRef.current.add(animateTimeoutId);
 
-      setTimeout(() => confetti.remove(), duration * 1000);
+      const removeTimeoutId = window.setTimeout(() => {
+        confettiTimeoutsRef.current.delete(removeTimeoutId);
+        confettiNodesRef.current.delete(confetti);
+        confetti.remove();
+      }, duration * 1000);
+      confettiTimeoutsRef.current.add(removeTimeoutId);
     }
   };
 

@@ -1,12 +1,26 @@
-import {
-  HubConnection,
-  HubConnectionBuilder,
-  HubConnectionState,
-  LogLevel,
-} from '@microsoft/signalr';
+import type { HubConnection } from '@microsoft/signalr';
 import { isAbortError } from './adapters';
 import { API_BASE_URL, ensureValidAccessToken } from './client';
 import { sessionManager } from './sessionManager';
+
+export type SignalRModule = typeof import('@microsoft/signalr');
+
+export function createSignalRLoader(
+  importer: () => Promise<SignalRModule> = () => import('@microsoft/signalr'),
+): () => Promise<SignalRModule> {
+  let signalRModulePromise: Promise<SignalRModule> | null = null;
+  return () => {
+    if (!signalRModulePromise) {
+      signalRModulePromise = importer().catch((err) => {
+        signalRModulePromise = null;
+        throw err;
+      });
+    }
+    return signalRModulePromise;
+  };
+}
+
+const loadSignalR = createSignalRLoader();
 
 export type RealtimeCoupleEventType =
   | 'CoupleStateChanged'
@@ -39,7 +53,7 @@ const INITIAL_RETRY_DELAYS_MS = [2000, 5000, 10000, 20000];
  * Manages the per-user authenticated SignalR hub connection with single-flight token
  * acquisition and serialized connect/disconnect transitions across login/logout boundaries.
  */
-class CoupleRealtimeClient {
+export class CoupleRealtimeClient {
   private connection: HubConnection | null = null;
   private activeAuthEpoch: number | null = null;
   private desiredAuthEpoch: number | null = null;
@@ -49,6 +63,8 @@ class CoupleRealtimeClient {
   private lifecycleQueue: Promise<void> = Promise.resolve();
   private readonly listeners = new Set<EventListener>();
   private readonly reconnectListeners = new Set<ReconnectListener>();
+
+  constructor(private readonly signalRLoader: () => Promise<SignalRModule> = loadSignalR) {}
 
   subscribe(listener: EventListener): () => void {
     this.listeners.add(listener);
@@ -127,17 +143,37 @@ class CoupleRealtimeClient {
     }
   }
 
+  private async loadSignalRForEpoch(targetAuthEpoch: number): Promise<SignalRModule | null> {
+    try {
+      return await this.signalRLoader();
+    } catch {
+      if (
+        this.desiredAuthEpoch === targetAuthEpoch &&
+        sessionManager.getAuthEpoch() === targetAuthEpoch &&
+        Boolean(sessionManager.getAuthSession())
+      ) {
+        this.hadPriorDisconnect = true;
+        this.scheduleInitialRetry(targetAuthEpoch);
+      }
+      return null;
+    }
+  }
+
   private async startInternal(targetAuthEpoch: number): Promise<void> {
     if (this.desiredAuthEpoch !== targetAuthEpoch || sessionManager.getAuthEpoch() !== targetAuthEpoch) {
       return;
     }
 
-    if (
-      this.connection &&
-      this.activeAuthEpoch === targetAuthEpoch &&
-      this.connection.state !== HubConnectionState.Disconnected
-    ) {
-      return;
+    let signalR: SignalRModule | null = null;
+
+    if (this.connection && this.activeAuthEpoch === targetAuthEpoch) {
+      signalR = await this.loadSignalRForEpoch(targetAuthEpoch);
+      if (!signalR || this.desiredAuthEpoch !== targetAuthEpoch || sessionManager.getAuthEpoch() !== targetAuthEpoch) {
+        return;
+      }
+      if (this.connection && this.connection.state !== signalR.HubConnectionState.Disconnected) {
+        return;
+      }
     }
 
     await this.stopInternal();
@@ -161,6 +197,15 @@ class CoupleRealtimeClient {
     if (!token || this.desiredAuthEpoch !== targetAuthEpoch || sessionManager.getAuthEpoch() !== targetAuthEpoch) {
       return;
     }
+
+    if (!signalR) {
+      signalR = await this.loadSignalRForEpoch(targetAuthEpoch);
+      if (!signalR || this.desiredAuthEpoch !== targetAuthEpoch || sessionManager.getAuthEpoch() !== targetAuthEpoch) {
+        return;
+      }
+    }
+
+    const { HubConnectionBuilder, LogLevel } = signalR;
 
     const hubConnection = new HubConnectionBuilder()
       .withUrl(`${API_BASE_URL}${HUB_PATH}`, {

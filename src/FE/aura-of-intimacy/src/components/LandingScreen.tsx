@@ -390,25 +390,28 @@ export default function LandingScreen({
     setAuthMode((current) => (current === 'forgot' || current === 'reset' ? 'connect' : current));
   }, [isGuestDemo]);
 
+  const isResendCooldownActive = resendSeconds > 0;
+  const isResetResendCooldownActive = resetResendSeconds > 0;
+
   useEffect(() => {
-    if (resendSeconds === 0) return;
+    if (!isResendCooldownActive) return;
 
     const timerId = window.setInterval(() => {
-      setResendSeconds((seconds) => Math.max(seconds - 1, 0));
+      setResendSeconds((prev) => Math.max(0, prev - 1));
     }, 1000);
 
     return () => window.clearInterval(timerId);
-  }, [resendSeconds]);
+  }, [isResendCooldownActive]);
 
   useEffect(() => {
-    if (isGuestDemo || resetResendSeconds === 0) return;
+    if (isGuestDemo || !isResetResendCooldownActive) return;
 
     const timerId = window.setInterval(() => {
-      setResetResendSeconds((seconds) => Math.max(seconds - 1, 0));
+      setResetResendSeconds((prev) => Math.max(0, prev - 1));
     }, 1000);
 
     return () => window.clearInterval(timerId);
-  }, [isGuestDemo, resetResendSeconds]);
+  }, [isGuestDemo, isResetResendCooldownActive]);
 
   useEffect(() => {
     if (authMode !== 'verify' || !verificationExpiresAt) return;
@@ -1364,8 +1367,7 @@ export default function LandingScreen({
       <div
         className="pointer-events-none absolute inset-0 opacity-30"
         style={{
-          backgroundImage:
-            "url('https://lh3.googleusercontent.com/aida-public/AB6AXuBqR8-75l8a04j24pGbOB0jgEMfkKrBavH7kK6TF-nxp4TxxOePHOLN3n3fOkdb36FAW6fMRVy23CbSi8n2TrTRD9c9agTLAXmtdvYegs_HLzzfwxQcg8KSHjlgX9_ZWLaa62CLfzVcbCcNzY7TTdVg4aUINYXzK8tcMitL-zHSiIVyQO8EmcMz6NHSDxA91Ui9cfNfntHSCyPgR6_ZcZfzhmGcIrSUC2p9wkbjSvjAs07IljfUAJwLtUVEKgM8pwle7Oi_kk82jB3H')",
+          backgroundImage: "url('/images/landing-hero-couple.svg')",
           backgroundSize: 'cover',
           backgroundPosition: 'center',
         }}
@@ -1445,6 +1447,7 @@ export default function LandingScreen({
                         <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" />
                         <input
                           type="password"
+                          maxLength={128}
                           value={regPassword}
                           onChange={(event) => setRegPassword(event.target.value)}
                           placeholder="Tối thiểu 8 ký tự"
@@ -1617,6 +1620,8 @@ export default function LandingScreen({
                       <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" />
                       <input
                         type="password"
+                        autoComplete="current-password"
+                        maxLength={128}
                         value={authPassword}
                         onChange={(event) => setAuthPassword(event.target.value)}
                         placeholder="Mật khẩu bảo mật"
@@ -1775,6 +1780,7 @@ export default function LandingScreen({
                         id="reset-new-password"
                         type={showResetNewPassword ? 'text' : 'password'}
                         autoComplete="new-password"
+                        maxLength={128}
                         disabled={isSubmitting}
                         value={resetNewPassword}
                         onChange={(event) => setResetNewPassword(event.target.value)}
@@ -1801,6 +1807,7 @@ export default function LandingScreen({
                         id="reset-confirm-password"
                         type={showResetConfirmPassword ? 'text' : 'password'}
                         autoComplete="new-password"
+                        maxLength={128}
                         disabled={isSubmitting}
                         value={resetConfirmPassword}
                         onChange={(event) => setResetConfirmPassword(event.target.value)}

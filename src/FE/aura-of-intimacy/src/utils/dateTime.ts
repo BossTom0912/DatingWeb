@@ -13,14 +13,40 @@ export function getLocalDateOnlyToday(): string {
 }
 
 /**
- * Format a DateOnly string (YYYY-MM-DD) for display (DD/MM/YYYY) purely via string manipulation,
- * avoiding timezone day-shifting bugs from `new Date("YYYY-MM-DD")`.
+ * Format a DateOnly string (YYYY-MM-DD) or ISO datetime string for display (DD/MM/YYYY)
+ * purely via string manipulation when a YYYY-MM-DD prefix is present, avoiding timezone
+ * day-shifting bugs from `new Date("YYYY-MM-DD")`, and safely handling empty/unpaired values.
  */
 export function formatDateOnlyDisplay(dateOnly?: string | null): string {
-  if (!dateOnly) return '—';
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateOnly.trim());
-  if (!match) return dateOnly;
-  return `${match[3]}/${match[2]}/${match[1]}`;
+  const trimmed = dateOnly?.trim();
+  if (!trimmed) return '—';
+
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:$|T|\s)/.exec(trimmed);
+  if (match) {
+    const [, year, month, day] = match;
+    const y = Number(year);
+    const m = Number(month);
+    const d = Number(day);
+    if (y <= 1 || m < 1 || m > 12 || d < 1 || d > 31) {
+      return '—';
+    }
+    return `${day}/${month}/${year}`;
+  }
+
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test(trimmed)) {
+    return trimmed;
+  }
+
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) {
+    const year = parsed.getFullYear();
+    if (year <= 1) return '—';
+    const month = String(parsed.getMonth() + 1).padStart(2, '0');
+    const day = String(parsed.getDate()).padStart(2, '0');
+    return `${day}/${month}/${year}`;
+  }
+
+  return trimmed;
 }
 
 /**

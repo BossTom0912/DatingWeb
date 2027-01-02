@@ -24,6 +24,8 @@ import {
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { formatUtcDateTime } from '../../utils/dateTime';
 
+const DEFAULT_ROLE_FILTER_CODES = ['USER', 'MANAGER', 'ADMIN'] as const;
+
 interface AdminUsersViewProps {
   currentAuthUser: CurrentUserResponse;
 }
@@ -141,10 +143,16 @@ export default function AdminUsersView({ currentAuthUser }: AdminUsersViewProps)
 
   useEffect(() => {
     if (!canManageRoles) return;
+    const controller = new AbortController();
     adminApi
-      .getRolesMatrix()
-      .then((m) => setAvailableRoles(m.roles))
+      .getRolesMatrix(controller.signal)
+      .then((m) => {
+        if (!controller.signal.aborted) {
+          setAvailableRoles(m.roles);
+        }
+      })
       .catch(() => undefined);
+    return () => controller.abort();
   }, [canManageRoles]);
 
   useEffect(() => {
@@ -291,9 +299,14 @@ export default function AdminUsersView({ currentAuthUser }: AdminUsersViewProps)
             className="text-xs rounded-lg border border-[#e7e2df] bg-white px-2.5 py-1.5 outline-none"
           >
             <option value="">Tất cả vai trò</option>
-            <option value="USER">USER</option>
-            <option value="MANAGER">MANAGER</option>
-            <option value="ADMIN">ADMIN</option>
+            {(canManageRoles && availableRoles.length > 0
+              ? availableRoles.map((r) => r.code)
+              : DEFAULT_ROLE_FILTER_CODES
+            ).map((roleCode) => (
+              <option key={roleCode} value={roleCode}>
+                {roleCode}
+              </option>
+            ))}
           </select>
         </div>
 

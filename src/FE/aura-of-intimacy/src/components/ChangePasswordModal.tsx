@@ -220,6 +220,7 @@ export default function ChangePasswordModal({
                   ref={currentInputRef}
                   type={showCurrent ? 'text' : 'password'}
                   autoComplete="current-password"
+                  maxLength={128}
                   disabled={isSubmitting}
                   value={currentPassword}
                   onChange={(e) => {
@@ -251,6 +252,7 @@ export default function ChangePasswordModal({
                   id="change-pwd-new"
                   type={showNew ? 'text' : 'password'}
                   autoComplete="new-password"
+                  maxLength={128}
                   disabled={isSubmitting}
                   value={newPassword}
                   onChange={(e) => {
@@ -282,6 +284,7 @@ export default function ChangePasswordModal({
                   id="change-pwd-confirm"
                   type={showConfirm ? 'text' : 'password'}
                   autoComplete="new-password"
+                  maxLength={128}
                   disabled={isSubmitting}
                   value={confirmPassword}
                   onChange={(e) => {

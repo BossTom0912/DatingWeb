@@ -212,10 +212,8 @@ const DEMO_DEFAULT_COUPLE: Couple = {
   name1: 'Minh',
   name2: 'Thảo',
   startDate: '2023-02-15',
-  avatar1:
-    'https://lh3.googleusercontent.com/aida-public/AB6AXuDveXqts8VFju0kiC8T26yGDM7WSQ9aHG3U_0FbcwtelVgye_EIexYWHxk3T_OBMkVBvpS9FABHy8g4QdT8WV4fARNsbmOi9_ic8gukB4OnpijdKmxVW8gDW0RRbxYFnNyPubcWWFxBLQKuhT1K-twQ0LR_RZMMNmb2YXGp_fe8JYK5tuwNNnliwRMJh2aopqFXscFn5vWDshzYLS7r50rXTS6wtJdUeAtY18AD1XjBH5Yi8QfpZPuYB_DBuwi3vWISY-ooiR3SgDyN',
-  avatar2:
-    'https://lh3.googleusercontent.com/aida-public/AB6AXuDvlU4KqX9s-H66BC8DDJ9eQ4U2_yisyTAoGCT_T209jb9GOGemj5y2KvY_CfEbvBw4I8P-LRCOTaJwVu6I4xArGx8wPvY7rfiDNdsIZZmXYvy5he7Enjtyv2TkYhKgcO8xnO1xftH9wQ8kRLwWZejrkFjF_FVudc4no09YUv-6vjJKobnF0vWN2bIogCTG7C5drWQ1mFOMmQgOU1H0iQRomc19B7Vq6IfCmMuoDST1LPsi8YTzxY58Jw_zKwCJZHc-6sBY8qbynKig',
+  avatar1: '/images/demo-avatar-him.svg',
+  avatar2: '/images/demo-avatar-her.svg',
   id1: 'AURA-DEMO1',
   id2: 'AURA-DEMO2',
   isConnected: true,
@@ -436,14 +434,17 @@ export default function App() {
   }, []);
 
   const loadAuthenticatedOverview = useCallback(
-    async (overrideHistoryCoupleId: string | null = selectedHistoryCoupleIdRef.current) => {
+    async (
+      overrideHistoryCoupleId: string | null = selectedHistoryCoupleIdRef.current,
+      preloadedProfile?: CurrentProfileResponse | null,
+    ) => {
       const gen = sessionManager.getGeneration();
       setIsDashboardLoading(true);
       setDashboardError(null);
 
       try {
         const [meProfile, historyRes, unreadRes] = await Promise.all([
-          profileApi.getMe(),
+          preloadedProfile !== undefined ? Promise.resolve(preloadedProfile) : profileApi.getMe(),
           couplesApi.getHistory({ pageNumber: 1, pageSize: 20 }),
           notificationsApi.list({ pageNumber: 1, pageSize: 1, isRead: false }).catch(() => null),
         ]);
@@ -555,7 +556,7 @@ export default function App() {
         applyWorkspaceRouting(defaultWs);
 
         if (userAppAllowed) {
-          await loadAuthenticatedOverview(null);
+          await loadAuthenticatedOverview(null, meProfile);
         }
         if (isCancelled()) return;
         if (defaultWs !== 'app' || sessionStorage.getItem('aura_ui_entered') === 'true') {
@@ -707,7 +708,7 @@ export default function App() {
     }
 
     if (canUseUserApp(meAuth)) {
-      await loadAuthenticatedOverview(null);
+      await loadAuthenticatedOverview(null, loadedProfile);
     }
     return true;
   };
@@ -784,11 +785,15 @@ export default function App() {
   const latestRefreshUnreadRef = useRef(refreshUnreadCount);
   latestRefreshUnreadRef.current = refreshUnreadCount;
 
+  const wasAuthenticatedForRealtimeRef = useRef(false);
+
   useEffect(() => {
-    realtimeClient.syncSession(
-      isAuthenticated && Boolean(profile?.id || currentAuthUser?.id),
-      sessionManager.getAuthEpoch(),
-    );
+    const shouldConnect = isAuthenticated && Boolean(profile?.id || currentAuthUser?.id);
+    if (!shouldConnect && !wasAuthenticatedForRealtimeRef.current) {
+      return;
+    }
+    wasAuthenticatedForRealtimeRef.current = shouldConnect;
+    realtimeClient.syncSession(shouldConnect, sessionManager.getAuthEpoch());
   }, [isAuthenticated, profile?.id, currentAuthUser?.id]);
 
   useEffect(() => {

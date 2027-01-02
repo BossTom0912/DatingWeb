@@ -58,6 +58,102 @@ import {
 import AuthImage from './AuthImage';
 
 const DATE_PLAN_PAGE_SIZE = 20;
+const FALLBACK_ACTIVITY_ACTIVE_WINDOW_MS = 2 * 60 * 60 * 1000;
+
+export interface TimelineActivityTiming {
+  id: string;
+  startTime: string;
+  endTime?: string | null;
+}
+
+function toIsoDateOnly(rawDate?: string | null): string | null {
+  const trimmed = rawDate?.trim();
+  if (!trimmed) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const ddmmyyyy = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(trimmed);
+  if (ddmmyyyy) return `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}`;
+  return null;
+}
+
+export function getActiveActivityId(
+  activities: TimelineActivityTiming[],
+  rawDate: string | null | undefined,
+  timeZoneId: string | null | undefined,
+  planStatus?: string | null,
+  nowMs: number = Date.now(),
+): string | null {
+  if (planStatus && planStatus !== 'Planned') return null;
+  const isoDate = toIsoDateOnly(rawDate);
+  if (!isoDate || activities.length === 0) return null;
+
+  const zone = timeZoneId?.trim() || DEFAULT_TIMEZONE;
+
+  const windows = activities.map((act) => {
+    const startIso = localDateAndTimeToUtcIso(isoDate, act.startTime, zone);
+    const endIso = act.endTime ? localDateAndTimeToUtcIso(isoDate, act.endTime, zone) : null;
+    return {
+      id: act.id,
+      startMs: startIso ? Date.parse(startIso) : Number.NaN,
+      endMs: endIso ? Date.parse(endIso) : Number.NaN,
+    };
+  });
+
+  for (let i = 0; i < windows.length; i += 1) {
+    const current = windows[i];
+    if (!Number.isFinite(current.startMs)) continue;
+
+    if (Number.isFinite(current.endMs)) {
+      if (nowMs >= current.startMs && nowMs <= current.endMs) {
+        return current.id;
+      }
+      continue;
+    }
+
+    const nextStartMs = i + 1 < windows.length ? windows[i + 1].startMs : Number.NaN;
+    const upperBound =
+      Number.isFinite(nextStartMs) && nextStartMs > current.startMs
+        ? Math.min(nextStartMs, current.startMs + FALLBACK_ACTIVITY_ACTIVE_WINDOW_MS)
+        : current.startMs + FALLBACK_ACTIVITY_ACTIVE_WINDOW_MS;
+    if (nowMs >= current.startMs && nowMs < upperBound) {
+      return current.id;
+    }
+  }
+
+  return null;
+}
+
+function renderActivityIcon(
+  title: string,
+  description?: string | null,
+  locationName?: string | null,
+  iconHint?: string | null,
+) {
+  const hint = iconHint?.trim().toLowerCase();
+  if (hint === 'utensils' || hint === 'dining' || hint === 'food') {
+    return <Utensils className="w-5 h-5 text-primary fill-primary/15" />;
+  }
+  if (hint === 'flower' || hint === 'nature' || hint === 'walk') {
+    return <Flower className="w-5 h-5 text-primary" />;
+  }
+  if (hint === 'sparkles' || hint === 'special') {
+    return <Sparkles className="w-5 h-5 text-primary" />;
+  }
+
+  const text = `${title} ${description ?? ''} ${locationName ?? ''}`.toLowerCase();
+  if (
+    /(ăn|bữa|trưa|tối|sáng|nhà hàng|quán|cafe|cà phê|trà|lẩu|nướng|dinner|lunch|breakfast|brunch|eat|food|restaurant|coffee)/.test(
+      text,
+    )
+  ) {
+    return <Utensils className="w-5 h-5 text-primary fill-primary/15" />;
+  }
+  if (
+    /(hoa|dạo|công viên|hồ|biển|ngắm|hoàng hôn|vườn|flower|walk|park|garden|sunset)/.test(text)
+  ) {
+    return <Flower className="w-5 h-5 text-primary" />;
+  }
+  return <Sparkles className="w-5 h-5 text-primary" />;
+}
 
 function mergeUniquePlansById(
   existing: DatePlanSummaryResponse[],
@@ -1003,22 +1099,66 @@ export default function DatePlannerScreen({
                 <Activity className="w-5 h-5 text-primary" /> Lịch trình buổi hẹn
               </h4>
               <div className="relative space-y-8 before:absolute before:left-6 before:top-2 before:bottom-2 before:w-0.5 before:bg-primary-container">
-                {plannerData.itinerary.map((activity, index) => (
-                  <div key={activity.id} className="relative pl-16 group select-none">
-                    <div
-                      className={`absolute left-3 top-2.5 w-6 h-6 rounded-full border-4 z-10 ${
-                        index === 1
-                          ? 'bg-primary border-primary ring-4 ring-primary-container'
-                          : 'bg-white border-primary-container'
-                      }`}
-                    />
-                    <div className="p-6 rounded-2xl shadow-sm border bg-white text-on-surface border-outline-variant/30">
-                      <p className="font-body text-xs font-bold text-primary/70">{activity.time}</p>
-                      <h5 className="font-headline text-lg font-bold mt-0.5">{activity.title}</h5>
-                      <p className="font-body text-sm text-on-surface-variant">{activity.description}</p>
-                    </div>
-                  </div>
-                ))}
+                {(() => {
+                  const activeDemoActivityId = getActiveActivityId(
+                    plannerData.itinerary.map((item) => ({
+                      id: item.id,
+                      startTime: item.time,
+                      endTime: item.endTime,
+                    })),
+                    plannerData.plannedLocalDate ?? plannerData.date,
+                    plannerData.timeZoneId,
+                    plannerData.status ?? 'Planned',
+                  );
+                  return plannerData.itinerary.map((activity) => {
+                    const isActivityActive = activity.id === activeDemoActivityId;
+                    return (
+                      <div key={activity.id} className="relative pl-16 group select-none">
+                        <div
+                          className={`absolute left-3 top-2.5 w-6 h-6 rounded-full border-4 z-10 ${
+                            isActivityActive
+                              ? 'bg-primary border-primary ring-4 ring-primary-container'
+                              : 'bg-white border-primary-container'
+                          }`}
+                        />
+                        <div
+                          className={`p-6 rounded-2xl shadow-sm border ${
+                            isActivityActive
+                              ? 'bg-primary-container text-on-primary-container border-2 border-primary/20'
+                              : 'bg-white text-on-surface border-outline-variant/30'
+                          }`}
+                        >
+                          <div className="flex justify-between items-start gap-2 mb-1">
+                            <div>
+                              <p
+                                className={`font-body text-xs font-bold ${
+                                  isActivityActive ? 'text-primary' : 'text-primary/70'
+                                }`}
+                              >
+                                {activity.time}
+                                {activity.endTime ? ` – ${activity.endTime}` : ''}
+                              </p>
+                              <h5 className="font-headline text-lg font-bold mt-0.5">{activity.title}</h5>
+                            </div>
+                            {renderActivityIcon(
+                              activity.title,
+                              activity.description,
+                              activity.location,
+                              activity.icon,
+                            )}
+                          </div>
+                          <p
+                            className={`font-body text-sm ${
+                              isActivityActive ? 'italic text-on-primary-container/90' : 'text-on-surface-variant'
+                            }`}
+                          >
+                            {activity.description}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
               </div>
             </section>
 
@@ -1611,80 +1751,86 @@ export default function DatePlannerScreen({
 
               {selectedPlan.activities.length > 0 ? (
                 <div className="relative space-y-8 before:absolute before:left-6 before:top-2 before:bottom-2 before:w-0.5 before:bg-primary-container">
-                  {selectedPlan.activities.map((activity, index) => {
-                    const isStep2Active = index === 1;
-                    return (
-                      <div key={activity.id} className="relative pl-16 group">
-                        <div
-                          className={`absolute left-3 top-2.5 w-6 h-6 rounded-full border-4 transition-all z-10 ${
-                            isStep2Active
-                              ? 'bg-primary border-primary ring-4 ring-primary-container'
-                              : 'bg-white border-primary-container'
-                          }`}
-                        />
-                        <div
-                          className={`p-6 rounded-2xl shadow-sm border transition-all duration-300 ${
-                            isStep2Active
-                              ? 'bg-primary-container text-on-primary-container border-2 border-primary/20'
-                              : 'bg-white text-on-surface border-outline-variant/30 hover:border-primary/20'
-                          }`}
-                        >
-                          <div className="flex justify-between items-start gap-2 mb-2">
-                            <div>
-                              <p className={`font-body text-xs font-bold ${isStep2Active ? 'text-primary' : 'text-primary/70'}`}>
-                                {formatTimeShort(activity.startTime)}
-                                {activity.endTime ? ` – ${formatTimeShort(activity.endTime)}` : ''}
-                              </p>
-                              <h5 className="font-headline text-lg font-bold mt-0.5">{activity.title}</h5>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              {index === 0 ? <Flower className="w-5 h-5 text-primary" /> : null}
-                              {index === 1 ? <Utensils className="w-5 h-5 text-primary fill-primary/15" /> : null}
-                              {index === 2 ? <Sparkles className="w-5 h-5 text-primary" /> : null}
-                              {isPlanEditableCore && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => openEditActivity(activity)}
-                                    className="p-1 rounded-full hover:bg-white/70 text-primary cursor-pointer"
-                                    title="Sửa hoạt động"
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isMutating}
-                                    onClick={() => void handleDeleteActivity(activity.id)}
-                                    className="p-1 rounded-full hover:bg-error-container text-error cursor-pointer"
-                                    title="Xóa hoạt động"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          </div>
-
-                          {activity.description && (
-                            <p className={`font-body text-sm ${isStep2Active ? 'italic text-on-primary-container/90' : 'text-on-surface-variant'}`}>
-                              {activity.description}
-                            </p>
-                          )}
-
-                          {activity.locationName && (
-                            <div
-                              className={`mt-4 flex items-center gap-1.5 text-xs font-bold w-fit px-3 py-1 rounded-full ${
-                                isStep2Active ? 'bg-white/50 text-on-primary-container' : 'bg-tertiary-container/30 text-on-tertiary-container'
-                              }`}
-                            >
-                              <MapPin className="w-3.5 h-3.5 shrink-0" />
-                              <span>{activity.locationName}</span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
+                  {(() => {
+                    const activeActivityId = getActiveActivityId(
+                      selectedPlan.activities,
+                      selectedPlan.plannedLocalDate,
+                      selectedPlan.timeZoneId,
+                      selectedPlan.status,
                     );
-                  })}
+                    return selectedPlan.activities.map((activity) => {
+                      const isActivityActive = activity.id === activeActivityId;
+                      return (
+                        <div key={activity.id} className="relative pl-16 group">
+                          <div
+                            className={`absolute left-3 top-2.5 w-6 h-6 rounded-full border-4 transition-all z-10 ${
+                              isActivityActive
+                                ? 'bg-primary border-primary ring-4 ring-primary-container'
+                                : 'bg-white border-primary-container'
+                            }`}
+                          />
+                          <div
+                            className={`p-6 rounded-2xl shadow-sm border transition-all duration-300 ${
+                              isActivityActive
+                                ? 'bg-primary-container text-on-primary-container border-2 border-primary/20'
+                                : 'bg-white text-on-surface border-outline-variant/30 hover:border-primary/20'
+                            }`}
+                          >
+                            <div className="flex justify-between items-start gap-2 mb-2">
+                              <div>
+                                <p className={`font-body text-xs font-bold ${isActivityActive ? 'text-primary' : 'text-primary/70'}`}>
+                                  {formatTimeShort(activity.startTime)}
+                                  {activity.endTime ? ` – ${formatTimeShort(activity.endTime)}` : ''}
+                                </p>
+                                <h5 className="font-headline text-lg font-bold mt-0.5">{activity.title}</h5>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {renderActivityIcon(activity.title, activity.description, activity.locationName)}
+                                {isPlanEditableCore && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditActivity(activity)}
+                                      className="p-1 rounded-full hover:bg-white/70 text-primary cursor-pointer"
+                                      title="Sửa hoạt động"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isMutating}
+                                      onClick={() => void handleDeleteActivity(activity.id)}
+                                      className="p-1 rounded-full hover:bg-error-container text-error cursor-pointer"
+                                      title="Xóa hoạt động"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+
+                            {activity.description && (
+                              <p className={`font-body text-sm ${isActivityActive ? 'italic text-on-primary-container/90' : 'text-on-surface-variant'}`}>
+                                {activity.description}
+                              </p>
+                            )}
+
+                            {activity.locationName && (
+                              <div
+                                className={`mt-4 flex items-center gap-1.5 text-xs font-bold w-fit px-3 py-1 rounded-full ${
+                                  isActivityActive ? 'bg-white/50 text-on-primary-container' : 'bg-tertiary-container/30 text-on-tertiary-container'
+                                }`}
+                              >
+                                <MapPin className="w-3.5 h-3.5 shrink-0" />
+                                <span>{activity.locationName}</span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    });
+                  })()}
                 </div>
               ) : (
                 <div className="bg-white p-8 rounded-3xl border border-dashed border-outline-variant/30 flex flex-col items-center justify-center text-center">

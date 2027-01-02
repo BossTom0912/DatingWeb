@@ -391,7 +391,7 @@ export default function DashboardScreen({
   const summaries = dashboardData?.summaries;
   const effectiveDaysTogether = dashboardData?.hasActiveCouple ? dashboardData.daysTogether : daysTogether;
   const startDateDisplay = formatDateOnlyDisplay(
-    dashboardData?.couple?.relationshipStartDate ?? couple.startDate,
+    dashboardData?.couple?.relationshipStartDate?.trim() || couple.startDate?.trim() || null,
   );
 
   return (
