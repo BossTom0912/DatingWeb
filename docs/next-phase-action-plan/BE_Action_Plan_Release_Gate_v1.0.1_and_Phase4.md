@@ -1,5 +1,9 @@
 # DatingWeb — Kế Hoạch Release Gate v1.0.1 (Đợt 3) & Lộ Trình Phase 4 / v2.0 (Đợt 4) — AGENT BE / DEVOPS
 
+> **TRẠNG THÁI**: **ĐỢT 3 (Release Gate v1.0.1 — `OPS-P2-01..04` & `FE-P2-01..03`) ĐÃ HOÀN TẤT 100% & ĐẠT KIỂM CHỨNG ĐỘC LẬP** trên baseline `main @ c4f4f9d` (**588 / 588 tests PASS**: **415/415** BE UnitTests `0W/0E` Release Build, **125/125** SQL Server IntegrationTests, **31/31** FE Vitest UnitTests trên 6 files, **17/17** Isolated Playwright E2E trên 7 specs; **`0` Critical/High prod NuGet CVEs** qua Python JSON gate; **`0` npm vulnerabilities**; **`0` EF/SQL drifts** trên `44/44` tables / `74/74` indexes / `18/18` CHECKs / `76/76` FKs). Chỉ còn 2 bước phụ thuộc môi trường ngoài (`local Docker CLI` & `Staging SMTP` live credentials — đã phủ bởi CI `docker-compose-smoke` & Staging Runbook).
+>
+> **ĐỢT 4 (Phase 4 / v2.0 — `C4-BE-01`)**: **CHƯA BẮT ĐẦU** (chờ merge Release Gate v1.0.1 vào `main` và xác nhận live CI Compose smoke + Staging SMTP).
+
 > **Dành riêng cho**: **Agent BE / DevOps**  
 > **Ngày lập**: 2027-01-02 (`Asia/Ho_Chi_Minh`)  
 > **Baseline**: Nhánh `main` @ commit `7efb043` (đã merge `fix/hotfix-v1.0.1-be-ops` @ `83ac564` và `fix/hotfix-v1.0.1-fe` @ `7efb043`)  

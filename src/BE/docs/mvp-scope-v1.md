@@ -1,13 +1,15 @@
 # DatingWeb MVP Scope V1
 
-> Delivery update 06/12/2026: **Phase 1, Phase 2 (G00–G10, Guest/Customer QA24), và Phase 3 (`USER` UC-16 Reports & Support Tickets, `MANAGER` Operations Console, `ADMIN` Governance Console, Migration 10)** đã hoàn thành triển khai đầy đủ trên cả Backend và Frontend và đạt **206/206 UnitTests + 83/83 SQL Server IntegrationTests + FE lint/build PASS**. Phase 4 (Monetization/Subscription) giữ cho v2; Phase 5 (Production Hardening & DevOps: Forgot/Reset/Change Password, Rate Limiting, ForwardedHeaders/HSTS, DB HealthCheck, Cloud Storage, Docker/CI-CD) là bước tiếp theo trước khi Public Deploy.
+> Delivery update 02/01/2027 (**v1.0.1 — Release Gate Complete (`OPS-P2-01..04` & `FE-P2-01..03`)**): **Phase 1–3, Phase 5 Go-Live Hardening (v1.0), Hotfix v1.0.1** (`fix/hotfix-v1.0.1-be-ops` @ `83ac564` + `fix/hotfix-v1.0.1-fe` @ `7efb043`, baseline `main @ c4f4f9d`) và toàn bộ **Release Gate v1.0.1 (`OPS-P2-01..04` & `FE-P2-01..03`)** đã hoàn thành và kiểm chứng độc lập với **588 / 588 tests PASS** (**`415/415` BE UnitTests** `0W/0E` Release Build, **`125/125` BE SQL Server IntegrationTests**, **`31/31` FE Vitest UnitTests** trên 6 files, **`17/17` Isolated Playwright E2E** trên 7 specs, `0` skipped, `0` orphan DBs), **`0` Critical/High NuGet CVEs** trên toàn bộ 6 project production/migrator (khóa bằng Python `--format json` CVE gate trong CI), và **`0` npm vulnerabilities** (`npm audit` & `npm audit --omit=dev`, `vite@6.4.6`). Bao gồm **15 SQL scripts** (`DB_DATINGWEB_V1.sql`, 2 pre-patches, Migrations `01`–`12` với `0` EF/SQL schema drifts trên `44/44` tables / `74/74` indexes / `18/18` CHECKs / `76/76` FKs), rate limit `CoupleInvitations` (`10 req / 3600s`), purpose-level RBAC trên `POST /api/files`, BOLA guard `Report.User`, `PasswordMaxLength = 128`, 5 mã `*_CONCURRENCY_CONFLICT` tách riêng theo aggregate, Kestrel `2 MiB` + `/api/files` động, Nginx non-root `8080` + CSP + `location = /swagger` & `location ^~ /swagger/` proxy (`404` Prod), SQL login quyền tối thiểu `datingweb_app`, `MailKit 5.2.1` (`SmtpTimeoutSeconds = 15` clamped `1..120`, `.ValidateOnStart()`) + che PII/secret xuyên suốt `SmtpEmailSender`/`AuthService`, Clean Architecture decoupling, FE lazy `vendor-signalr` (`63.82 kB`, không preload; Landing JS giảm còn **`383.36 kB`**; `3` SVG cục bộ / `0` Google CDN), và CI 5 jobs (`docker-compose-smoke` + `npm run test:unit` + prod CVE gate). Chỉ còn 2 bước phụ thuộc môi trường ngoài (`local Docker CLI` & `live staging SMTP` ghi nhận `BLOCKED` cục bộ, đã phủ bởi CI `docker-compose-smoke` & Staging Runbook). Phase 4 / v2.0 (Monetization `Plans`/`UserSubscriptions`, Cloud Storage S3/R2, Redis Backplane, OpenTelemetry/Sentry, Reminder Scheduler & UI/UX v2 Strangler Fig) mở khóa sau khi chạy live CI Compose smoke & Staging SMTP sign-off.
 >
-> Delivery update 17/11/2026: [approved Phase 1/2 decisions](implementation/approved-decisions-phase12.md) define this delivery as BE plus existing FE integration for Phase 1/2. Report/Support and full staff management remain Phase 3. Approval does not imply completed implementation. [Gemini delivery](../AgentReport/README.md).
+> Delivery update 06/12/2026: **Phase 1, Phase 2 (G00–G10, Guest/Customer QA24), và Phase 3 (`USER` UC-16 Reports & Support Tickets, `MANAGER` Operations Console, `ADMIN` Governance Console, Migration 10)** đã hoàn thành triển khai đầy đủ trên cả Backend và Frontend và đạt **206/206 UnitTests + 83/83 SQL Server IntegrationTests + FE lint/build PASS**.
+>
+> Delivery update 17/11/2026: [approved Phase 1/2 decisions](implementation/approved-decisions-phase12.md) define this delivery as BE plus existing FE integration for Phase 1/2. Report/Support and full staff management remain Phase 3. Approval does not imply completed implementation. Gemini delivery notes live in `src/BE/AgentReport/README.md` (local-only, git-ignored).
 
 Created date: 2026-07-12
-Last updated: 2026-12-06
+Last updated: 2027-01-02
 Owner: Tom
-Status: Phase 1–3 Implemented & Verified (Preparing Phase 5 Deploy Hardening)
+Status: v1.0.1 Release Gate Complete (`main @ c4f4f9d` + `OPS-P2-01..04` & `FE-P2-01..03` -> 588/588 PASS; Phase 4 / v2.0 next)
 
 ## 1. Purpose
 
@@ -17,17 +19,17 @@ The MVP is not intended to clone every couple app in the market. The MVP should 
 
 DatingWeb gives two people a private shared space to connect, remember, plan, and track small relationship goals.
 
-## 1.1 Confirmed Product Decisions
+## 1.1 Confirmed Product Decisions (Baseline V1 vs v1.0.1 Evolution)
 
-These decisions are approved for V1 direction:
+These decisions defined the V1 MVP boundary, with notes where v1.0 / v1.0.1 subsequently delivered operational or auth enhancements:
 
-- Chat is not implemented in MVP.
-- AI coaching/prompts are not implemented in MVP.
-- Real payment, bank transfer, wallet, and subscription charging are not implemented in MVP.
-- Real push/email delivery is not implemented in MVP; notifications are database-only.
+- Chat is not implemented in MVP (Support Ticket two-way messaging was delivered in Phase 3 for USER ↔ MANAGER cases).
+- AI coaching/prompts are not implemented in MVP (deferred to Phase 4 / v2.0).
+- Real payment, bank transfer, wallet, and subscription charging are not implemented in MVP (deferred to Phase 4 / v2.0; `Plans` & `UserSubscriptions` schema placeholders exist).
+- Real push/event-reminder email delivery is not implemented in MVP; notifications are database-only plus SignalR `CoupleSyncHub` realtime sync (`CoupleEvent`). *(SMTP email OTP is implemented separately for Auth registration & password reset.)*
 - JWT authentication, refresh token rotation, role-based authorization, and policy-based authorization are mandatory P0 backend work, not placeholder work.
 - Piggy Bank supports manual contribution, withdrawal, and adjustment records as a ledger. It does not move real money.
-- USER, MANAGER, and ADMIN baselines must exist from the beginning so role expansion is not forgotten.
+- USER, MANAGER, and ADMIN baselines must exist from the beginning so role expansion is not forgotten (and full Manager/Admin consoles were delivered in Phase 3).
 
 ## 2. Product References And Lessons
 
@@ -84,9 +86,9 @@ Needs:
 - Accept or reject safely.
 - Access shared data after connecting.
 
-### Future operational users
+### Operational users (Delivered in Phase 3 — v1.0/v1.0.1)
 
-Manager and Admin roles exist in the database and architecture, but full operational UI is not part of MVP.
+Manager and Admin roles (`MANAGER`, `ADMIN`) exist in the database and architecture, and their full operational consoles (`#/manager`, `#/admin`) plus User Support/Reports (`UC-16`..`UC-18`) were delivered in Phase 3.
 
 ## 5. MVP Success Criteria
 
@@ -128,12 +130,12 @@ Must include:
 - Generate Aura ID when profile is created.
 - Regenerate Aura ID only when allowed by business rules.
 
-Not included:
+Not included in initial V1 MVP draft *(updated status in v1.0/v1.0.1)*:
 
-- Social login.
-- Email verification.
-- Password reset email flow.
-- MFA/OTP.
+- Social login *(still deferred to Phase 4 / v2.0)*.
+- Email verification *(implemented via `PendingRegistration` + SMTP OTP)*.
+- Password reset email flow *(implemented in Phase 5 / Migration 11: forgot-password, reset-password, change-password with `PasswordMaxLength = 128` and `SecurityStamp` rotation)*.
+- MFA/2FA *(still deferred; email OTP is used for registration & password reset)*.
 
 ### M2. Couple Connection
 
@@ -312,50 +314,45 @@ These are intentionally not part of V1:
 - Password reset email.
 - File virus scanning provider.
 
-## 8. Phase Plan
+## 8. Phase Plan (Aligned to v1.0.1 & Phase 4 / v2.0 Roadmap)
 
-### Phase 0: Foundation
+### Phase 0: Foundation *(Completed 100%)*
 
-- Finalize docs.
-- Lock database V1.
-- Use database-first scaffold from SQL Server, then move generated entities into Domain and keep EF Core mappings in Infrastructure.
-- Add EF Core and DbContext.
-- Add response/error model.
-- Add options/config model.
-- Add authentication infrastructure.
+- Finalize docs and delivery contract.
+- Versioned SQL scripts (15 scripts: `DB_DATINGWEB_V1.sql`, 2 pre-patches, Migrations `01`–`12`) executed via `DatingWeb.Migrator` (`app.SchemaVersions`).
+- Domain entities (44), EF Core `DbContext`/mappings in Infrastructure, response/error model, `IOptions<T>` + `IAppSettingReader`, auth infrastructure.
 
-### Phase 1: Identity And Couple Core
+### Phase 1: Identity And Couple Core *(Completed 100% in v1.0 / Hardened in v1.0.1)*
 
-- Auth.
-- Profile.
-- Aura ID.
-- Couple invitation.
-- Couple cancellation request and consent.
-- Dashboard basic.
+- Auth (register + SMTP OTP, login, refresh token rotation, logout/logout-all, forgot/reset/change password, `PasswordMaxLength = 128`, `SecurityStamp` rotation on reuse, `UX_RefreshTokens_TokenHash`).
+- Profile & Aura ID (`GET/PUT /api/me`, `regenerate`), Couple invitation (with `10 req / 3600s` rate limit), Couple cancellation request (`PartnerApproved`, `PendingAdminReview`, `Withdraw`, `Expiry`, `Cooldown`), Couple history read-only, Hero Background Sync, Dashboard (`CanUseUserApp`).
 
-### Phase 2: Couple Features
+### Phase 2: Couple Features *(Completed 100% in v1.0 / Hardened in v1.0.1)*
 
-- Memory Map.
-- Food Roulette.
-- Date Planner.
-- Piggy Bank.
-- Notification database.
+- Memory Map + authenticated private file storage (purpose-level RBAC on `POST /api/files`).
+- Food Roulette (`Idempotency-Key`, snapshot).
+- Date Planner (multi-locations, activities, checklist, diary notes, Piggy Bank budget sync).
+- Piggy Bank (append-only ledger, `RowVersion`, `Idempotency-Key`).
+- Notification database + SignalR realtime (`CoupleSyncHub`) + isolated Guest Demo Mode + aggregate-specific `*_CONCURRENCY_CONFLICT` codes.
 
-### Phase 3: Operations
+### Phase 3: Operations & Governance *(Completed 100% in v1.0 / Hardened in v1.0.1)*
 
-- Report.
-- Support ticket.
-- Admin user management.
-- Audit log viewer.
-- App settings management.
+- User Reports & Support Tickets (`UC-16`, BOLA guard `Report.User`, `UX_Reports_OpenTargetPerReporter`).
+- Manager Operations Console (`UC-17`: report/ticket/disconnection queues, content templates).
+- Admin Governance Console (`UC-18`: users, set-diff roles/permissions with `AdminGovernance` lock, couple metadata, `Int32`-validated AppSettings, audit log CSV/JSON export).
 
-### Phase 4: Enhancements
+### Phase 5: Production Hardening, DevOps & Release Gate v1.0.1 *(Completed 100% — `OPS-P2-01..04` & `FE-P2-01..03` Verified)*
 
-- Email/push.
-- AI prompts.
-- Calendar sync.
-- Payment/subscription.
-- Mobile app.
+- Rate limiting (5 policies), `ForwardedHeaders`, HSTS, security headers, DataProtection persistence, Serilog JSON + `X-Correlation-Id`, `/api/health/ready`, FE code-splitting (`13` `createRetryableLazy` modules + `strict: true` TS).
+- Kestrel `2 MiB` default + dynamic `/api/files` cap, Nginx non-root `8080` + CSP + `location = /swagger` & `location ^~ /swagger/` proxy (`404` in Prod), least-privilege SQL login `datingweb_app`.
+- Release Gate v1.0.1 BE/Ops (`OPS-P2-01..04`): CI 5 jobs (`docker-compose-smoke` + `npm run test:unit` + blocking prod/migrator NuGet CVE gate: `0` Critical/High CVEs), `MailKit 5.2.1` + end-to-end PII/secret scrubbing (`SmtpTimeoutSeconds = 15` clamped `1..120`, `.ValidateOnStart()`), Clean Architecture refactors (`IDatabaseReadinessProbe`, `IReportService`/`ISupportTicketService`, `AuthController : ApiControllerBase`, `0` `Microsoft.AspNetCore.*` in Application) + EF/SQL metadata sync (`44/44` tables, `74/74` indexes, `18/18` CHECKs, `76/76` FKs, `0` drifts).
+- Release Gate v1.0.1 FE (`FE-P2-01..03`): `0` npm vulnerabilities (`vite@6.4.6`), lazy `vendor-signalr` (`63.82 kB`, not preloaded in `dist/index.html`; initial Landing JS **`383.36 kB`**, max chunk `vendor-react` `193.81 kB`), `3` local SVGs (`0` Google CDN), all 8 concurrency codes + `AUTH_PERMISSION_REQUIRED` + `REPORT_TARGET_NOT_FOUND` mapped, `maxLength={128}` on all password inputs, dynamic role filter via `adminApi.getRolesMatrix()`, **31/31** Vitest unit tests (`6` files), and **17/17** Isolated Playwright E2E (`7` specs, `0` skipped, `0` orphan DBs) — total **588 / 588 PASS**.
+
+### Phase 4 / v2.0: Monetization, Horizontal Scale & UI/UX v2 *(Next after Release Gate v1.0.1)*
+
+- Monetization (`Plans`, `UserSubscriptions`, Migration 13, Quota Free/Premium, Payment Gateway + HMAC Webhook).
+- Horizontal Scale (Cloud Storage `IFileContentStore` S3/R2/Azure Blob, SignalR Redis Backplane, Distributed Cache/Rate Limiting).
+- Observability & Lifecycle (OpenTelemetry/Sentry, Reminder Scheduler + `CoupleMilestones`, Background Cleanup Jobs, automated backups) & FE UI/UX v2 Strangler Fig migration (`../new ux ui/`).
 
 ## 9. Priority Matrix
 
@@ -402,13 +399,15 @@ These need Tom's decision before implementation goes too deep:
 6. Should SupportTicket/Report APIs be deferred entirely until Phase 3?
 7. Should Manager/Admin have only seed/policy baseline in V1 or also minimal protected health/demo endpoints?
 
-## 12. MVP Readiness Checklist
+## 12. MVP & v1.0.1 Readiness Checklist
 
-- [ ] MVP scope approved.
-- [ ] Use cases approved.
-- [ ] API contract approved.
-- [ ] Error code standard approved.
-- [ ] Acceptance criteria approved.
-- [ ] Database schema reviewed against MVP scope.
-- [ ] Domain entities generated/implemented from approved schema.
-- [ ] Auth and couple core implemented first.
+- [x] MVP scope approved.
+- [x] Use cases approved.
+- [x] API contract approved.
+- [x] Error code standard approved (including v1.0.1 aggregate `*_CONCURRENCY_CONFLICT` codes).
+- [x] Acceptance criteria approved.
+- [x] Database schema reviewed and migrated through Migration 12 (15 SQL scripts).
+- [x] Domain entities and Infrastructure EF mappings implemented from approved schema.
+- [x] Phase 1–3, Phase 5 Go-Live Hardening, and Hotfix v1.0.1 implemented and merged (`83ac564` & `7efb043`).
+- [x] Release Gate v1.0.1 (`OPS-P2-01..04` & `FE-P2-01..03`) verified (**588/588 PASS**: `415` BE UnitTests `0W/0E`, `125` SQL IntegrationTests, `31` FE Vitest, `17` Isolated Playwright E2E across 7 specs, `0` prod NuGet CVEs, `0` npm vulnerabilities, `0` EF/SQL drifts, Landing JS `383.36 kB` with lazy SignalR).
+- [ ] Live external environment sign-off (GitHub Actions `docker-compose-smoke` run + Staging SMTP live credentials smoke runbook) before unlocking Phase 4 / v2.0.
