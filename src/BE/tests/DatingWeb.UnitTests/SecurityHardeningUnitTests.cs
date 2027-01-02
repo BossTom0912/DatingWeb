@@ -406,7 +406,7 @@ public class SecurityHardeningUnitTests
             await using var healthySp = healthyServices.BuildServiceProvider();
 
             var healthyChecker = new ReadinessHealthService(
-                healthySp.GetRequiredService<IServiceScopeFactory>(),
+                new DatabaseReadinessProbe(healthySp.GetRequiredService<IServiceScopeFactory>()),
                 Options.Create(new FileStorageOptions { LocalRootPath = tempStorageDir }),
                 Options.Create(new ReadinessHealthOptions { DatabaseTimeoutSeconds = 3 }),
                 env,
@@ -428,7 +428,7 @@ public class SecurityHardeningUnitTests
             await using var brokenSp = brokenDbServices.BuildServiceProvider();
 
             var brokenChecker = new ReadinessHealthService(
-                brokenSp.GetRequiredService<IServiceScopeFactory>(),
+                new DatabaseReadinessProbe(brokenSp.GetRequiredService<IServiceScopeFactory>()),
                 Options.Create(new FileStorageOptions { LocalRootPath = secretMissingPath }),
                 Options.Create(new ReadinessHealthOptions { DatabaseTimeoutSeconds = 2 }),
                 env,

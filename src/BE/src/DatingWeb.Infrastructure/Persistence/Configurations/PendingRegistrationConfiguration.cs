@@ -26,7 +26,8 @@ public sealed class PendingRegistrationConfiguration : IEntityTypeConfiguration<
         builder.Property(registration => registration.CodeHash).HasMaxLength(500).IsRequired();
         builder.Property(registration => registration.ExpiresAt).HasColumnType("datetime2");
         builder.Property(registration => registration.LastCodeSentAt).HasColumnType("datetime2");
-        builder.Property(registration => registration.CreatedAt).HasColumnType("datetime2");
+        builder.Property(registration => registration.FailedAttemptCount).HasDefaultValue(0);
+        builder.Property(registration => registration.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("SYSUTCDATETIME()");
 
         builder.HasIndex(registration => registration.NormalizedEmail)
             .IsUnique()

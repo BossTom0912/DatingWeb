@@ -35,12 +35,76 @@ jobs:
       - name: Run unit tests
         run: dotnet test src/BE/tests/DatingWeb.UnitTests/DatingWeb.UnitTests.csproj --configuration Release --no-build --verbosity normal
 
+      - name: NuGet vulnerability scan (solution + transitive)
+        run: |
+          echo "=== NuGet Vulnerability Scan (src/BE/DatingWeb.sln, transitive included) ==="
+          dotnet list src/BE/DatingWeb.sln package --vulnerable --include-transitive
+
+      - name: Fail on Critical/High NuGet CVEs in production & migrator projects
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          projects = [
+              "src/BE/src/DatingWeb.Domain/DatingWeb.Domain.csproj",
+              "src/BE/src/DatingWeb.Contracts/DatingWeb.Contracts.csproj",
+              "src/BE/src/DatingWeb.Application/DatingWeb.Application.csproj",
+              "src/BE/src/DatingWeb.Infrastructure/DatingWeb.Infrastructure.csproj",
+              "src/BE/src/DatingWeb.Api/DatingWeb.Api.csproj",
+              "src/BE/src/DatingWeb.Migrator/DatingWeb.Migrator.csproj",
+          ]
+          blocked_severities = {"critical", "high"}
+          findings = []
+
+          for project in projects:
+              proc = subprocess.run(
+                  ["dotnet", "list", project, "package", "--vulnerable", "--include-transitive", "--format", "json"],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if proc.returncode != 0:
+                  print(f"ERROR: dotnet list failed for {project} (exit {proc.returncode}): {proc.stderr}", file=sys.stderr)
+                  sys.exit(proc.returncode or 1)
+
+              report = json.loads(proc.stdout)
+              if report.get("problems"):
+                  print(f"ERROR: NuGet scan reported problems for {project}: {report['problems']}", file=sys.stderr)
+                  sys.exit(1)
+
+              for proj in report.get("projects") or []:
+                  if proj.get("problems"):
+                      print(f"ERROR: NuGet scan reported project problems for {project}: {proj['problems']}", file=sys.stderr)
+                      sys.exit(1)
+                  for fw in proj.get("frameworks") or []:
+                      fw_name = fw.get("framework", "unknown")
+                      for bucket in ("topLevelPackages", "transitivePackages"):
+                          for pkg in fw.get(bucket) or []:
+                              for vuln in pkg.get("vulnerabilities") or []:
+                                  sev = str(vuln.get("severity", "")).strip()
+                                  if sev.lower() in blocked_severities:
+                                      findings.append(
+                                          f"{project} [{fw_name}] ({bucket}): {pkg.get('id')} {pkg.get('resolvedVersion')} -> {sev} ({vuln.get('advisoryurl', 'n/a')})"
+                                      )
+
+          if findings:
+              print("ERROR: Critical/High NuGet vulnerabilities found in production/migrator projects:", file=sys.stderr)
+              for item in findings:
+                  print(f"  - {item}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"PASS: 0 Critical/High NuGet vulnerabilities across {len(projects)} production/migrator projects.")
+          PY
+
   backend-sql-integration:
     name: Backend SQL Integration Tests
     runs-on: ubuntu-latest
     services:
       sqlserver:
-        image: mcr.microsoft.com/mssql/server:2022-latest
+        image: mcr.microsoft.com/mssql/server:2022-CU23-ubuntu-22.04
         env:
           ACCEPT_EULA: "Y"
           # Ephemeral CI-only password for the isolated runner service container.
@@ -76,7 +140,7 @@ jobs:
         run: dotnet test src/BE/tests/DatingWeb.IntegrationTests/DatingWeb.IntegrationTests.csproj --configuration Release --no-build --verbosity normal
 
   frontend-verify:
-    name: Frontend Lint & Build
+    name: Frontend Lint, Unit Tests & Build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -98,6 +162,9 @@ jobs:
       - name: Type-check (lint)
         run: npm run lint
 
+      - name: Run frontend unit tests
+        run: npm run test:unit
+
       - name: Build production bundle
         run: npm run build
 
@@ -116,3 +183,191 @@ jobs:
 
       - name: Build frontend web image
         run: docker build --file src/FE/aura-of-intimacy/Dockerfile --build-arg VITE_API_BASE_URL="" --tag datingweb-web:ci src/FE/aura-of-intimacy
+
+  docker-compose-smoke:
+    name: Docker Compose Full-Stack Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate temporary CI-only .env
+        run: |
+          set -euo pipefail
+          SQL_SA_PW="CiSa!$(openssl rand -hex 12)A1"
+          SQL_APP_PW="CiApp!$(openssl rand -hex 12)B2"
+          JWT_KEY="$(openssl rand -hex 32)"
+          ADMIN_PW="CiAdm!$(openssl rand -hex 12)C3"
+
+          cat > .env <<EOF
+          SQL_SA_PASSWORD=${SQL_SA_PW}
+          SQL_DB_NAME=DatingWebDb
+          SQL_APP_USER=datingweb_app
+          SQL_APP_PASSWORD=${SQL_APP_PW}
+          JWT_SIGNING_KEY=${JWT_KEY}
+          JWT_ISSUER=DatingWeb
+          JWT_AUDIENCE=DatingWeb.Client
+          SMTP_HOST=
+          SMTP_PORT=587
+          SMTP_USE_SSL=true
+          SMTP_TIMEOUT_SECONDS=15
+          SMTP_USERNAME=
+          SMTP_PASSWORD=
+          SMTP_SENDER_EMAIL=
+          SMTP_SENDER_NAME="Aura of Intimacy"
+          ADMIN_BOOTSTRAP_ENABLED=true
+          ADMIN_BOOTSTRAP_EMAIL=ci-smoke-admin@example.invalid
+          ADMIN_BOOTSTRAP_USERNAME=ci_smoke_admin
+          ADMIN_BOOTSTRAP_PASSWORD=${ADMIN_PW}
+          ADMIN_BOOTSTRAP_DISPLAY_NAME="CI Smoke Admin"
+          CORS_ALLOWED_ORIGIN=http://localhost:8080
+          REVERSE_PROXY_FORWARD_LIMIT=1
+          REVERSE_PROXY_KNOWN_NETWORK=172.28.0.0/24
+          WEB_PORT=8080
+          EOF
+          chmod 600 .env
+
+      - name: Validate Docker Compose config
+        run: docker compose config -q
+
+      - name: Build and start full stack until healthy
+        run: |
+          set -euo pipefail
+          docker compose up -d --build --wait --wait-timeout 300 web
+
+          for svc in sqlserver api web; do
+            cid="$(docker compose ps -q "${svc}")"
+            [ -n "${cid}" ]
+            health="$(docker inspect -f '{{.State.Health.Status}}' "${cid}")"
+            echo "${svc} health=${health}"
+            [ "${health}" = "healthy" ]
+          done
+
+          for svc in migrator db-init; do
+            cid="$(docker compose ps -a -q "${svc}")"
+            [ -n "${cid}" ]
+            status="$(docker inspect -f '{{.State.Status}}' "${cid}")"
+            code="$(docker inspect -f '{{.State.ExitCode}}' "${cid}")"
+            echo "${svc} status=${status} exit_code=${code}"
+            [ "${status}" = "exited" ]
+            [ "${code}" = "0" ]
+          done
+
+      - name: Verify runtime security, endpoints, upload limits, SQL RBAC, and restart persistence
+        run: |
+          set -euo pipefail
+          set -a
+          source .env
+          set +a
+
+          # 1. Non-root runtime users and web listening port 8080
+          API_UID="$(docker compose exec -T api id -u | tr -d '\r\n')"
+          WEB_UID="$(docker compose exec -T web id -u | tr -d '\r\n')"
+          echo "api uid=${API_UID}, web uid=${WEB_UID}"
+          [ "${API_UID}" != "0" ]
+          [ "${WEB_UID}" != "0" ]
+          docker compose exec -T web sh -ec '
+            (ss -tln 2>/dev/null || netstat -tln 2>/dev/null || grep -E ":1F90 " /proc/net/tcp /proc/net/tcp6) | grep -qE "(:8080|:1F90)"
+            wget -q --spider http://127.0.0.1:8080/
+          '
+
+          # 2. Root SPA returns 200 with required HTTP security headers
+          ROOT_HEADERS="$(mktemp)"
+          ROOT_STATUS="$(curl -sS -D "${ROOT_HEADERS}" -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/)"
+          echo "GET / -> HTTP ${ROOT_STATUS}"
+          [ "${ROOT_STATUS}" = "200" ]
+          for hdr in X-Content-Type-Options X-Frame-Options Referrer-Policy Permissions-Policy Content-Security-Policy; do
+            grep -qi "^${hdr}:" "${ROOT_HEADERS}" || { echo "Missing security header: ${hdr}"; cat "${ROOT_HEADERS}"; exit 1; }
+          done
+          rm -f "${ROOT_HEADERS}"
+
+          # 3. Health endpoints return 200 with X-Correlation-Id
+          for path in /api/health /api/health/ready; do
+            HDR_FILE="$(mktemp)"
+            STATUS="$(curl -sS -D "${HDR_FILE}" -o /dev/null -w "%{http_code}" "http://127.0.0.1:8080${path}")"
+            echo "GET ${path} -> HTTP ${STATUS}"
+            [ "${STATUS}" = "200" ]
+            grep -qi '^X-Correlation-Id:' "${HDR_FILE}" || { echo "Missing X-Correlation-Id on ${path}"; cat "${HDR_FILE}"; exit 1; }
+            rm -f "${HDR_FILE}"
+          done
+
+          # 4. Swagger disabled in Production -> 404
+          SWAGGER_STATUS="$(curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/swagger/index.html)"
+          echo "GET /swagger/index.html -> HTTP ${SWAGGER_STATUS}"
+          [ "${SWAGGER_STATUS}" = "404" ]
+
+          # 5. Request body size boundaries: /api/auth/login > 2 MB -> 413, /api/files > 2 MB -> 201
+          LARGE_JSON="$(mktemp)"
+          python3 -c 'import sys; sys.stdout.write("{\"login\":\"a@b.com\",\"password\":\"" + ("x" * (3 * 1024 * 1024)) + "\"}")' > "${LARGE_JSON}"
+          LOGIN_413="$(curl -sS -o /dev/null -w "%{http_code}" -H "Content-Type: application/json" --data-binary "@${LARGE_JSON}" http://127.0.0.1:8080/api/auth/login)"
+          rm -f "${LARGE_JSON}"
+          echo "POST /api/auth/login (>2MB) -> HTTP ${LOGIN_413}"
+          [ "${LOGIN_413}" = "413" ]
+
+          LOGIN_RESP="$(mktemp)"
+          LOGIN_PAYLOAD="$(python3 -c 'import json, os; print(json.dumps({"login": os.environ["ADMIN_BOOTSTRAP_EMAIL"], "password": os.environ["ADMIN_BOOTSTRAP_PASSWORD"]}))')"
+          LOGIN_OK="$(curl -sS -o "${LOGIN_RESP}" -w "%{http_code}" -H "Content-Type: application/json" -d "${LOGIN_PAYLOAD}" http://127.0.0.1:8080/api/auth/login)"
+          echo "POST /api/auth/login (smoke admin) -> HTTP ${LOGIN_OK}"
+          [ "${LOGIN_OK}" = "200" ]
+          ACCESS_TOKEN="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["data"]["accessToken"])' "${LOGIN_RESP}")"
+          rm -f "${LOGIN_RESP}"
+          [ -n "${ACCESS_TOKEN}" ]
+
+          SMOKE_PNG="$(mktemp /tmp/smoke-XXXXXX.png)"
+          python3 -c 'import sys; sys.stdout.buffer.write(b"\x89PNG\r\n\x1a\n" + (b"\x00" * (3 * 1024 * 1024 - 8)))' > "${SMOKE_PNG}"
+          UPLOAD_RESP="$(mktemp)"
+          UPLOAD_STATUS="$(curl -sS -o "${UPLOAD_RESP}" -w "%{http_code}" -H "Authorization: Bearer ${ACCESS_TOKEN}" -F "purpose=SupportAttachment" -F "file=@${SMOKE_PNG};filename=smoke.png;type=image/png" http://127.0.0.1:8080/api/files)"
+          rm -f "${SMOKE_PNG}"
+          echo "POST /api/files (3MB PNG) -> HTTP ${UPLOAD_STATUS}"
+          [ "${UPLOAD_STATUS}" = "201" ]
+          UPLOADED_FILE_ID="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["data"]["id"])' "${UPLOAD_RESP}")"
+          rm -f "${UPLOAD_RESP}"
+          [ -n "${UPLOADED_FILE_ID}" ]
+
+          # 6. SQL Server login datingweb_app has NO DDL permission and ONLY DML permissions on schema app
+          docker compose exec -T \
+            -e CHECK_DB="${SQL_DB_NAME}" \
+            -e CHECK_USER="${SQL_APP_USER}" \
+            -e CHECK_PASS="${SQL_APP_PASSWORD}" \
+            sqlserver bash -euo pipefail -c '
+              if [ -x /opt/mssql-tools18/bin/sqlcmd ]; then
+                SQLCMD="/opt/mssql-tools18/bin/sqlcmd"; TLS="-C"
+              else
+                SQLCMD="/opt/mssql-tools/bin/sqlcmd"; TLS=""
+              fi
+              if "${SQLCMD}" -S localhost -U "${CHECK_USER}" -P "${CHECK_PASS}" -d "${CHECK_DB}" ${TLS} -b -Q "CREATE TABLE app.CiSmokeShouldFail (Id INT NOT NULL);" >/dev/null 2>&1; then
+                echo "ERROR: ${CHECK_USER} unexpectedly succeeded in CREATE TABLE" >&2
+                exit 1
+              fi
+              echo "Verified CREATE TABLE rejected for ${CHECK_USER}."
+              "${SQLCMD}" -S localhost -U "${CHECK_USER}" -P "${CHECK_PASS}" -d "${CHECK_DB}" ${TLS} -b -h -1 -W -Q "SET NOCOUNT ON; SELECT COUNT(*) FROM app.Users;" >/dev/null
+              PERMS="$("${SQLCMD}" -S localhost -U "${CHECK_USER}" -P "${CHECK_PASS}" -d "${CHECK_DB}" ${TLS} -b -h -1 -W -Q "SET NOCOUNT ON; SELECT permission_name FROM sys.fn_my_permissions('\''app'\'', '\''SCHEMA'\'') ORDER BY permission_name;" | tr -d " \t\r" | sed "/^$/d" | paste -sd "," -)"
+              echo "Schema app permissions for ${CHECK_USER}: ${PERMS}"
+              [ "${PERMS}" = "DELETE,INSERT,SELECT,UPDATE" ]
+            '
+
+          # 7. Restart api and verify persistent volumes + /api/health/ready
+          docker compose restart api
+          for _ in $(seq 1 30); do
+            API_CID="$(docker compose ps -q api)"
+            if [ "$(docker inspect -f '{{.State.Health.Status}}' "${API_CID}")" = "healthy" ]; then
+              break
+            fi
+            sleep 2
+          done
+          [ "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q api)")" = "healthy" ]
+
+          READY_AFTER_RESTART="$(curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/api/health/ready)"
+          echo "GET /api/health/ready (after api restart) -> HTTP ${READY_AFTER_RESTART}"
+          [ "${READY_AFTER_RESTART}" = "200" ]
+
+          docker compose exec -T api sh -c 'test -d /app/App_Data/DataProtectionKeys && test -w /app/App_Data/DataProtectionKeys && find /app/App_Data/Uploads -type f | grep -q .'
+          DOWNLOAD_AFTER_RESTART="$(curl -sS -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${ACCESS_TOKEN}" "http://127.0.0.1:8080/api/files/${UPLOADED_FILE_ID}/content")"
+          echo "GET /api/files/${UPLOADED_FILE_ID}/content (after api restart) -> HTTP ${DOWNLOAD_AFTER_RESTART}"
+          [ "${DOWNLOAD_AFTER_RESTART}" = "200" ]
+
+      - name: Cleanup Docker Compose stack and temporary .env
+        if: always()
+        run: |
+          docker compose down -v --remove-orphans || true
+          rm -f .env

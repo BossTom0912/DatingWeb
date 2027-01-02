@@ -136,6 +136,7 @@ services:
       EmailVerification__SmtpHost: "${SMTP_HOST:-}"
       EmailVerification__SmtpPort: "${SMTP_PORT:-587}"
       EmailVerification__UseSsl: "${SMTP_USE_SSL:-true}"
+      EmailVerification__SmtpTimeoutSeconds: "${SMTP_TIMEOUT_SECONDS:-15}"
       EmailVerification__SmtpUserName: "${SMTP_USERNAME:-}"
       EmailVerification__SmtpPassword: "${SMTP_PASSWORD:-}"
       EmailVerification__SenderEmail: "${SMTP_SENDER_EMAIL:-}"
