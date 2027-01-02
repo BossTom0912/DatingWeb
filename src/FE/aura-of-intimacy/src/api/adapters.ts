@@ -15,6 +15,29 @@ export const DEFAULT_USER_AVATAR_FALLBACK =
 export const DEFAULT_PARTNER_AVATAR_FALLBACK =
   'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?q=80&w=200&auto=format&fit=cover';
 
+const FRIENDLY_API_ERROR_MESSAGES: Record<string, string> = {
+  COUPLE_CONCURRENCY_CONFLICT:
+    '[COUPLE_CONCURRENCY_CONFLICT] Thông tin cặp đôi vừa được cập nhật ở nơi khác. Vui lòng tải lại dữ liệu mới nhất trước khi thử lại.',
+  DATE_PLAN_CONCURRENCY_CONFLICT:
+    '[DATE_PLAN_CONCURRENCY_CONFLICT] Kế hoạch hẹn hò vừa được thay đổi ở nơi khác. Vui lòng tải lại dữ liệu mới nhất trước khi lưu thay đổi.',
+  FOOD_ITEM_CONCURRENCY_CONFLICT:
+    '[FOOD_ITEM_CONCURRENCY_CONFLICT] Danh sách món ăn vừa được cập nhật ở nơi khác. Vui lòng tải lại dữ liệu mới nhất trước khi thử lại.',
+  MEMORY_CONCURRENCY_CONFLICT:
+    '[MEMORY_CONCURRENCY_CONFLICT] Kỷ niệm này vừa được chỉnh sửa ở nơi khác. Vui lòng tải lại dữ liệu mới nhất trước khi tiếp tục.',
+  FILE_CONCURRENCY_CONFLICT:
+    '[FILE_CONCURRENCY_CONFLICT] Tệp tin vừa bị thay đổi bởi thao tác khác. Vui lòng tải lại dữ liệu mới nhất rồi thử lại.',
+  INVITATION_ACCEPT_CONCURRENCY_CONFLICT:
+    '[INVITATION_ACCEPT_CONCURRENCY_CONFLICT] Lời mời ghép đôi vừa được xử lý hoặc thay đổi trạng thái. Vui lòng tải lại danh sách lời mời mới nhất.',
+  REPORT_CONCURRENCY_CONFLICT:
+    '[REPORT_CONCURRENCY_CONFLICT] Báo cáo vi phạm này vừa được xử lý ở nơi khác. Vui lòng tải lại dữ liệu mới nhất trước khi thao tác tiếp.',
+  SUPPORT_TICKET_CONCURRENCY_CONFLICT:
+    '[SUPPORT_TICKET_CONCURRENCY_CONFLICT] Phiếu hỗ trợ này vừa được cập nhật ở nơi khác. Vui lòng tải lại dữ liệu mới nhất trước khi thao tác tiếp.',
+  AUTH_PERMISSION_REQUIRED:
+    '[AUTH_PERMISSION_REQUIRED] Bạn không có quyền thực hiện thao tác hoặc tải tệp này. Vui lòng kiểm tra lại quyền tài khoản của bạn.',
+  REPORT_TARGET_NOT_FOUND:
+    '[REPORT_TARGET_NOT_FOUND] Không thể gửi báo cáo vì người dùng này không phải đối tác hiện tại, đối tác cũ hoặc người tham gia lời mời ghép đôi hợp lệ của bạn.',
+};
+
 export function formatApiErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiRequestError) {
     if (error.code === 'COMMON_RATE_LIMITED' || error.status === 429) {
@@ -73,6 +96,10 @@ export function formatApiErrorMessage(error: unknown, fallback: string): string 
         /current|saved|balance/i.test(error.message))
     ) {
       return `[${error.code}] Ngân sách / mục tiêu mới không thể thấp hơn số tiền đã tiết kiệm trong Heo Đất.`;
+    }
+    const mappedMessage = FRIENDLY_API_ERROR_MESSAGES[error.code];
+    if (mappedMessage) {
+      return mappedMessage;
     }
     return `[${error.code}] ${error.message}`;
   }

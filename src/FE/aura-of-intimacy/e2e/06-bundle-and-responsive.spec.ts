@@ -1,5 +1,6 @@
 import { expect, Page, test } from '@playwright/test';
 import {
+  enterGuestDemoMode,
   enterUserDashboard,
   gotoLanding,
   loginViaUi,
@@ -8,7 +9,11 @@ import {
 } from './helpers/auth';
 import { acquireTestAccount } from './helpers/seed';
 
-async function assertZeroHorizontalOverflow(page: Page, label: string): Promise<void> {
+async function assertZeroHorizontalOverflow(
+  page: Page,
+  label: string,
+  tolerancePx = 0,
+): Promise<void> {
   // Let layout/transitions settle briefly before measuring scrollWidth vs clientWidth
   await page.waitForTimeout(150);
   const metrics = await page.evaluate(() => ({
@@ -21,12 +26,76 @@ async function assertZeroHorizontalOverflow(page: Page, label: string): Promise<
 
   expect(
     metrics.docScrollWidth,
-    `Horizontal overflow on ${label} (documentElement: ${metrics.docScrollWidth}px > ${metrics.docClientWidth}px)`,
-  ).toBeLessThanOrEqual(metrics.docClientWidth);
+    `Horizontal overflow on ${label} (documentElement: ${metrics.docScrollWidth}px > ${metrics.docClientWidth + tolerancePx}px)`,
+  ).toBeLessThanOrEqual(metrics.docClientWidth + tolerancePx);
   expect(
     metrics.bodyScrollWidth,
-    `Horizontal overflow on ${label} (body: ${metrics.bodyScrollWidth}px > ${metrics.bodyClientWidth}px)`,
-  ).toBeLessThanOrEqual(metrics.bodyClientWidth);
+    `Horizontal overflow on ${label} (body: ${metrics.bodyScrollWidth}px > ${metrics.bodyClientWidth + tolerancePx}px)`,
+  ).toBeLessThanOrEqual(metrics.bodyClientWidth + tolerancePx);
+}
+
+async function assertBottomNavDoesNotObscureContent(
+  page: Page,
+  label: string,
+  options?: { requireInteractiveControls?: boolean },
+): Promise<void> {
+  const bottomNav = page.locator('nav.fixed.bottom-0');
+  await expect(bottomNav).toBeVisible();
+
+  const layoutCheck = await page.evaluate(() => {
+    const nav = document.querySelector('nav.fixed.bottom-0');
+    const scroller = document.querySelector('main div.overflow-y-auto');
+    if (!nav || !scroller) {
+      return {
+        ok: false,
+        reason: 'Missing bottom nav or scroll container',
+        interactiveCount: 0,
+        lowestBottom: 0,
+        navTop: 0,
+        lowestLabel: '',
+      };
+    }
+
+    scroller.scrollTop = scroller.scrollHeight;
+    const navRect = nav.getBoundingClientRect();
+    const interactiveSelectors = 'button:not([disabled]), a[href], input:not([type="hidden"]), select, textarea';
+    const elements = Array.from(scroller.querySelectorAll<HTMLElement>(interactiveSelectors));
+
+    let interactiveCount = 0;
+    let lowestBottom = 0;
+    let lowestLabel = '';
+    for (const el of elements) {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      interactiveCount += 1;
+      if (rect.bottom > lowestBottom) {
+        lowestBottom = rect.bottom;
+        lowestLabel = (el.textContent || el.getAttribute('aria-label') || el.tagName).trim().slice(0, 40);
+      }
+    }
+
+    return {
+      ok: lowestBottom <= navRect.top + 1,
+      interactiveCount,
+      lowestBottom: Math.round(lowestBottom),
+      navTop: Math.round(navRect.top),
+      lowestLabel,
+    };
+  });
+
+  if (options?.requireInteractiveControls) {
+    expect(
+      layoutCheck.interactiveCount,
+      `Expected interactive controls inside scroll container on ${label}, found 0`,
+    ).toBeGreaterThan(0);
+  }
+
+  expect(
+    layoutCheck.ok,
+    `Bottom nav obscured interactive element "${layoutCheck.lowestLabel}" on ${label} (lowestBottom=${layoutCheck.lowestBottom}px > navTop=${layoutCheck.navTop}px)`,
+  ).toBe(true);
 }
 
 test.describe('06 - Bundle Isolation & Responsive Viewports', () => {
@@ -186,5 +255,164 @@ test.describe('06 - Bundle Isolation & Responsive Viewports', () => {
       await desktopContext.close();
       await user.cleanup();
     }
+  });
+
+  test('Tablet (768x1024) viewport has zero horizontal overflow and bottom nav does not obscure interactive elements', async ({
+    browser,
+  }) => {
+    const user = await acquireTestAccount('USER');
+    const tabletContext = await browser.newContext({ viewport: { width: 768, height: 1024 } });
+    const tabletPage = await tabletContext.newPage();
+    const pageErrors: string[] = [];
+    tabletPage.on('pageerror', (err) => pageErrors.push(err.message));
+
+    try {
+      await gotoLanding(tabletPage);
+      await assertZeroHorizontalOverflow(tabletPage, 'Tablet Landing (Connect)', 1);
+
+      // Exercise Guest Demo tabs at 768x1024 so Dashboard/Map/Food/Plan/Piggy render full interactive controls
+      await enterGuestDemoMode(tabletPage);
+      await expect(tabletPage.getByRole('heading', { name: /Xin chào,/i })).toBeVisible({ timeout: 15_000 });
+      const demoBottomNav = tabletPage.locator('nav.fixed.bottom-0');
+      await expect(demoBottomNav).toBeVisible({ timeout: 15_000 });
+      await expect(tabletPage.locator('#app-sidebar')).toBeHidden();
+      await assertZeroHorizontalOverflow(tabletPage, 'Tablet Guest Demo Dashboard', 1);
+      await assertBottomNavDoesNotObscureContent(tabletPage, 'Tablet Guest Demo Dashboard', {
+        requireInteractiveControls: true,
+      });
+
+      const demoTabs: Array<{ label: 'Map' | 'Food' | 'Plan' | 'Piggy'; heading: RegExp | string }> = [
+        { label: 'Map', heading: 'Bản đồ Kỷ niệm' },
+        { label: 'Food', heading: 'Vòng Quay Ẩm Thực' },
+        { label: 'Plan', heading: 'Kế Hoạch Hẹn Hò' },
+        { label: 'Piggy', heading: /Heo Đất Chung \(Demo\)/i },
+      ];
+      for (const tab of demoTabs) {
+        await demoBottomNav.getByRole('button', { name: tab.label, exact: true }).click();
+        await expect(
+          tabletPage.getByRole('heading', {
+            name: tab.heading,
+            ...(typeof tab.heading === 'string' ? { exact: true } : {}),
+          }),
+        ).toBeVisible({ timeout: 15_000 });
+        await assertZeroHorizontalOverflow(tabletPage, `Tablet Guest Demo ${tab.label}`, 1);
+        await assertBottomNavDoesNotObscureContent(tabletPage, `Tablet Guest Demo ${tab.label}`, {
+          requireInteractiveControls: true,
+        });
+      }
+
+      // Return from Guest Demo to Landing via mobile drawer
+      await tabletPage.locator('header button').first().click();
+      await tabletPage.getByRole('button', { name: 'Quay lại Trang ghép' }).click();
+      await expect(tabletPage.getByRole('button', { name: 'Đăng Nhập', exact: true })).toBeVisible({
+        timeout: 15_000,
+      });
+
+      await tabletPage.getByRole('button', { name: 'Đăng Nhập', exact: true }).click();
+      await assertZeroHorizontalOverflow(tabletPage, 'Tablet Landing (Login)', 1);
+
+      await tabletPage.getByRole('button', { name: 'Đăng Ký', exact: true }).click();
+      await assertZeroHorizontalOverflow(tabletPage, 'Tablet Landing (Register)', 1);
+
+      await loginViaUi(tabletPage, user.login, user.password);
+
+      const pairedBtn = tabletPage.getByRole('button', { name: /Vào Dashboard của Chúng Mình/i });
+      const soloBtn = tabletPage.getByRole('button', { name: /Tiến vào Dashboard \(Chờ ghép đôi\)/i });
+      await Promise.race([
+        pairedBtn.waitFor({ state: 'visible', timeout: 15_000 }).catch(() => undefined),
+        soloBtn.waitFor({ state: 'visible', timeout: 15_000 }).catch(() => undefined),
+      ]);
+      if (await pairedBtn.isVisible()) {
+        await pairedBtn.click();
+      } else {
+        await soloBtn.click();
+      }
+
+      const bottomNav = tabletPage.locator('nav.fixed.bottom-0');
+      await expect(bottomNav).toBeVisible({ timeout: 15_000 });
+      await expect(tabletPage.getByRole('heading', { name: /Xin chào,/i })).toBeVisible({ timeout: 15_000 });
+      await expect(tabletPage.locator('#app-sidebar')).toBeHidden();
+      await assertZeroHorizontalOverflow(tabletPage, 'Tablet Dashboard', 1);
+      await assertBottomNavDoesNotObscureContent(tabletPage, 'Tablet Dashboard', {
+        requireInteractiveControls: true,
+      });
+
+      for (const tabLabel of ['Map', 'Food', 'Plan', 'Piggy'] as const) {
+        await bottomNav.getByRole('button', { name: tabLabel, exact: true }).click();
+        await assertZeroHorizontalOverflow(tabletPage, `Tablet ${tabLabel}`, 1);
+        await assertBottomNavDoesNotObscureContent(tabletPage, `Tablet ${tabLabel}`);
+      }
+
+      // Open drawer -> Support & Profile
+      await tabletPage.locator('header button').first().click();
+      await tabletPage.getByRole('button', { name: 'Hỗ trợ & Báo cáo' }).click();
+      await expect(tabletPage.getByRole('heading', { name: 'Hỗ trợ & Báo cáo' })).toBeVisible({
+        timeout: 15_000,
+      });
+      await assertZeroHorizontalOverflow(tabletPage, 'Tablet Support', 1);
+      await assertBottomNavDoesNotObscureContent(tabletPage, 'Tablet Support', {
+        requireInteractiveControls: true,
+      });
+
+      await tabletPage.locator('header button').first().click();
+      await tabletPage.getByRole('button', { name: 'Chỉnh sửa hồ sơ cá nhân' }).click();
+      await expect(tabletPage.getByRole('heading', { name: 'Hồ sơ cá nhân' })).toBeVisible({
+        timeout: 15_000,
+      });
+      await assertZeroHorizontalOverflow(tabletPage, 'Tablet Profile', 1);
+      await assertBottomNavDoesNotObscureContent(tabletPage, 'Tablet Profile', {
+        requireInteractiveControls: true,
+      });
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await tabletContext.close();
+      await user.cleanup();
+    }
+  });
+
+  test('Guest Demo and Landing never load vendor-signalr eagerly', async ({
+    page,
+  }) => {
+    const requestedUrls: string[] = [];
+    const pageErrors: string[] = [];
+
+    page.on('request', (req) => requestedUrls.push(req.url()));
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await gotoLanding(page);
+    await expect(page.getByRole('button', { name: /Vào thử Dashboard \(Chế độ xem\)/i })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    await enterGuestDemoMode(page);
+    await openUserNavTab(page, 'map');
+    await expect(page.getByRole('heading', { name: 'Bản đồ Kỷ niệm' })).toBeVisible({ timeout: 15_000 });
+    await openUserNavTab(page, 'food');
+    await expect(page.getByRole('heading', { name: 'Vòng Quay Ẩm Thực' })).toBeVisible({ timeout: 15_000 });
+    await openUserNavTab(page, 'planner');
+    await expect(page.getByRole('heading', { name: 'Kế Hoạch Hẹn Hò', exact: true })).toBeVisible({
+      timeout: 15_000,
+    });
+    await openUserNavTab(page, 'piggy');
+    await expect(page.getByRole('heading', { name: /Heo Đất Chung \(Demo\)/i })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    const perfResourceUrls = await page.evaluate(() =>
+      performance.getEntriesByType('resource').map((entry) => entry.name),
+    );
+    const allUrls = Array.from(new Set([...requestedUrls, ...perfResourceUrls]));
+
+    const loadedGuestChunks = allUrls.filter((u) =>
+      /(LandingScreen|DashboardScreen|MemoryMapScreen|FoodRouletteScreen|PiggyBankScreen)/i.test(u),
+    );
+    expect(loadedGuestChunks.length).toBeGreaterThan(0);
+
+    const signalrRequests = allUrls.filter((u) =>
+      /(vendor-signalr|@microsoft_signalr|@microsoft\/signalr)/i.test(u),
+    );
+    expect(signalrRequests, `Unexpected SignalR requests in Guest Demo/Landing: ${signalrRequests.join(', ')}`).toEqual([]);
+    expect(pageErrors).toEqual([]);
   });
 });

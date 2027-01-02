@@ -197,7 +197,8 @@ export default function ManagerSupportTicketsView({
 
   const handleSelectTicket = (nextId: string) => {
     if (nextId === selectedId) return;
-    if (replyText.trim() && !window.confirm('Bạn đang có nội dung trả lời chưa gửi. Bỏ nháp và chuyển ticket?')) {
+    const hasDraft = Boolean(replyText.trim() || attId);
+    if (hasDraft && !window.confirm('Bạn đang có nội dung trả lời chưa gửi. Bỏ nháp và chuyển ticket?')) {
       return;
     }
     setReplyText('');
@@ -301,6 +302,22 @@ export default function ManagerSupportTicketsView({
     }
   };
 
+  const resetSelectionOnFilterChange = () => {
+    setPageNumber(1);
+    const hasDraft = Boolean(replyText.trim() || attId);
+    if (!hasDraft) {
+      setSelectedId(null);
+      setDetail(null);
+      setAttId(null);
+      setAttName(null);
+      setNotice(null);
+    } else {
+      detailAbortRef.current?.abort();
+      loadSeqRef.current += 1;
+      setIsLoadingDetail(false);
+    }
+  };
+
   return (
     <div className="space-y-4 h-full flex flex-col">
       {/* Filters */}
@@ -323,13 +340,7 @@ export default function ManagerSupportTicketsView({
             value={statusFilter}
             onChange={(e) => {
               setStatusFilter(e.target.value);
-              setPageNumber(1);
-              if (!replyText.trim()) {
-                setSelectedId(null);
-              } else {
-                detailAbortRef.current?.abort();
-                loadSeqRef.current += 1;
-              }
+              resetSelectionOnFilterChange();
             }}
             className="text-xs rounded-lg border border-[#e7e2df] bg-white px-2.5 py-1.5 outline-none"
           >
@@ -343,13 +354,7 @@ export default function ManagerSupportTicketsView({
             value={priorityFilter}
             onChange={(e) => {
               setPriorityFilter(e.target.value);
-              setPageNumber(1);
-              if (!replyText.trim()) {
-                setSelectedId(null);
-              } else {
-                detailAbortRef.current?.abort();
-                loadSeqRef.current += 1;
-              }
+              resetSelectionOnFilterChange();
             }}
             className="text-xs rounded-lg border border-[#e7e2df] bg-white px-2.5 py-1.5 outline-none"
           >
@@ -362,13 +367,7 @@ export default function ManagerSupportTicketsView({
             value={assignmentFilter}
             onChange={(e) => {
               setAssignmentFilter(e.target.value as 'all' | 'mine' | 'unassigned');
-              setPageNumber(1);
-              if (!replyText.trim()) {
-                setSelectedId(null);
-              } else {
-                detailAbortRef.current?.abort();
-                loadSeqRef.current += 1;
-              }
+              resetSelectionOnFilterChange();
             }}
             className="text-xs rounded-lg border border-[#e7e2df] bg-white px-2.5 py-1.5 outline-none"
           >
