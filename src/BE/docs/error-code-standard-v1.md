@@ -8,12 +8,14 @@
 
 > **Cập nhật Baseline G00 (23/11/2026 - Remediation G00-R2):** Đồng bộ mã trạng thái HTTP thực tế của source code hiện hữu (R2-08: locked user 401, invite self 409, email delivery failure 503). Bỏ đề xuất ProblemDetails (R2-12) và khẳng định envelope `ApiResponse<T>` / `ApiError` là chuẩn mực Phase 1/2. Đồng bộ các mã lỗi chuyên biệt cho Date Plan (R2-10) và File (R2-05).
 
+> **Cập nhật Release Gate v1.0.1 (02/01/2027):** Đồng bộ đầy đủ 5 mã `*_CONCURRENCY_CONFLICT` mới tách riêng theo aggregate (`COUPLE_CONCURRENCY_CONFLICT`, `DATE_PLAN_CONCURRENCY_CONFLICT`, `FOOD_ITEM_CONCURRENCY_CONFLICT`, `MEMORY_CONCURRENCY_CONFLICT`, `FILE_CONCURRENCY_CONFLICT`), các mã luồng Forgot/Reset/Change Password (`AUTH_PASSWORD_RESET_*`, `AUTH_CURRENT_PASSWORD_INVALID`, `AUTH_NEW_PASSWORD_SAME_AS_CURRENT`), giới hạn mật khẩu `PasswordMaxLength = 128`, rate limit `couple-invitations` (`10 req / 3600s` -> `429 COMMON_RATE_LIMITED` + `Retry-After`), purpose-level RBAC trên `POST /api/files` (`403 AUTH_PERMISSION_REQUIRED`), và BOLA guard `Report.User` (`404 REPORT_TARGET_NOT_FOUND`). Toàn bộ đã được FE `adapters.ts` ánh xạ và kiểm chứng (588 / 588 tests PASS).
+>
 > **Cập nhật Phase 3 (06/12/2026):** Đồng bộ toàn bộ 26 mã lỗi Phase 3 đã triển khai trong `ErrorCodes.cs` cho User Reports (`REPORT_*`), Support Tickets (`SUPPORT_TICKET_*`), Manager Content Templates (`TEMPLATE_*`, `MILESTONE_TEMPLATE_*`) và Admin Governance (`ADMIN_*`).
 
-Created date: 2026-07-12  
-Last updated: 2026-12-06  
-Owner: Tom / Codex / Gemini  
-Status: Implemented & Verified (Phase 1–3)
+Created date: 2026-07-12
+Last updated: 2027-01-02
+Owner: Tom / Codex / Antigravity
+Status: Implemented & Verified (v1.0.1 Release Gate Complete)
 
 ---
 
@@ -145,11 +147,12 @@ Do not expose internal exception names, SQL errors, stack traces, provider secre
 | `COMMON_FORBIDDEN` | 403 | User has no functional permission. |
 | `COMMON_CONFLICT` | 409 | Generic state conflict. |
 | `COMMON_IDEMPOTENCY_KEY_REUSE_PAYLOAD_MISMATCH` | 409 | Idempotency key reused with different request payload (D07). |
-| `COMMON_RATE_LIMITED` | 429 | Too many requests. |
+| `COMMON_RATE_LIMITED` | 429 | Too many requests across 5 policies (`auth-login` `10/60s`, `auth-otp` `5/60s`, `aura-lookup` `15/60s`, `file-upload` `20/60s`, `couple-invitations` `10/3600s`) with `Retry-After` header & `details.retryAfterSeconds`. |
+| `COMMON_SERVICE_UNAVAILABLE` | 503 | Service or dependency is temporarily unavailable. |
 | `VALIDATION_REQUIRED` | 400 | Required field missing. |
 | `VALIDATION_INVALID_FORMAT` | 400 | Invalid format. |
-| `VALIDATION_MAX_LENGTH` | 400 | Text exceeds max length. |
-| `VALIDATION_MIN_LENGTH` | 400 | Text below min length. |
+| `VALIDATION_MAX_LENGTH` | 400 | Text exceeds max length (bao gồm `PasswordMaxLength = 128` ở Register/Reset/Change Password). |
+| `VALIDATION_MIN_LENGTH` | 400 | Text below min length (bao gồm `PasswordMinLength = 8`). |
 | `VALIDATION_OUT_OF_RANGE` | 400 | Numeric/date value out of range. |
 
 ---
@@ -158,7 +161,7 @@ Do not expose internal exception names, SQL errors, stack traces, provider secre
 
 | Code | HTTP | Meaning |
 |---|---:|---|
-| `AUTH_INVALID_CREDENTIALS` | 401 | Email/username or password is incorrect. |
+| `AUTH_INVALID_CREDENTIALS` | 401 | Email/username or password is incorrect (cũng fast-fail `401` trước khi hash PBKDF2 nếu `password.Length > 128` trên `/api/auth/login`). |
 | `AUTH_USER_LOCKED` | 401 | User account is locked (R2-08: wire implementation trả 401). |
 | `AUTH_USER_DELETED` | 401 | User account is deleted. |
 | `AUTH_EMAIL_NOT_CONFIRMED` | 403 | Email verification is required before signing in. |
@@ -167,16 +170,22 @@ Do not expose internal exception names, SQL errors, stack traces, provider secre
 | `AUTH_EMAIL_OTP_TOO_MANY_ATTEMPTS` | 401 | Too many invalid OTP attempts; code invalidated. |
 | `AUTH_EMAIL_OTP_RESEND_TOO_SOON` | 409 | Resend verification code is in 60s cooldown. |
 | `AUTH_EMAIL_SMTP_NOT_CONFIGURED` | 503 | SMTP service is not properly configured (host/username/password/sender missing, AuthService.cs:628-644). |
-| `AUTH_EMAIL_DELIVERY_UNAVAILABLE` | 503 | Email dispatcher failed to deliver verification email (AuthService.cs:171, 374: wire code trả 503). |
+| `AUTH_EMAIL_DELIVERY_UNAVAILABLE` | 503 | Email dispatcher failed to deliver verification/reset email (AuthService.cs:171, 374: wire code trả 503). |
+| `AUTH_PASSWORD_RESET_CODE_INVALID` | 400 | Password reset OTP code is invalid or no matching pending reset exists (anti-enumeration; `AuthService.cs` returns `ValidationError` → HTTP `400`). |
+| `AUTH_PASSWORD_RESET_CODE_EXPIRED` | 400 | Password reset OTP code has expired (`AuthService.cs` returns `ValidationError` → HTTP `400`). |
+| `AUTH_PASSWORD_RESET_TOO_MANY_ATTEMPTS` | 400 | Too many invalid password reset OTP attempts; token invalidated (`AuthService.cs` returns `ValidationError` → HTTP `400`). |
+| `AUTH_PASSWORD_RESET_RESEND_TOO_SOON` | 409 | Reserved constant in `ErrorCodes.cs:42` for password reset cooldown (actual `POST /api/auth/forgot-password` returns silent anti-enumeration `200 OK` during cooldown without dispatching another email). |
+| `AUTH_CURRENT_PASSWORD_INVALID` | 400 | Current password is incorrect (or exceeds `PasswordMaxLength = 128`) on `POST /api/auth/change-password`. |
+| `AUTH_NEW_PASSWORD_SAME_AS_CURRENT` | 400 | New password must differ from current password on `POST /api/auth/change-password`. |
 | `AUTH_ACCESS_TOKEN_MISSING` | 401 | Access token is missing. |
 | `AUTH_ACCESS_TOKEN_INVALID` | 401 | Access token is invalid. |
 | `AUTH_ACCESS_TOKEN_EXPIRED` | 401 | Access token expired. |
 | `AUTH_REFRESH_TOKEN_INVALID` | 401 | Refresh token is invalid. |
 | `AUTH_REFRESH_TOKEN_EXPIRED` | 401 | Refresh token expired. |
-| `AUTH_REFRESH_TOKEN_REUSED` | 409 | Revoked refresh token was reused; security stamp revoked. |
+| `AUTH_REFRESH_TOKEN_REUSED` | 409 | Revoked refresh token was reused; `SecurityStamp` rotated, all refresh tokens revoked, and SignalR `SessionRevoked` emitted. |
 | `AUTH_REFRESH_TOKEN_REVOKED` | 401 | Refresh token was revoked. |
 | `AUTH_ROLE_REQUIRED` | 403 | Required role missing. |
-| `AUTH_PERMISSION_REQUIRED` | 403 | Required permission missing (trả về khi thiếu claim permission theo policy per AuthorizationExtensions.cs:58-64). |
+| `AUTH_PERMISSION_REQUIRED` | 403 | Required permission missing (bao gồm policy endpoint như `CanUseUserApp` trên `DashboardController` và purpose-level RBAC trên `POST /api/files`: `Avatar`→`CanManageOwnProfile`, `MemoryImage`→`CanManageOwnMemories`, `DatePlanCover`→`CanManageOwnDatePlans`, `CoupleHeroBackground`→`CanManageOwnCouple`, `SupportAttachment`→`CanCreateSupportTicket`/`CanManageSupportTickets`). |
 
 ---
 
@@ -217,6 +226,7 @@ Do not expose internal exception names, SQL errors, stack traces, provider secre
 | `COUPLE_DISCONNECTION_REQUEST_NOT_UNDER_ADMIN_REVIEW` | 409 | The request is not awaiting an Admin decision. |
 | `COUPLE_DISCONNECTION_WITHDRAW_NOT_ALLOWED` | 409 | Only unresolved requests (PendingPartnerApproval, PartnerRejected, PendingAdminReview) can be withdrawn (D01). |
 | `COUPLE_DISCONNECTION_COOLDOWN_ACTIVE` | 409 | Disconnection request is within 7-day cooldown period after Admin rejection (D01). |
+| `COUPLE_CONCURRENCY_CONFLICT` | 409 | Couple or disconnection request state was modified concurrently (`RowVersion` / optimistic concurrency, added in v1.0.1). |
 | `COUPLE_CANNOT_INVITE_SELF` | 409 | User cannot invite their own Aura ID (R2-08: wire implementation trả 409). |
 | `INVITATION_NOT_FOUND` | 404 | Invitation not found or not visible. |
 | `INVITATION_ALREADY_PENDING` | 409 | Pending invitation already exists. |
@@ -240,6 +250,7 @@ Do not expose internal exception names, SQL errors, stack traces, provider secre
 | `MEMORY_COORDINATE_INVALID` | 400 / 422 | Latitude and Longitude must both be provided or both be null (D03/F11). |
 | `MEMORY_PUBLIC_SHARING_NOT_ALLOWED` | 422 | Public memory sharing is not permitted in Phase 2. |
 | `MEMORY_COUPLE_READONLY` | 409 | Couple is disconnected, memory is read-only (D02). |
+| `MEMORY_CONCURRENCY_CONFLICT` | 409 | Memory record was modified concurrently (`RowVersion` / optimistic concurrency, added in v1.0.1). |
 
 ---
 
@@ -251,6 +262,9 @@ Do not expose internal exception names, SQL errors, stack traces, provider secre
 | `FOOD_ITEM_DUPLICATE_NAME` | 409 | Food item name already exists for this couple (D04). |
 | `FOOD_ROULETTE_EMPTY` | 409 | No active food item available to spin (D04). |
 | `FOOD_COUPLE_READONLY` | 409 | Couple is disconnected, food data is read-only (D02). |
+| `FOOD_CATEGORY_NOT_FOUND` | 404 / 422 | Food category not found (`404` on `ValidateActiveCategoryAsync` / `ManagerContentService`; `422 UnprocessableEntity` when updating an item with a missing retained category). |
+| `FOOD_CATEGORY_INACTIVE` | 422 | Food category is inactive and cannot be assigned (`FoodService.cs` returns `UnprocessableEntity` → HTTP `422`). |
+| `FOOD_ITEM_CONCURRENCY_CONFLICT` | 409 | Food item was modified concurrently (`RowVersion` / optimistic concurrency, added in v1.0.1). |
 
 ---
 
@@ -269,6 +283,7 @@ Do not expose internal exception names, SQL errors, stack traces, provider secre
 | `DATE_PLAN_DIARY_NOTE_READONLY` | 409 | Diary note cannot be modified after couple disconnect or plan archive. |
 | `DATE_PLAN_COUPLE_READONLY` | 409 | Couple is disconnected, date plan is read-only (D02). |
 | `DATE_PLAN_BUDGET_BELOW_PIGGY_CURRENT_AMOUNT` | 409 | Cannot lower date plan budget below the linked Piggy Bank goal's current accumulated balance. |
+| `DATE_PLAN_CONCURRENCY_CONFLICT` | 409 | Date plan was modified concurrently (`RowVersion` / optimistic concurrency, added in v1.0.1). |
 
 ---
 
@@ -304,7 +319,11 @@ Do not expose internal exception names, SQL errors, stack traces, provider secre
 | `FILE_OWNER_REQUIRED` | 400 | File must be owned by user. |
 | `FILE_ATTACH_INVALID_PROVENANCE` | 400 / 422 | Attempting to attach file belonging to another user, another couple, or invalid provenance (R2-01). |
 | `FILE_NOT_FOUND` | 404 | File not found OR caller does not have visibility (R2-05: unattached file of another user, private memory image of another user; returns 404 to avoid leaking ID). |
+| `FILE_ACCESS_DENIED` | 403 | Caller does not have permission to access the file (purpose-level upload permission denials return `403 AUTH_PERMISSION_REQUIRED`). |
+| `FILE_INVALID_FORMAT` | 400 | File format or magic-byte signature is invalid. |
+| `FILE_SIZE_EXCEEDED` | 400 | File exceeds configured size constraint. |
 | `FILE_STORAGE_FAILED` | 500 | Storage provider failed. |
+| `FILE_CONCURRENCY_CONFLICT` | 409 | File metadata was modified concurrently (`RowVersion` / optimistic concurrency, added in v1.0.1). |
 
 ---
 
@@ -322,7 +341,7 @@ Do not expose internal exception names, SQL errors, stack traces, provider secre
 | Code | HTTP | Meaning |
 |---|---:|---|
 | `REPORT_NOT_FOUND` | 404 | Report not found or not owned by caller (`/api/reports/my/{id}`). |
-| `REPORT_TARGET_NOT_FOUND` | 404 | Reported target does not exist, is deleted, or is invisible to reporter (BOLA 404 on foreign couple / partner `Private` content). |
+| `REPORT_TARGET_NOT_FOUND` | 404 | Reported target does not exist, is deleted, or is invisible to reporter (BOLA 404 on foreign couple / partner `Private` content; từ v1.0.1 cũng áp dụng cho `TargetType = User` nếu không phải đối tác hiện tại/cũ hoặc người có lịch sử lời mời kết đôi). |
 | `REPORT_DUPLICATE_OPEN` | 409 | Reporter already has an open (`Pending`/`Reviewing`) report for the same target. |
 | `REPORT_INVALID_STATUS_TRANSITION` | 409 | Report status transition is not allowed. |
 | `REPORT_CONCURRENCY_CONFLICT` | 409 | Report `RowVersion` mismatch under concurrent staff update. |

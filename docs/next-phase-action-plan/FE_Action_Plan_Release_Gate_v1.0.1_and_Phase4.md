@@ -1,5 +1,9 @@
 # DatingWeb — Kế Hoạch Release Gate v1.0.1 (Đợt 3) & Lộ Trình Phase 4 / v2.0 (Đợt 4) — AGENT FE
 
+> **TRẠNG THÁI**: **ĐỢT 3 (Release Gate v1.0.1 — `FE-P2-01..03` & `OPS-P2-01..04`) ĐÃ HOÀN TẤT 100% & ĐẠT KIỂM CHỨNG ĐỘC LẬP** trên baseline `main @ c4f4f9d` (**588 / 588 tests PASS**: **415/415** BE UnitTests, **125/125** SQL Server IntegrationTests, **31/31** FE Vitest UnitTests trên 6 files, **17/17** Isolated Playwright E2E trên 7 specs `0` skipped / `0` orphan DBs; **`0` npm vulnerabilities** với `vite@6.4.6`; Landing JS giảm còn **`383.36 kB`** nhờ lazy `vendor-signalr` `63.82 kB`; `3` local SVGs / `0` Google CDN URLs; `0` Critical/High prod NuGet CVEs).
+>
+> **ĐỢT 4 (Phase 4 / v2.0 — `C4-FE-01` & `C4-FE-02`)**: **CHƯA BẮT ĐẦU** (chờ merge Release Gate v1.0.1 vào `main` và xác nhận live CI Compose smoke + Staging SMTP).
+
 > **Dành riêng cho**: **Agent Frontend (`src/FE/aura-of-intimacy`)**  
 > **Ngày lập**: 2027-01-02 (`Asia/Ho_Chi_Minh`)  
 > **Baseline**: Nhánh `main` @ commit `7efb043` (đã merge `fix/hotfix-v1.0.1-be-ops` @ `83ac564` và `fix/hotfix-v1.0.1-fe` @ `7efb043`)  
@@ -101,7 +105,7 @@ Agent FE cần nắm chính xác các cập nhật hợp đồng từ Backend sa
   5. **Hardening `createConfetti`** (`src/components/FoodRouletteScreen.tsx:416-445`): thêm `el.style.pointerEvents = 'none'`, bỏ qua nếu `prefers-reduced-motion: reduce`, và lưu danh sách timeout/DOM nodes vào ref để cleanup sạch khi component unmount.
   6. **Bỏ hardcode `index === 1`** (`src/components/DatePlannerScreen.tsx:1010, 1615, 1642`): thay logic giả định hoạt động thứ 2 luôn là bước ăn uống/đang chọn bằng trạng thái/dữ liệu ngữ nghĩa thực của activity.
   7. **Rà soát `formatDateOnlyDisplay`** (`src/components/DashboardScreen.tsx:393`, `src/utils/dateTime.ts:19`): đảm bảo hiển thị ổn định cả khi `relationshipStartDate` rỗng/chưa ghép hoặc ở định dạng ISO/YYYY-MM-DD.
-  8. **Nạp danh sách Role filter động** (`src/components/admin/AdminUsersView.tsx:289`): lấy danh sách role từ `adminApi.listRoles()` (khi user có quyền `CanManageRoles`, fallback danh sách mặc định nếu không) để lọc được cả Custom Roles do Admin tạo.
+  8. **Nạp danh sách Role filter động** (`src/components/admin/AdminUsersView.tsx:289`): lấy danh sách role từ `adminApi.getRolesMatrix()` (khi user có quyền `CanManageRoles`, fallback danh sách mặc định nếu không) để lọc được cả Custom Roles do Admin tạo.
   9. **Phím tắt `J`/`K` tôn trọng modifier keys** (`src/components/manager/ManagerReportsQueueView.tsx:219-231`): bỏ qua sự kiện nếu `e.ctrlKey || e.metaKey || e.altKey` là `true`.
   10. **Vệ sinh cấu hình & thay 3 URL ảnh tạm Google CDN**:
       - `src/FE/aura-of-intimacy/package.json:26`: xóa `"vite": "^6.2.3"` bị trùng trong `dependencies` (giữ trong `devDependencies` và chạy `npm install --package-lock-only` hoặc cập nhật lockfile sạch).

@@ -6,12 +6,14 @@
 > 3. Mã nguồn implementation thực tế trong `src/BE` (Controllers, DTOs, Services, EntityConfigurations).
 > 4. `docs/api-contract-v1.md`, `docs/backend-business-rules-v1.md`, `docs/acceptance-criteria-v1.md`: Tài liệu đặc tả nền tảng. Khi có bất kỳ điểm khác biệt nào với `delivery-contract-phase12.md`, tài liệu `delivery-contract-phase12.md` giữ vai trò căn cứ pháp lý cao nhất để nghiệm thu và kiểm thử.
 
+> **Cập nhật Baseline v1.0.1 — Release Gate Complete (02/01/2027 — baseline `main @ c4f4f9d` + `OPS-P2-01..04` & `FE-P2-01..03`):** Toàn bộ Phase 1, Phase 2, Phase 3, Phase 5 Go-Live Hardening, **Hotfix v1.0.1** (`fix/hotfix-v1.0.1-be-ops @ 83ac564` + `fix/hotfix-v1.0.1-fe @ 7efb043`) và toàn bộ **Release Gate v1.0.1 (`OPS-P2-01..04` & `FE-P2-01..03`)** (15 SQL scripts / Migration 12 `UX_RefreshTokens_TokenHash` & `UX_Reports_OpenTargetPerReporter`, `0` EF/SQL schema drifts trên `44/44` tables / `74/74` indexes / `18/18` CHECKs / `76/76` FKs, rate limit `CoupleInvitations` `10 req / 3600s`, purpose-level RBAC `POST /api/files`, BOLA guard `Report.User`, `PasswordMaxLength = 128`, 5 mã `*_CONCURRENCY_CONFLICT` mới, Kestrel `2 MiB` + `/api/files` động, Nginx non-root `8080` + CSP + `location = /swagger` & `location ^~ /swagger/` `404` Prod, SQL login `datingweb_app`, `MailKit 5.2.1` + `SmtpTimeoutSeconds = 15` clamped `1..120` + che PII/secret xuyên suốt `SmtpEmailSender`/`AuthService`, Clean Architecture decoupling, CI 5 jobs gồm `docker-compose-smoke` + `npm run test:unit` + blocking prod/migrator CVE gate, FE lazy `vendor-signalr` `63.82 kB` / Landing JS **`383.36 kB`**, `3` local SVGs / `0` Google CDN, `0` npm vulnerabilities với `vite@6.4.6`) đã hoàn thành và kiểm chứng độc lập với **588 / 588 tests PASS**: **`0W/0E` Release Build, `415/415` BE UnitTests, `125/125` SQL IntegrationTests, `31/31` FE Vitest UnitTests (6 files), `17/17` Isolated Playwright E2E (7 specs, `0` skipped, `0` orphan DBs)**, **`0` Critical/High prod NuGet CVEs**, và **`0` npm vulns** (`local Docker CLI` & `staging SMTP` live smoke ghi nhận `BLOCKED` trung thực).
+>
 > **Cập nhật Baseline Phase 3 (06/12/2026):** Toàn bộ Phase 1, Phase 2 và Phase 3 (User Reports/Support Tickets UC-16, Manager Operations Console UC-17, Admin Governance Console UC-18, Migration 09–10) đã được triển khai đầy đủ Backend + Frontend và kiểm chứng tự động (`206/206 UnitTests PASS`, `83/83 SQL IntegrationTests PASS`, FE `tsc` & `vite build` 0 errors).
 
-Created date: 2026-07-12  
-Last updated: 2026-12-06  
-Owner: Tom / Codex / Antigravity  
-Status: Phase 1–3 Implemented & Verified (Sẵn sàng merge `main`)
+Created date: 2026-07-12
+Last updated: 2027-01-02
+Owner: Tom / Codex / Antigravity
+Status: v1.0.1 Release Gate Complete (`main @ c4f4f9d` + `OPS-P2-01..04` & `FE-P2-01..03` -> 588/588 PASS)
 
 ---
 
@@ -26,11 +28,11 @@ Ma trận truy vết này liên kết các yêu cầu sản phẩm với Use Cas
 | Chiều đánh giá | Trạng thái | Ý nghĩa |
 |---|---|---|
 | **Triển khai Backend/Frontend (Code)** | **Code Exists** (Đã có code) | Đã có Controller, Service, DTO, DbContext mapping và giao diện React tương ứng trong mã nguồn. |
-| | **Planned** (Đã chốt thiết kế) | Thuộc phạm vi chưa triển khai (Phase 4 Monetization/Subscription hoặc Phase 5 Production Hardening). |
-| | **Deferred** (Giữ Phase sau) | Chủ động giữ lại cho Phase 4/5 ngoài phạm vi v1.0. |
-| **Kiểm chứng (Verification)** | **SQL-Verified (PASS)** | Đã có UnitTest + IntegrationTest chạy thật trên SQL Server (206 UnitTests + 83 SQL IntegrationTests PASS, 0 warnings/errors). |
-| | **FE Build & Lint PASS** | Frontend biên dịch TypeScript (`tsc --noEmit`) và đóng gói (`vite build`) thành công 0 lỗi. |
-| | **Not Run / Pending** | Chưa chạy kiểm thử thủ công UAT hoặc chưa triển khai (Phase 4/5). |
+| | **Planned** (Đã chốt thiết kế) | Thuộc phạm vi Phase 4 / v2.0 (Monetization/Subscription, Cloud Storage S3/R2, Redis Backplane, OpenTelemetry/Sentry, Reminder Scheduler, UI/UX v2). |
+| | **Deferred** (Giữ Phase sau) | Chủ động giữ lại cho Phase 4 / v2.0 ngoài phạm vi v1.0.1. |
+| **Kiểm chứng (Verification)** | **SQL-Verified (PASS)** | Đã có UnitTest + IntegrationTest chạy thật trên SQL Server (**`415/415` BE UnitTests** + **`125/125` SQL IntegrationTests PASS**, `0W/0E` Release build, `0` Critical/High CVEs trên 6 project production/migrator). |
+| | **FE Build, Unit & E2E PASS** | Frontend biên dịch TypeScript (`"strict": true`, `tsc --noEmit` 0E), `vite v6.4.6` build 0E (max chunk `vendor-react` `193.81 kB`, initial Landing JS `383.36 kB` nhờ lazy `vendor-signalr` `63.82 kB`, `0` npm vulns), **`31/31` Vitest UnitTests** (`6` files) và **`17/17` Isolated Playwright E2E** (`7` specs, `0` skipped, `0` orphan DBs) — `FE-P2-01..03` DONE. |
+| | **Not Run / Pending / Blocked** | Chưa triển khai (Phase 4 / v2.0), hoặc `BLOCKED` môi trường cục bộ (local Docker CLI unavailable -> CI `docker-compose-smoke`; staging SMTP credentials unavailable -> Staging Runbook). |
 
 ---
 
@@ -61,31 +63,32 @@ Ma trận truy vết này liên kết các yêu cầu sản phẩm với Use Cas
 | Req ID | Mô tả yêu cầu sản phẩm | Word UC | Markdown UC | Nhóm API | Bảng CSDL chính | Acceptance Criteria (AC) | Trạng thái Code | Kiểm chứng |
 |---|---|---|---|---|---|---|---|---|
 | **REQ-AUTH-01** | Đăng ký tài khoản, gửi OTP email, verify tạo tài khoản | UC-01 | UC-01 | Auth | Users, UserProfiles, UserRoles, NotificationSettings, PendingRegistrations | AC-AUTH-01, AC-AUTH-02, AC-AUTH-10, AC-AUTH-11 | Code Exists | SQL-Verified (PASS) |
-| **REQ-AUTH-02** | Đăng nhập bằng email/username + password | UC-02 | UC-02 | Auth | Users, RefreshTokens | AC-AUTH-03, AC-AUTH-03A, AC-AUTH-04, AC-AUTH-05 | Code Exists | SQL-Verified (PASS) |
-| **REQ-AUTH-03** | Refresh token rotation và phát hiện reuse token | UC-02 | UC-03 | Auth | RefreshTokens | AC-AUTH-06, AC-AUTH-07 | Code Exists | SQL-Verified (PASS) |
+| **REQ-AUTH-02** | Đăng nhập bằng email/username + password (`PasswordMaxLength = 128` chặn DoS PBKDF2) | UC-02 | UC-02 | Auth | Users, RefreshTokens | AC-AUTH-03, AC-AUTH-03A, AC-AUTH-04, AC-AUTH-05 | Code Exists | SQL-Verified (PASS) |
+| **REQ-AUTH-03** | Refresh token rotation (`UX_RefreshTokens_TokenHash`), phát hiện reuse token -> rotate `SecurityStamp` + `SessionRevoked` | UC-02 | UC-03 | Auth | RefreshTokens, Users | AC-AUTH-06, AC-AUTH-07 | Code Exists | SQL-Verified (PASS) |
 | **REQ-AUTH-04** | Đăng xuất phiên hiện tại và đăng xuất toàn bộ thiết bị | UC-02 | UC-04 | Auth | RefreshTokens | AC-AUTH-08, AC-AUTH-09 | Code Exists | SQL-Verified (PASS) |
+| **REQ-AUTH-05** | Quên mật khẩu (OTP anti-enumeration), đặt lại & đổi mật khẩu 3 vai trò + SignalR `SessionRevoked` (Phase 5 / Migration 11) | UC-02 | UC-02..04 | Auth | PasswordResetTokens, Users, RefreshTokens | C1-BE-01 / QA26 | Code Exists | SQL-Verified (PASS) |
 | **REQ-PROFILE-01** | Xem và cập nhật thông tin cá nhân (Profile, Avatar không cần couple) | UC-03 | UC-05 | Profile | UserProfiles, Files | AC-PROFILE-01, AC-FILE-05 | Code Exists | SQL-Verified (PASS) |
 | **REQ-PROFILE-02** | Aura ID duy nhất, tra cứu partner, đổi Aura ID an toàn | UC-03 | UC-01, UC-06 | Profile | UserProfiles, CoupleInvitations | AC-PROFILE-01, AC-PROFILE-02, AC-PROFILE-03, AC-PROFILE-04, AC-PROFILE-05 | Code Exists | SQL-Verified (PASS) |
-| **REQ-INV-01** | Gửi lời mời kết đôi bằng Aura ID, chặn tự mời (409) và trùng lặp | UC-04 | UC-07 | Invitation | CoupleInvitations, Notifications | AC-INV-01, AC-INV-02, AC-INV-03, AC-INV-04 | Code Exists | SQL-Verified (PASS) |
+| **REQ-INV-01** | Gửi lời mời kết đôi bằng Aura ID, chặn tự mời (409), trùng lặp & rate limit `10 req / 3600s` (`429`) | UC-04 | UC-07 | Invitation | CoupleInvitations, Notifications | AC-INV-01..04, v1.0.1 Rate Limit | Code Exists | SQL-Verified (PASS) |
 | **REQ-INV-02** | Chấp nhận lời mời kết đôi an toàn concurrency, tạo Couple | UC-05 | UC-08 | Invitation | CoupleInvitations, Couples, CoupleMembers, CoupleSettings | AC-INV-05, AC-INV-06, AC-INV-07, AC-INV-08 | Code Exists | SQL-Verified (PASS) |
 | **REQ-INV-03** | Từ chối hoặc hủy lời mời kết đôi | UC-05 | UC-08 | Invitation | CoupleInvitations | AC-INV-09, AC-INV-10 | Code Exists | SQL-Verified (PASS) |
 | **REQ-COUPLE-01** | Hủy kết đôi có đồng thuận (Partner approval) hoặc Admin/Manager review | UC-06 | UC-09 | Couple | Couples, CoupleMembers, CoupleDisconnectionRequests, AuditLogs, Notifications | AC-COUPLE-01 đến AC-COUPLE-08 | Code Exists | SQL-Verified (PASS) |
 | **REQ-COUPLE-02** | Rút đơn hủy kết đôi (Withdraw) ở các trạng thái unresolved | UC-06 | UC-09 | Couple | CoupleDisconnectionRequests, AuditLogs | AC-COUPLE-09 (D01) | Code Exists | SQL-Verified (PASS) |
 | **REQ-COUPLE-03** | Tự động hết hạn request (7 ngày) và Cooldown 7 ngày sau AdminReject | UC-06 | UC-09 | Couple | CoupleDisconnectionRequests, AuditLogs | AC-COUPLE-10, AC-COUPLE-11 (D01) | Code Exists | SQL-Verified (PASS) |
 | **REQ-COUPLE-04** | Xem lịch sử couple cũ, chi tiết và request history của former member | UC-06 | UC-09 | Couple | Couples, CoupleMembers, CoupleDisconnectionRequests | AC-COUPLE-12 (D01/D02) | Code Exists | SQL-Verified (PASS) |
-| **REQ-DASH-01** | Dashboard tổng hợp: hasActiveCouple=false khi chưa ghép đôi; count và milestones 90 ngày | Mục 15.2 | UC-10 | Dashboard | Couples, CoupleMembers, Memories, DatePlans, FoodItems, PiggyBankGoals, CoupleMilestones | AC-DASH-01 đến AC-DASH-04 (D08) | Code Exists | SQL-Verified (PASS) |
-| **REQ-MEM-01** | Quản lý Kỷ niệm: CRUD, Favorite, Visibility (Private/CoupleOnly), Read-only, Coordinates | UC-07 | UC-11 | Memory | Memories, MemoryImages, Files | AC-MEM-01 đến AC-MEM-07 (D03) | Code Exists | SQL-Verified (PASS) |
-| **REQ-FILE-01** | Upload file an toàn (Avatar, MemoryImage, DateCover, SupportAttachment), stream nội dung & staff evidence scoping | UC-07 / UC-11 | UC-11 / UC-16 | Files | Files, Reports, SupportTickets | AC-FILE-01 đến AC-FILE-05 (D03, R2-01, R2-02, Phase 3) | Code Exists | SQL-Verified (PASS) |
-| **REQ-FOOD-01** | Quản lý danh mục và món ăn (tên tối đa 150 ký tự), chặn trùng tên món | UC-08 | UC-12 | Food | FoodCategories, FoodItems | AC-FOOD-01, AC-FOOD-02 (D04, R2-06) | Code Exists | SQL-Verified (PASS) |
+| **REQ-DASH-01** | Dashboard tổng hợp (`CanUseUserApp`): hasActiveCouple=false khi chưa ghép đôi; count và milestones 90 ngày | Mục 15.2 | UC-10 | Dashboard | Couples, CoupleMembers, Memories, DatePlans, FoodItems, PiggyBankGoals, CoupleMilestones | AC-DASH-01 đến AC-DASH-04 (D08) | Code Exists | SQL-Verified (PASS) |
+| **REQ-MEM-01** | Quản lý Kỷ niệm: CRUD, Favorite, Visibility (Private/CoupleOnly), Read-only, Coordinates, `MEMORY_CONCURRENCY_CONFLICT` | UC-07 | UC-11 | Memory | Memories, MemoryImages, Files | AC-MEM-01 đến AC-MEM-07 (D03) | Code Exists | SQL-Verified (PASS) |
+| **REQ-FILE-01** | Upload file an toàn (purpose-level RBAC `403`, streaming temp validation, Kestrel `2 MiB` + `/api/files` động), stream nội dung & staff evidence scoping, `FILE_CONCURRENCY_CONFLICT` | UC-07 / UC-11 | UC-11 / UC-16 | Files | Files, Reports, SupportTickets | AC-FILE-01 đến AC-FILE-05 (D03, R2-01, R2-02, Phase 3, v1.0.1) | Code Exists | SQL-Verified (PASS) |
+| **REQ-FOOD-01** | Quản lý danh mục và món ăn (tên tối đa 150 ký tự), chặn trùng tên món, `FOOD_ITEM_CONCURRENCY_CONFLICT` | UC-08 | UC-12 | Food | FoodCategories, FoodItems | AC-FOOD-01, AC-FOOD-02 (D04, R2-06) | Code Exists | SQL-Verified (PASS) |
 | **REQ-FOOD-02** | Quay món ngẫu nhiên đều, snapshot tên món (150 ký tự), Idempotency replay | UC-08 | UC-12 | Food | FoodItems, FoodRouletteSpins, IdempotencyRecords | AC-FOOD-03 đến AC-FOOD-06 (D04/D07, R2-06) | Code Exists | SQL-Verified (PASS) |
-| **REQ-DATE-01** | Quản lý Date Plan: vòng đời hợp lệ (Cancelled -> Archived), ngân sách, checklist freeze, setting | UC-09 | UC-13 | Date Plan | DatePlans, DatePlanActivities, DatePlanChecklistItems | AC-DATE-01 đến AC-DATE-07, AC-DATE-09 (D05, R2-03, R2-04, R2-10) | Code Exists | SQL-Verified (PASS) |
+| **REQ-DATE-01** | Quản lý Date Plan: vòng đời hợp lệ (Cancelled -> Archived), ngân sách, checklist freeze, `IAppSettingReader`, `DATE_PLAN_CONCURRENCY_CONFLICT` | UC-09 | UC-13 | Date Plan | DatePlans, DatePlanActivities, DatePlanChecklistItems | AC-DATE-01 đến AC-DATE-07, AC-DATE-09 (D05, R2-03, R2-04, R2-10) | Code Exists | SQL-Verified (PASS) |
 | **REQ-DATE-02** | Diary Notes sau khi Done: Private (404 cho partner), CoupleOnly (author-only 403) | UC-09 | UC-13 | Date Plan | DatePlanDiaryNotes | AC-DATE-05, AC-DATE-08 (D05, R2-05, R2-10) | Code Exists | SQL-Verified (PASS) |
-| **REQ-PIGGY-01** | Quản lý mục tiêu Heo đất: CRUD, RowVersion concurrency, archive, currency lock, options | UC-10 | UC-14 | Piggy Bank | PiggyBankGoals | AC-PIGGY-01, AC-PIGGY-05, AC-PIGGY-06, AC-PIGGY-09, AC-PIGGY-10, AC-PIGGY-11 (D06, R2-07) | Code Exists | SQL-Verified (PASS) |
+| **REQ-PIGGY-01** | Quản lý mục tiêu Heo đất: CRUD, RowVersion concurrency, archive, currency lock, `IAppSettingReader` | UC-10 | UC-14 | Piggy Bank | PiggyBankGoals | AC-PIGGY-01, AC-PIGGY-05, AC-PIGGY-06, AC-PIGGY-09, AC-PIGGY-10, AC-PIGGY-11 (D06, R2-07) | Code Exists | SQL-Verified (PASS) |
 | **REQ-PIGGY-02** | Sổ giao dịch (Ledger) chỉ thêm, Adjustment có direction/lý do, Idempotency | UC-10 | UC-14 | Piggy Bank | PiggyBankGoals, PiggyBankTransactions, IdempotencyRecords | AC-PIGGY-02 đến AC-PIGGY-04, AC-PIGGY-07, AC-PIGGY-08 (D06/D07) | Code Exists | SQL-Verified (PASS) |
 | **REQ-NOTI-01** | Thông báo trong DB theo ma trận sự kiện, deduplication `(EventId, UserId)`, mark-read + SignalR realtime | Mục 15.4.1 | UC-15 | Notification | Notifications, NotificationSettings | AC-NOTI-01 đến AC-NOTI-05 (D09) | Code Exists | SQL-Verified (PASS) |
-| **REQ-SUP-01** | Người dùng gửi Báo cáo vi phạm (`Reports`), Ticket hỗ trợ (`SupportTickets`) và trao đổi tin nhắn 2 chiều (Phase 3) | UC-11 | UC-16 | Reports & Support | Reports, SupportTickets, SupportTicketMessages, Files | Phase 3 UC-16 | Code Exists | SQL-Verified (PASS) |
-| **REQ-MGR-01** | Manager vận hành Queue Báo cáo, Support Tickets, Đơn hủy kết đôi leo thang (claim/reply/resolve/decision), KPI & Danh mục món ăn (Phase 3) | UC-12 | UC-17 | Manager | Reports, SupportTickets, SupportTicketMessages, CoupleDisconnectionRequests, FoodCategories, AuditLogs | Phase 3 UC-17 | Code Exists | SQL-Verified (PASS) |
-| **REQ-OPS-01** | Admin quản trị Users (status/lock/ban/force logout, role governance, self/last-admin protection), Couple Metadata, AppSettings, AuditLogs (Phase 3) | UC-13 | UC-18 | Admin / Ops | Users, Roles, UserRoles, Permissions, RolePermissions, RefreshTokens, Couples, AppSettings, AuditLogs | AC-OPS-01 đến AC-OPS-04 (D09, F15, R2-11, Phase 3 UC-18) | Code Exists | SQL-Verified (PASS) |
+| **REQ-SUP-01** | Người dùng gửi Báo cáo vi phạm (`Reports` + BOLA guard `Report.User` + `UX_Reports_OpenTargetPerReporter` Migration 12), Ticket hỗ trợ (`SupportTickets`) và trao đổi tin nhắn 2 chiều (Phase 3) | UC-11 | UC-16 | Reports & Support | Reports, SupportTickets, SupportTicketMessages, Files | Phase 3 UC-16, v1.0.1 | Code Exists | SQL-Verified (PASS) |
+| **REQ-MGR-01** | Manager vận hành Queue Báo cáo (`assign`/`notes`/`status`/`moderate-target`), Support Tickets (`assign`/`messages`/`PATCH`), KPI Dashboard & Content Templates (`food-categories`, `milestones`) (Phase 3) | UC-12 | UC-17 | Manager | Reports, ReportNotes, SupportTickets, SupportTicketMessages, FoodCategories, MilestoneTemplates, AuditLogs | Phase 3 UC-17 | Code Exists | SQL-Verified (PASS) |
+| **REQ-OPS-01** | Admin quản trị Overview, Users (`lock`/`unlock`/`delete`/`force-logout`/`force-regenerate-aura-id`, set-diff `roles` + `AdminGovernance` lock, self/last-admin protection), Couple Disconnection Requests, RBAC Roles/Permissions, `Int32`-validated AppSettings, AuditLogs + CSV/JSON Export, Security Hardening & Observability (Phase 3 + Phase 5 + v1.0.1) | UC-13 | UC-18 | Admin / Ops | Users, Roles, UserRoles, Permissions, RolePermissions, RefreshTokens, Couples, CoupleDisconnectionRequests, AppSettings, AuditLogs | AC-OPS-01..04, QA26..29, v1.0.1 | Code Exists | SQL-Verified (PASS) |
 
 ---
 
@@ -102,6 +105,7 @@ Ma trận truy vết này liên kết các yêu cầu sản phẩm với Use Cas
 | `/api/auth/refresh` | POST | REQ-AUTH-03 | UC-03 | UC-02 | **Code Exists** | SQL-Verified (PASS) |
 | `/api/auth/logout` | POST | REQ-AUTH-04 | UC-04 | UC-02 | **Code Exists** | SQL-Verified (PASS) |
 | `/api/auth/logout-all` | POST | REQ-AUTH-04 | UC-04 | UC-02 | **Code Exists** | SQL-Verified (PASS) |
+| `/api/auth/forgot-password`, `/reset-password`, `/change-password` | POST | REQ-AUTH-05 | UC-02..04 | UC-02 | **Code Exists** | SQL-Verified (PASS — QA26) |
 | `/api/auth/me` | GET | REQ-AUTH-02 | UC-02 | UC-02 | **Code Exists** | SQL-Verified (PASS) |
 | `/api/me` | GET | REQ-PROFILE-01 | UC-05 | UC-03 | **Code Exists** | SQL-Verified (PASS) |
 | `/api/me/profile` | PUT | REQ-PROFILE-01 | UC-05 | UC-03 | **Code Exists** | SQL-Verified (PASS) |
@@ -128,26 +132,26 @@ Ma trận truy vết này liên kết các yêu cầu sản phẩm với Use Cas
 | `/api/date-plans` & activities / checklist-items / diary-notes / status | GET/POST/PUT/DELETE | REQ-DATE-01..02 | UC-13 | UC-09 | **Code Exists** | SQL-Verified (PASS) |
 | `/api/piggy-bank/goals` & `/archive` & `/transactions` | GET/POST/PUT | REQ-PIGGY-01..02 | UC-14 | UC-10 | **Code Exists** | SQL-Verified (PASS) |
 | `/api/notifications`, `/{id}/read`, `/read-all`, `/api/me/notification-settings` | GET/POST/PUT | REQ-NOTI-01 | UC-15 | Mục 15.4.1 | **Code Exists** | SQL-Verified (PASS) |
-| `/api/health` | GET | REQ-OPS-01 | — | — | **Code Exists** | SQL-Verified (PASS) |
+| `/api/health` & `/api/health/ready` | GET | REQ-OPS-01 | — | — | **Code Exists** | SQL-Verified (PASS — QA27) |
 
 ### 5B. API Phase 3 (User Reports & Support Tickets, Manager Operations, Admin Governance)
 
 | Endpoint API | Phương thức | Yêu cầu liên quan | Markdown UC | Word UC | Trạng thái Code | Kiểm chứng thực tế |
 |---|---|---|---|---|---|---|
-| `/api/reports` & `/api/reports/{id}` | POST / GET | REQ-SUP-01 | UC-16 | UC-11 | **Code Exists** | SQL-Verified (PASS — QA-25) |
-| `/api/support-tickets`, `/{id}`, `/{id}/messages`, `/{id}/close` | POST / GET | REQ-SUP-01 | UC-16 | UC-11 | **Code Exists** | SQL-Verified (PASS — QA-25) |
+| `/api/reports`, `/api/reports/my`, `/api/reports/my/{id}` | POST / GET | REQ-SUP-01 | UC-16 | UC-11 | **Code Exists** | SQL-Verified (PASS — QA-25) |
+| `/api/support-tickets`, `/my`, `/my/{id}`, `/my/{id}/messages`, `/my/{id}/close` | POST / GET | REQ-SUP-01 | UC-16 | UC-11 | **Code Exists** | SQL-Verified (PASS — QA-25) |
 | `/api/manager/dashboard` | GET | REQ-MGR-01 | UC-17 | UC-12 | **Code Exists** | SQL-Verified (PASS — QA-25) |
-| `/api/manager/reports`, `/{id}`, `/{id}/claim`, `/{id}/decision` | GET / POST | REQ-MGR-01 | UC-17 | UC-12 | **Code Exists** | SQL-Verified (PASS — QA-25) |
-| `/api/manager/support-tickets`, `/{id}`, `/{id}/claim`, `/{id}/messages`, `/{id}/status` | GET / POST | REQ-MGR-01 | UC-17 | UC-12 | **Code Exists** | SQL-Verified (PASS — QA-25) |
-| `/api/manager/couple-disconnection-requests` & `/{id}/decision` | GET / POST | REQ-MGR-01 | UC-17 | UC-12 | **Code Exists** | SQL-Verified (PASS — QA-25) |
-| `/api/manager/food-categories` & `/{id}` | GET / POST / PUT | REQ-MGR-01 | UC-17 | UC-12 | **Code Exists** | SQL-Verified (PASS — QA-25) |
-| `/api/admin/dashboard` | GET | REQ-OPS-01 | UC-18 | UC-13 | **Code Exists** | SQL-Verified (PASS — QA-26) |
-| `/api/admin/users`, `/{id}`, `/{id}/status`, `/{id}/roles`, `/{id}/force-logout` | GET / PUT / POST | REQ-OPS-01 | UC-18 | UC-13 | **Code Exists** | SQL-Verified (PASS — QA-26) |
-| `/api/admin/roles` | GET | REQ-OPS-01 | UC-18 | UC-13 | **Code Exists** | SQL-Verified (PASS — QA-26) |
-| `/api/admin/couples` & `/api/admin/couples/{id}` | GET | REQ-OPS-01 | UC-18 | UC-13 | **Code Exists** | SQL-Verified (PASS — QA-26) |
-| `/api/admin/couple-disconnection-requests/pending` & `/{id}/decision` | GET / POST | REQ-OPS-01 | UC-09 / UC-18 | UC-06 / UC-13 | **Code Exists** | SQL-Verified (PASS — QA-04/QA-25) |
+| `/api/manager/reports`, `/{id}`, `/{id}/assign`, `/{id}/notes`, `/{id}/status`, `/{id}/moderate-target` | GET / POST / PATCH | REQ-MGR-01 | UC-17 | UC-12 | **Code Exists** | SQL-Verified (PASS — QA-25) |
+| `/api/manager/support-tickets`, `/{id}`, `/{id}/assign`, `/{id}/messages`, `/{id}` | GET / POST / PATCH | REQ-MGR-01 | UC-17 | UC-12 | **Code Exists** | SQL-Verified (PASS — QA-25) |
+| `/api/manager/templates/food-categories`, `/{id}` & `/api/manager/templates/milestones`, `/{id}` | GET / POST / PUT | REQ-MGR-01 | UC-17 | UC-12 | **Code Exists** | SQL-Verified (PASS — QA-25) |
+| `/api/admin/overview` | GET | REQ-OPS-01 | UC-18 | UC-13 | **Code Exists** | SQL-Verified (PASS — QA-26) |
+| `/api/admin/users`, `/{id}`, `/{id}/lock`, `/{id}/unlock`, `/{id}/force-logout`, `/{id}` (`DELETE`), `/{id}/force-regenerate-aura-id`, `/{id}/roles` | GET / POST / PUT / DELETE | REQ-OPS-01 | UC-18 | UC-13 | **Code Exists** | SQL-Verified (PASS — QA-26) |
+| `/api/admin/roles`, `/{id}/permissions`, `/{id}` | GET / POST / PUT / DELETE | REQ-OPS-01 | UC-18 | UC-13 | **Code Exists** | SQL-Verified (PASS — QA-26) |
+| `/api/admin/couple-disconnection-requests`, `/pending`, `/{requestId}/decision` | GET / POST | REQ-OPS-01 | UC-09 / UC-18 | UC-06 / UC-13 | **Code Exists** | SQL-Verified (PASS — QA-04/QA-25) |
 | `/api/admin/settings` & `/api/admin/settings/{key}` | GET / PUT | REQ-OPS-01 | UC-18 | UC-13 | **Code Exists** | SQL-Verified (PASS — QA-26) |
-| `/api/admin/audit-logs` & `/api/admin/audit-logs/{id}` | GET | REQ-OPS-01 | UC-18 | UC-13 | **Code Exists** | SQL-Verified (PASS — QA-26) |
+| `/api/admin/audit-logs` & `/api/admin/audit-logs/export` | GET | REQ-OPS-01 | UC-18 | UC-13 | **Code Exists** | SQL-Verified (PASS — QA-26) |
+
+*(Ghi chú đối chiếu nguồn: Arbitration đơn hủy kết đôi nằm tại `/api/admin/couple-disconnection-requests` thuộc `AdminCoupleDisconnectionRequestsController`; thông tin metadata couple cho Admin được hiển thị tích hợp qua `/api/admin/overview`, `/api/admin/users/{id}` và `/api/admin/couple-disconnection-requests`, không tách controller `/api/admin/couples` riêng.)*
 
 ---
 
@@ -176,11 +180,12 @@ Ma trận truy vết này liên kết các yêu cầu sản phẩm với Use Cas
 | **QA-19** | D01 / D02 (Write Racing Disconnect) | UC-06..10 | UC-09..14 | Ghi shared data đua lệnh Approve disconnect | AC-COUPLE-06<br>AC-COUPLE-02 | **BE** | **Code Exists** | **SQL-Verified (PASS)** — SQL IntegrationTests PASS. |
 | **QA-20** | D08 (Dashboard Summary & Window) | Mục 15.2 | UC-10 | `GET /api/dashboard`: hasActiveCouple=false khi chưa ghép đôi; milestones 90 ngày | AC-DASH-01..04 | **BE/FE** | **Code Exists** | **SQL-Verified (PASS)** — SQL IntegrationTests PASS. |
 | **QA-21** | D09 (Notification Dispatch & Dedupe) | Mục 15.4.1 | UC-15 | `GET /api/notifications`, `read`, `read-all`, `notification-settings` | AC-NOTI-01..05<br>AC-OPS-04 | **BE/FE** | **Code Exists** | **SQL-Verified (PASS)** — SQL IntegrationTests PASS. |
-| **QA-22** | D11 (FE Session & Blob Isolation) | — | — | Tích hợp giao diện React đầy đủ API, chuyển đổi user/couple, giải phóng blob URL | AC-FILE-04..05 | **FE** | **Code Exists** | **FE Build & Lint PASS** (`tsc` + `vite build` 0 errors). |
-| **QA-23** | D10 (Fresh Schema & Upgrade) | — | — | Chạy SQL runner tuần tự Script 01 → 10 (Fresh & Upgrade V1 → Migration 10) | AC-OPS-01..03 | **BE** | **Code Exists** | **SQL-Verified (PASS)** — Fresh & Upgrade SQL tests PASS. |
-| **QA-24** | D11 (Phase 3 Scope & Role Matrix) | UC-11..13 | UC-16..18 | Phân quyền RBAC 3 vai trò `USER` / `MANAGER` / `ADMIN` & không để USER vào console staff | Phase 3 ACs | **BE/FE** | **Code Exists** | **SQL-Verified (PASS)** — SQL IntegrationTests PASS. |
-| **QA-25** | Phase 3 (User Support/Report & Manager Ops) | UC-11<br>UC-12 | UC-16<br>UC-17 | User tạo Report/Ticket + Staff evidence file access + Manager claim/resolve/reply/disconnection/food-categories | Phase 3 UC-16, UC-17 | **BE/FE** | **Code Exists** | **SQL-Verified (PASS)** — `QA25_Phase3ManagerAndUserSupportTests` PASS. |
-| **QA-26** | Phase 3 (Admin Governance & Safeguards) | UC-13 | UC-18 | Admin dashboard, user status/role governance, self/last-admin guards, force-logout, couple metadata-only, AppSettings, AuditLogs | Phase 3 UC-18 | **BE/FE** | **Code Exists** | **SQL-Verified (PASS)** — `QA26_Phase3AdminGovernanceTests` PASS. |
+| **QA-22** | D11 / FE-P2 (FE Session, Blob, Bundle & Unit/E2E) | — | — | Tích hợp giao diện React 19 đầy đủ API (`authEpoch` + `navigator.locks`, giải phóng blob URL, lazy `vendor-signalr` `63.82 kB`, Landing JS `383.36 kB`, `3` local SVGs, `0` npm vulns, Vitest & Playwright E2E) | AC-FILE-04..05, FE-P2-01..03 | **FE** | **Code Exists** | **FE Build, Unit & E2E PASS** — `tsc` strict `0E`, `vite v6.4.6` `0E`, `npm audit` `0` vulns, **31/31 Vitest** (`6` files) & **17/17 Isolated Playwright E2E** (`7` specs) PASS. |
+| **QA-23** | D10 (Fresh Schema & Upgrade) | — | — | Chạy SQL runner tuần tự Script 01 → 15 (Fresh & Upgrade V1 → Migration 12) | AC-OPS-01..03 | **BE** | **Code Exists** | **SQL-Verified (PASS)** — Fresh & Upgrade V1→M12 SQL tests PASS. |
+| **QA-24** | D11 (Phase 3 Scope & Role Matrix) | UC-11..13 | UC-16..18 | Phân quyền RBAC 3 vai trò `USER` / `MANAGER` / `ADMIN` & không để USER vào console staff | Phase 3 ACs | **BE/FE** | **Code Exists** | **SQL-Verified (PASS)** — SQL IntegrationTests + E2E PASS. |
+| **QA-25** | Phase 3 (User Support/Report & Manager Ops) | UC-11<br>UC-12 | UC-16<br>UC-17 | User tạo Report/Ticket (`/my`, BOLA `Report.User` + `UX_Reports_OpenTargetPerReporter`) + Staff evidence file access + Manager reports (`assign`/`notes`/`status`/`moderate-target`), support tickets (`assign`/`messages`/`PATCH`), templates (`food-categories`/`milestones`) | Phase 3 UC-16, UC-17 | **BE/FE** | **Code Exists** | **SQL-Verified (PASS)** — `QA25_Phase3ManagerAdminIntegrationTests` PASS. |
+| **QA-26** | Phase 3 & Phase 5 (Admin Governance & Password Flows) | UC-13<br>UC-02 | UC-18<br>UC-02..04 | Admin `/overview`, user lock/unlock/delete/force-logout/force-regenerate-aura-id, set-diff role/permission governance, `AdminGovernance` lock, `Int32` AppSettings, AuditLogs + CSV/JSON Export, CoupleDisconnectionRequests + Forgot/Reset/Change Password (`PasswordMaxLength=128`) | Phase 3 UC-18 & C1-BE-01 | **BE/FE** | **Code Exists** | **SQL-Verified (PASS)** — QA26 + Unit + E2E PASS. |
+| **QA-27..29** | Phase 5 & Release Gate v1.0.1 (`OPS-P2-01..04` & `FE-P2-01..03`) | — | — | 5 Rate Limits (gồm `CoupleInvitations` `10/3600s`), `ForwardedHeaders`, Kestrel `2 MiB` + `/api/files` động, purpose RBAC `POST /api/files`, Production Migrator CLI, Serilog JSON + `X-Correlation-Id`, 5 `*_CONCURRENCY_CONFLICT` mới, `MailKit 5.2.1` + `SmtpTimeoutSeconds = 15` (`1..120`, `.ValidateOnStart()`) + end-to-end PII/secret scrubbing (`SmtpEmailSender` & `AuthService`), `IDatabaseReadinessProbe`, `AuthController : ApiControllerBase`, EF/SQL metadata sync (`44/44` tables / `74/74` indexes / `18/18` CHECKs / `76/76` FKs, `0` drifts), CI 5 jobs (`docker-compose-smoke` + `npm run test:unit` + blocking prod/migrator CVE gate), FE contract/bundle/Vitest/E2E (`FE-P2-01..03`) | C1-BE-02, C2-BE-01, C3-BE-01, v1.0.1, OPS-P2-01..04, FE-P2-01..03 | **BE/FE** | **Code Exists** | **SQL + FE Verified (PASS — 588/588)** — `415/415` BE Unit (`0W/0E`), `125/125` SQL Int., `31/31` FE Vitest (`6` files), `17/17` E2E (`7` specs), `0` prod NuGet CVEs, `0` npm vulns. |
 
 ---
 
@@ -188,18 +193,18 @@ Ma trận truy vết này liên kết các yêu cầu sản phẩm với Use Cas
 
 | Yêu cầu sản phẩm | Bảng CSDL lưu trữ chính | Cột / Ràng buộc chính |
 |---|---|---|
-| REQ-AUTH-01..04 | `app.Users`, `app.UserProfiles`, `app.RefreshTokens`, `app.PendingRegistrations` | PasswordHash, Status, TokenHash, ExpiresAt, RevokedAt |
+| REQ-AUTH-01..05 | `app.Users`, `app.UserProfiles`, `app.RefreshTokens`, `app.PendingRegistrations`, `app.PasswordResetTokens` *(Migration 11)* | PasswordHash, SecurityStamp, Status, TokenHash (`UX_RefreshTokens_TokenHash` *Migration 12*), ExpiresAt, RevokedAt |
 | REQ-PROFILE-01..02 | `app.UserProfiles` | AuraId (Unique Index), DisplayName, AvatarFileId |
 | REQ-INV-01..03 | `app.CoupleInvitations` | SenderUserId, ReceiverUserId, Status (Pending, Accepted, Rejected, Expired, Cancelled) |
 | REQ-COUPLE-01..04 | `app.Couples`, `app.CoupleMembers`, `app.CoupleDisconnectionRequests` | CoupleId, Status, RequestedByUserId, PartnerDeadlineAt, ExpiresAt, IsOpen, RowVersion |
 | REQ-DASH-01 | Aggregation từ `Couples`, `Memories`, `DatePlans`, `FoodItems`, `PiggyBankGoals`, `CoupleMilestones` | Đọc count và milestones 90 ngày |
-| REQ-MEM-01 / REQ-FILE-01 | `app.Memories`, `app.MemoryImages`, `app.Files` | Visibility (CoupleOnly, Private), Latitude, Longitude, Purpose (`Avatar`, `MemoryImage`, `DateCover`, `SupportAttachment`), StoragePath |
+| REQ-MEM-01 / REQ-FILE-01 | `app.Memories`, `app.MemoryImages`, `app.Files` | Visibility (CoupleOnly, Private), Latitude, Longitude, Purpose (`Avatar`, `MemoryImage`, `DatePlanCover`, `CoupleHeroBackground`, `SupportAttachment`), StoragePath |
 | REQ-FOOD-01..02 | `app.FoodCategories`, `app.FoodItems`, `app.FoodRouletteSpins` | SelectedFoodItemNameSnapshot (150 chars), UX_FoodItems_Couple_Name (filtered unique) |
-| REQ-DATE-01..02 | `app.DatePlans`, `app.DatePlanActivities`, `app.DatePlanChecklistItems`, `app.DatePlanDiaryNotes` | PlannedAt (UTC), BudgetAmount, CurrencyCode, StartTime, EndTime, ProgressPercent, Visibility |
+| REQ-DATE-01..02 | `app.DatePlans`, `app.DatePlanLocations`, `app.DatePlanActivities`, `app.DatePlanChecklistItems`, `app.DatePlanDiaryNotes` | PlannedAt (UTC), BudgetAmount, CurrencyCode, StartTime, EndTime, ProgressPercent, Visibility |
 | REQ-PIGGY-01..02 | `app.PiggyBankGoals`, `app.PiggyBankTransactions` | TargetAmount, CurrentAmount, RowVersion, AdjustmentDirection (1=Increase, 2=Decrease) |
 | REQ-NOTI-01 | `app.Notifications`, `app.NotificationSettings` | EventId, UserId (UX_Notifications_Event_Recipient), EnableCoupleInvitations, EnableCoupleDisconnection |
-| REQ-SUP-01 / REQ-MGR-01 | `app.Reports`, `app.SupportTickets`, `app.SupportTicketMessages` *(Migration 10)* | ReportCode/TicketCode (Unique), Category, Priority, Status, AssignedToUserId, AttachmentFileId, IsInternalNote, RowVersion |
-| REQ-OPS-01 / IDEMPOTENCY | `app.Roles`, `app.UserRoles`, `app.Permissions`, `app.RolePermissions`, `app.AppSettings`, `app.AuditLogs`, `app.IdempotencyRecords` | Scope, RequestHash, ResponseStatusCode, ResponseBody, CorrelationId, EventId, `Migration 09–10` seed roles/permissions/settings |
+| REQ-SUP-01 / REQ-MGR-01 | `app.Reports`, `app.SupportTickets`, `app.SupportTicketMessages` *(Migration 10)* | ReportCode/TicketCode (Unique), `UX_Reports_OpenTargetPerReporter` *(Migration 12: `Status IN (1, 2)`)*, Category, Priority, Status, AssignedToUserId, AttachmentFileId, IsInternalNote, RowVersion |
+| REQ-OPS-01 / IDEMPOTENCY | `app.Roles`, `app.UserRoles`, `app.Permissions`, `app.RolePermissions`, `app.AppSettings`, `app.AuditLogs`, `app.IdempotencyRecords`, `app.SchemaVersions` | Scope, RequestHash, ResponseStatusCode, ResponseBody, CorrelationId, EventId, `Migration 09–12`, Docker SQL runtime login `datingweb_app` (DML on `app` schema only) |
 
 ---
 

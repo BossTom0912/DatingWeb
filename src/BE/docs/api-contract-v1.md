@@ -6,11 +6,14 @@
 > 3. Mã nguồn implementation thực tế trong src/BE (Controllers, DTOs, Services, EntityConfigurations).
 > 4. docs/api-contract-v1.md, docs/backend-business-rules-v1.md, docs/acceptance-criteria-v1.md: Tài liệu đặc tả nền tảng. Khi có bất kỳ điểm khác biệt nào với delivery-contract-phase12.md, tài liệu delivery-contract-phase12.md giữ vai trò căn cứ pháp lý cao nhất để nghiệm thu và kiểm thử.
 
-> Delivery update 17/11/2026: [approved Phase 1/2 decisions](implementation/approved-decisions-phase12.md) supersede corresponding draft rules here, including activity startTime/endTime, history/withdraw, ledger direction and notification settings. G00 must reconcile detailed DTOs/errors/AC before implementation. These decisions do not mark endpoints as implemented. [Gemini delivery](../AgentReport/README.md).
+> Delivery update 02/01/2027 (**v1.0.1 — Release Gate Complete**): Đồng bộ các quy tắc hợp đồng v1.0.1 đã triển khai và kiểm chứng (**588 / 588 tests PASS**): `PasswordMaxLength = 128` trên Register/Login/Reset/Change Password, 5 policy Rate Limiting (gồm `couple-invitations` `10 req / 3600s` -> `429 COMMON_RATE_LIMITED` + `Retry-After`), purpose-level RBAC trên `POST /api/files` (`403 AUTH_PERMISSION_REQUIRED`), BOLA guard `Report.User` (`404 REPORT_TARGET_NOT_FOUND`), và 5 mã `*_CONCURRENCY_CONFLICT` mới tách riêng theo aggregate (`COUPLE_`, `DATE_PLAN_`, `FOOD_ITEM_`, `MEMORY_`, `FILE_`).
+>
+> Delivery update 17/11/2026: [approved Phase 1/2 decisions](implementation/approved-decisions-phase12.md) supersede corresponding draft rules here, including activity startTime/endTime, history/withdraw, ledger direction and notification settings. G00 reconciled detailed DTOs/errors/AC before implementation. Gemini delivery notes live in `src/BE/AgentReport/README.md` (local-only, git-ignored).
 
 Created date: 2026-07-12
+Last updated: 2027-01-02
 Owner: Tom
-Status: Draft for review
+Status: Synced & Implemented (v1.0.1 Release Gate Complete)
 
 ## 1. Purpose
 
@@ -105,6 +108,18 @@ Rules:
 - `sortBy` must be mapped through endpoint whitelist.
 - `sortDirection` accepts `asc` or `desc`.
 
+### v1.0.1 Security, Password, Rate-Limiting & Concurrency Contract
+
+- **Password bounds (`AuthOptions`)**: `PasswordMinLength = 8` (non-whitespace) and `PasswordMaxLength = 128` enforced pre-hashing across `POST /api/auth/register`, `POST /api/auth/login` (fast-fail `401 AUTH_INVALID_CREDENTIALS`), `POST /api/auth/reset-password`, and `POST /api/auth/change-password` (`400 VALIDATION_MAX_LENGTH` / `AUTH_CURRENT_PASSWORD_INVALID`).
+- **Rate limiting (`RateLimitingOptions` → `429 COMMON_RATE_LIMITED` + `Retry-After` header + `details.retryAfterSeconds`)**:
+  - `auth-login`: `10 req / 60s` per client IP (`POST /api/auth/login`, `/refresh`).
+  - `auth-otp`: `5 req / 60s` per client IP (`register`, `verify-email`, `resend-email-verification`, `forgot-password`, `reset-password`).
+  - `aura-lookup`: `15 req / 60s` per `UserId` (fallback IP) (`GET /api/users/by-aura/{auraId}`).
+  - `file-upload`: `20 req / 60s` per `UserId` (`POST /api/files`).
+  - `couple-invitations`: **`10 req / 3600s`** per `UserId` (`POST /api/couple-invitations`).
+- **Aggregate-specific optimistic concurrency (`409 Conflict`)**: `COUPLE_CONCURRENCY_CONFLICT`, `DATE_PLAN_CONCURRENCY_CONFLICT`, `FOOD_ITEM_CONCURRENCY_CONFLICT`, `MEMORY_CONCURRENCY_CONFLICT`, `FILE_CONCURRENCY_CONFLICT` (added in v1.0.1), alongside `PIGGY_GOAL_CONCURRENCY_CONFLICT`, `INVITATION_ACCEPT_CONCURRENCY_CONFLICT`, `REPORT_CONCURRENCY_CONFLICT`, and `SUPPORT_TICKET_CONCURRENCY_CONFLICT`.
+- **Body size & headers**: Kestrel default `MaxRequestBodySize = 2 MiB` (`2,097,152` bytes), dynamically raised on `POST /api/files` to `File.MaxUploadSizeMb` (up to `50 MB` + multipart overhead); Nginx enforces `2m` globally and `52m` on `^/api/files/?$`. Every response carries `X-Correlation-Id`.
+
 ## 3. Auth APIs
 
 ### POST /api/auth/register
@@ -143,7 +158,10 @@ Errors:
 - `USER_EMAIL_ALREADY_EXISTS`
 - `USER_USERNAME_ALREADY_EXISTS`
 - `VALIDATION_REQUIRED`
+- `VALIDATION_MIN_LENGTH` (`PasswordMinLength = 8`)
+- `VALIDATION_MAX_LENGTH` (`PasswordMaxLength = 128`)
 - `VALIDATION_INVALID_FORMAT`
+- `COMMON_RATE_LIMITED` (`429`, policy `auth-otp`: `5 req / 60s`)
 
 ### POST /api/auth/verify-email
 
@@ -281,6 +299,13 @@ Response `200`:
 }
 ```
 
+### POST /api/auth/forgot-password, /reset-password, /change-password & GET /api/auth/me *(Phase 5 / v1.0.1)*
+
+- `POST /api/auth/forgot-password` (`AllowAnonymous`, rate-limited `auth-otp` `5/60s`): anti-enumeration `200 OK` dispatch for OTP password reset via `MailKit 5.2.1` (`SmtpTimeoutSeconds = 15`).
+- `POST /api/auth/reset-password` (`AllowAnonymous`, rate-limited `auth-otp` `5/60s`): validates 6-digit OTP & `PasswordMinLength = 8`..`PasswordMaxLength = 128`, rotates `SecurityStamp`, revokes all refresh tokens, emits SignalR `SessionRevoked`. Errors: `AUTH_PASSWORD_RESET_CODE_INVALID`, `AUTH_PASSWORD_RESET_CODE_EXPIRED`, `AUTH_PASSWORD_RESET_TOO_MANY_ATTEMPTS`, `VALIDATION_MAX_LENGTH`.
+- `POST /api/auth/change-password` (`[Authorize]` — all roles `USER`/`MANAGER`/`ADMIN`): validates current password & new password (`8..128` chars, must differ), rotates `SecurityStamp`, revokes all refresh tokens, emits `SessionRevoked`. Errors: `AUTH_CURRENT_PASSWORD_INVALID`, `AUTH_NEW_PASSWORD_SAME_AS_CURRENT`, `VALIDATION_MAX_LENGTH`.
+- `GET /api/auth/me` (`[Authorize]`): returns authenticated user identity, roles, and effective permission codes.
+
 ## 4. Profile APIs
 
 ### GET /api/me
@@ -360,7 +385,7 @@ Errors:
 
 ### POST /api/couple-invitations
 
-Role: USER
+Role: USER (`CanManageOwnCouple`), rate-limited by policy `couple-invitations` (**`10 req / 3600s`** per `UserId` → `429 COMMON_RATE_LIMITED` + `Retry-After`)
 
 Request:
 
@@ -392,6 +417,7 @@ Errors:
 - `COUPLE_ALREADY_ACTIVE`
 - `INVITATION_ALREADY_PENDING`
 - `INVITATION_REVERSE_PENDING_EXISTS`
+- `COMMON_RATE_LIMITED` (`429`, `couple-invitations` `10 req / 3600s` + `Retry-After`)
 
 ### GET /api/couple-invitations
 
@@ -1038,14 +1064,21 @@ Response:
 
 ### POST /api/files
 
-Role: Authenticated (`[Authorize]` — hỗ trợ cả `USER`, `MANAGER`, `ADMIN`)
+Role: Authenticated (`[Authorize]` — hỗ trợ `USER`, `MANAGER`, `ADMIN`), rate-limited by `file-upload` (`20 req / 60s` per `UserId`), Kestrel dynamic body limit aligned to `File.MaxUploadSizeMb` (up to `50 MB` + multipart overhead; Nginx `52m` on `^/api/files/?$`).
 
 Content-Type: `multipart/form-data`
 
 Form fields:
 
 - `file`
-- `purpose`: `Avatar`, `MemoryImage`, `DatePlanCover`, `CoupleHeroBackground`, `SupportAttachment` (từ Phase 3 — non-couple-scoped, ảnh `.jpg/.jpeg/.png/.webp`, tối đa cấu hình `File.MaxUploadSizeMb` mặc định 10MB).
+- `purpose` (required; **purpose-level RBAC enforced in v1.0.1** — unauthorized callers receive `403 Forbidden` with `AUTH_PERMISSION_REQUIRED`):
+  - `Avatar` → requires `CanManageOwnProfile`
+  - `MemoryImage` → requires `CanManageOwnMemories`
+  - `DatePlanCover` → requires `CanManageOwnDatePlans`
+  - `CoupleHeroBackground` → requires `CanManageOwnCouple`
+  - `SupportAttachment` → requires `CanCreateSupportTicket` OR `CanManageSupportTickets` (non-couple-scoped, `.jpg/.jpeg/.png/.webp`, tối đa cấu hình `File.MaxUploadSizeMb` mặc định `10 MB`).
+
+Additional errors: `AUTH_PERMISSION_REQUIRED` (`403`), `FILE_CONCURRENCY_CONFLICT` (`409`), `COMMON_RATE_LIMITED` (`429`).
 
 ### GET /api/files/{id}/content
 
@@ -1053,11 +1086,11 @@ Role: Authenticated (`[Authorize]`). Kiểm tra quyền sở hữu / thành viê
 - Staff có `CanManageSupportTickets` đọc `SupportAttachment` của ticket.
 - Staff có `CanManageReports` / `CanModerateUserContent` đọc `MemoryImage` / `DatePlanCover` **chỉ khi gắn với `Report`** (kể cả khi `MemoryStatus.Hidden`) kèm ghi nhận `AuditLog` (`Moderation.EvidenceFile.Viewed`).
 
-## 13B. User Reports & Support Tickets APIs (Phase 3 — Implemented 06/12/2026)
+## 13B. User Reports & Support Tickets APIs (Phase 3 — Hardened v1.0.1)
 
 ### Reports (`Policy: CanCreateReport`)
 
-- `POST /api/reports` — Tạo báo cáo (`TargetType`: `Memory | Diary | User | Other`; BOLA 404 nếu target không tồn tại / khác couple / `Private` của partner; `409 REPORT_DUPLICATE_OPEN` nếu đang có báo cáo mở trùng target).
+- `POST /api/reports` — Tạo báo cáo (`TargetType`: `Memory | Diary | User | Other`; BOLA `404 REPORT_TARGET_NOT_FOUND` nếu target không tồn tại / khác couple / `Private` của partner / hoặc từ v1.0.1 khi `TargetType = User` mà không phải đối tác hiện tại/cũ hoặc người có lịch sử lời mời kết đôi; `409 REPORT_DUPLICATE_OPEN` được bảo vệ thêm bởi filtered unique index `UX_Reports_OpenTargetPerReporter` ở Migration 12).
 - `GET /api/reports/my` — Danh sách báo cáo do user gửi (phân trang, lọc `status`).
 - `GET /api/reports/my/{id}` — Chi tiết báo cáo của user (tuyệt đối không trả `ReportNotes` nội bộ).
 
@@ -1102,13 +1135,13 @@ Role: Authenticated (`[Authorize]`). Kiểm tra quyền sở hữu / thành viê
 - `GET /api/admin/settings`, `PUT /api/admin/settings/{key}` (`CanManageSystemSettings`) — Quản lý runtime `AppSettings` (ẩn `IsSensitive` ở cả response lẫn AuditLog, invalidate cache tức thì).
 - `GET /api/admin/audit-logs`, `GET /api/admin/audit-logs/export?format=csv|json` (`CanViewAuditLogs`) — Truy vấn đa bộ lọc và xuất file kiểm toán an toàn (tối đa 5.000 dòng, chống CSV formula injection).
 
-## 16. API Review Checklist
+## 16. API Review Checklist (Verified v1.0.1)
 
-- [ ] Every endpoint has role decision.
-- [ ] Every list endpoint has pagination.
-- [ ] Every `sortBy` is whitelisted.
-- [ ] Every write endpoint has validation/error mapping.
-- [ ] Couple data endpoints enforce membership.
-- [ ] Disconnected couple data is read-only.
-- [ ] Token endpoints follow refresh rotation rule.
-- [ ] Piggy transaction endpoint has concurrency input.
+- [x] Every endpoint has role/permission policy decision (including `CanUseUserApp` on `DashboardController` and purpose-level RBAC on `POST /api/files`).
+- [x] Every list endpoint has pagination.
+- [x] Every `sortBy` is whitelisted.
+- [x] Every write endpoint has validation/error mapping (including `PasswordMaxLength = 128` and 9 aggregate-specific `*_CONCURRENCY_CONFLICT` codes).
+- [x] Couple data endpoints enforce membership and BOLA guards (`REPORT_TARGET_NOT_FOUND`).
+- [x] Disconnected couple data is read-only.
+- [x] Token endpoints follow refresh rotation rule (`UX_RefreshTokens_TokenHash`, `SecurityStamp` rotation on reuse).
+- [x] Piggy transaction & concurrent aggregates enforce optimistic concurrency (`RowVersion` / `sp_getapplock`) and rate limits (`5` policies including `couple-invitations` `10/3600s`).
