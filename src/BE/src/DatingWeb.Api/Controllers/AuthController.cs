@@ -11,7 +11,7 @@ namespace DatingWeb.Api.Controllers;
 
 [ApiController]
 [Route("api/auth")]
-public sealed class AuthController : ControllerBase
+public sealed class AuthController : ApiControllerBase
 {
     private readonly IAuthService _authService;
     private readonly ICurrentUserService _currentUserService;
@@ -218,50 +218,5 @@ public sealed class AuthController : ControllerBase
             _currentUserService.Permissions);
 
         return Ok(ApiResponse<CurrentUserResponse>.Success(response));
-    }
-
-    private ActionResult<ApiResponse<T>> ToActionResult<T>(ApplicationResult<T> result)
-    {
-        if (result.IsSuccess && result.Value is not null)
-        {
-            var response = ApiResponse<T>.Success(result.Value);
-            return result.Status == ApplicationResultStatus.Created
-                ? StatusCode(StatusCodes.Status201Created, response)
-                : Ok(response);
-        }
-
-        var error = result.Error ?? new ApplicationError(
-            ErrorCodes.CommonUnexpectedError,
-            "Unexpected error.");
-
-        var failure = ApiResponse<T>.Failure(
-            error.Message,
-            [new ApiError(error.Code, error.Message, error.Field, error.Details)]);
-
-        return StatusCode(MapStatusCode(result.Status), failure);
-    }
-
-    private ActionResult<ApiResponse<T>> UnauthorizedFailure<T>(string code, string message)
-    {
-        var failure = ApiResponse<T>.Failure(
-            message,
-            [new ApiError(code, message)]);
-
-        return Unauthorized(failure);
-    }
-
-    private static int MapStatusCode(ApplicationResultStatus status)
-    {
-        return status switch
-        {
-            ApplicationResultStatus.Created => StatusCodes.Status201Created,
-            ApplicationResultStatus.ValidationError => StatusCodes.Status400BadRequest,
-            ApplicationResultStatus.Unauthorized => StatusCodes.Status401Unauthorized,
-            ApplicationResultStatus.Forbidden => StatusCodes.Status403Forbidden,
-            ApplicationResultStatus.NotFound => StatusCodes.Status404NotFound,
-            ApplicationResultStatus.Conflict => StatusCodes.Status409Conflict,
-            ApplicationResultStatus.ServiceUnavailable => StatusCodes.Status503ServiceUnavailable,
-            _ => StatusCodes.Status500InternalServerError
-        };
     }
 }

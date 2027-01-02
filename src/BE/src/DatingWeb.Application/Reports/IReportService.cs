@@ -1,6 +1,7 @@
 using DatingWeb.Application.Common;
 using DatingWeb.Contracts.Common;
 using DatingWeb.Contracts.Reports;
+using DatingWeb.Domain.Entities;
 
 namespace DatingWeb.Application.Reports;
 
@@ -53,5 +54,9 @@ public interface IReportService
         Guid managerUserId,
         Guid reportId,
         ModerateReportTargetRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<ManagerReportSummaryResponse>> MapManagerSummariesAsync(
+        IReadOnlyList<Report> reports,
         CancellationToken cancellationToken = default);
 }

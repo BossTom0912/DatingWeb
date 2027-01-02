@@ -900,9 +900,9 @@ public sealed class ReportService : IReportService
         return ApplicationResult<ManagerReportDetailResponse>.Success(detail);
     }
 
-    internal async Task<IReadOnlyList<ManagerReportSummaryResponse>> MapManagerSummariesAsync(
+    public async Task<IReadOnlyList<ManagerReportSummaryResponse>> MapManagerSummariesAsync(
         IReadOnlyList<Report> reports,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken = default)
     {
         if (reports.Count == 0)
         {

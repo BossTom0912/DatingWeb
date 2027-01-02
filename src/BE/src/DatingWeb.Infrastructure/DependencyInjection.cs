@@ -51,7 +51,17 @@ public static class DependencyInjection
             .Validate(options => options.PasswordMinLength > 0, "Auth:PasswordMinLength must be positive.")
             .Validate(options => options.PasswordMaxLength >= options.PasswordMinLength, "Auth:PasswordMaxLength must not be smaller than PasswordMinLength.")
             .ValidateOnStart();
-        services.Configure<EmailVerificationOptions>(configuration.GetSection(EmailVerificationOptions.SectionName));
+        services.AddOptions<EmailVerificationOptions>()
+            .Bind(configuration.GetSection(EmailVerificationOptions.SectionName))
+            .Validate(options => options.CodeLength is >= 4 and <= 8, "EmailVerification:CodeLength must be between 4 and 8.")
+            .Validate(options => options.CodeExpiryMinutes > 0, "EmailVerification:CodeExpiryMinutes must be positive.")
+            .Validate(options => options.ResendCooldownSeconds > 0, "EmailVerification:ResendCooldownSeconds must be positive.")
+            .Validate(options => options.MaxFailedAttempts > 0, "EmailVerification:MaxFailedAttempts must be positive.")
+            .Validate(options => options.SmtpPort is >= 1 and <= 65535, "EmailVerification:SmtpPort must be between 1 and 65535.")
+            .Validate(
+                options => options.SmtpTimeoutSeconds is >= EmailVerificationOptions.MinSmtpTimeoutSeconds and <= EmailVerificationOptions.MaxSmtpTimeoutSeconds,
+                $"EmailVerification:SmtpTimeoutSeconds must be between {EmailVerificationOptions.MinSmtpTimeoutSeconds} and {EmailVerificationOptions.MaxSmtpTimeoutSeconds}.")
+            .ValidateOnStart();
         services.AddOptions<PasswordResetOptions>()
             .Bind(configuration.GetSection(PasswordResetOptions.SectionName))
             .Validate(options => options.CodeLength is >= 4 and <= 8, "PasswordReset:CodeLength must be between 4 and 8.")
@@ -139,15 +149,14 @@ public static class DependencyInjection
         services.AddScoped<IPiggyBankService, PiggyBankService>();
         services.AddScoped<IDashboardService, DashboardService>();
         services.AddScoped<INotificationService, NotificationService>();
-        services.AddScoped<ReportService>();
-        services.AddScoped<IReportService>(sp => sp.GetRequiredService<ReportService>());
-        services.AddScoped<SupportTicketService>();
-        services.AddScoped<ISupportTicketService>(sp => sp.GetRequiredService<SupportTicketService>());
+        services.AddScoped<IReportService, ReportService>();
+        services.AddScoped<ISupportTicketService, SupportTicketService>();
         services.AddScoped<IManagerContentService, ManagerContentService>();
         services.AddScoped<IAdminService, AdminService>();
 
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IDbExceptionMapper, DbExceptionMapper>();
+        services.AddScoped<IDatabaseReadinessProbe, DatabaseReadinessProbe>();
         services.AddScoped<ICoupleAccessGuard, CoupleAccessGuard>();
         services.AddScoped<ITransactionLockHelper, TransactionLockHelper>();
         services.AddScoped<IAuditWriter, AuditWriter>();

@@ -664,7 +664,10 @@ public sealed class DatePlanDiaryNoteConfiguration : IEntityTypeConfiguration<Da
 {
     public void Configure(EntityTypeBuilder<DatePlanDiaryNote> builder)
     {
-        builder.ToTable("DatePlanDiaryNotes", "app");
+        builder.ToTable("DatePlanDiaryNotes", "app", tableBuilder =>
+        {
+            tableBuilder.HasCheckConstraint("CK_DatePlanDiaryNotes_Status", "Status IN (1, 2)");
+        });
         builder.ConfigureSequentialGuidKey("PK_DatePlanDiaryNotes");
 
         builder.Property(note => note.Mood).HasMaxLength(30);
@@ -871,7 +874,11 @@ public sealed class ReportConfiguration : IEntityTypeConfiguration<Report>
 {
     public void Configure(EntityTypeBuilder<Report> builder)
     {
-        builder.ToTable("Reports", "app");
+        builder.ToTable("Reports", "app", tableBuilder =>
+        {
+            tableBuilder.HasCheckConstraint("CK_Reports_Status", "Status IN (1, 2, 3, 4)");
+            tableBuilder.HasCheckConstraint("CK_Reports_TargetType", "TargetType IN (1, 2, 3, 99)");
+        });
         builder.ConfigureSequentialGuidKey("PK_Reports");
 
         builder.Property(report => report.TargetType).HasConversion<byte>();
@@ -896,8 +903,8 @@ public sealed class ReportConfiguration : IEntityTypeConfiguration<Report>
             .IsDescending(false, true)
             .HasDatabaseName("IX_Reports_Reporter_CreatedAt");
 
-        builder.HasIndex(report => new { report.AssignedManagerId, report.Status })
-            .HasFilter("[AssignedManagerId] IS NOT NULL")
+        builder.HasIndex(report => new { report.AssignedManagerId, report.Status, report.CreatedAt })
+            .IsDescending(false, false, true)
             .HasDatabaseName("IX_Reports_AssignedManager_Status");
 
         builder.HasIndex(report => new { report.TargetType, report.TargetId })
@@ -958,7 +965,11 @@ public sealed class SupportTicketConfiguration : IEntityTypeConfiguration<Suppor
 {
     public void Configure(EntityTypeBuilder<SupportTicket> builder)
     {
-        builder.ToTable("SupportTickets", "app");
+        builder.ToTable("SupportTickets", "app", tableBuilder =>
+        {
+            tableBuilder.HasCheckConstraint("CK_SupportTickets_Status", "Status IN (1, 2, 3, 4)");
+            tableBuilder.HasCheckConstraint("CK_SupportTickets_Priority", "Priority IN (1, 2, 3)");
+        });
         builder.ConfigureSequentialGuidKey("PK_SupportTickets");
 
         builder.Property(ticket => ticket.Subject).HasMaxLength(200).IsRequired();
@@ -986,8 +997,8 @@ public sealed class SupportTicketConfiguration : IEntityTypeConfiguration<Suppor
             .IsDescending(false, true)
             .HasDatabaseName("IX_SupportTickets_User_CreatedAt");
 
-        builder.HasIndex(ticket => new { ticket.AssignedManagerId, ticket.Status })
-            .HasFilter("[AssignedManagerId] IS NOT NULL")
+        builder.HasIndex(ticket => new { ticket.AssignedManagerId, ticket.Status, ticket.Priority, ticket.CreatedAt })
+            .IsDescending(false, false, true, true)
             .HasDatabaseName("IX_SupportTickets_AssignedManager_Status");
 
         builder.HasOne<User>()
@@ -1145,12 +1156,19 @@ public sealed class AuditLogConfiguration : IEntityTypeConfiguration<AuditLog>
 
         builder.HasIndex(log => new { log.ActorUserId, log.CreatedAt })
             .IsDescending(false, true)
-            .HasFilter("[ActorUserId] IS NOT NULL")
             .HasDatabaseName("IX_AuditLogs_Actor_CreatedAt");
 
         builder.HasIndex(log => new { log.Action, log.CreatedAt })
             .IsDescending(false, true)
             .HasDatabaseName("IX_AuditLogs_Action_CreatedAt");
+
+        builder.HasIndex(log => log.EventId)
+            .HasFilter("[EventId] IS NOT NULL")
+            .HasDatabaseName("IX_AuditLogs_EventId");
+
+        builder.HasIndex(log => log.CorrelationId)
+            .HasFilter("[CorrelationId] IS NOT NULL")
+            .HasDatabaseName("IX_AuditLogs_CorrelationId");
 
         builder.HasOne<User>()
             .WithMany()
@@ -1231,6 +1249,12 @@ public sealed class IdempotencyRecordConfiguration : IEntityTypeConfiguration<Id
         builder.HasIndex(record => record.CreatedAt)
             .IsDescending()
             .HasDatabaseName("IX_IdempotencyRecords_CreatedAt");
+
+        builder.HasOne<User>()
+            .WithMany()
+            .HasForeignKey(record => record.ActorUserId)
+            .OnDelete(DeleteBehavior.NoAction)
+            .HasConstraintName("FK_IdempotencyRecords_Users");
     }
 }
 

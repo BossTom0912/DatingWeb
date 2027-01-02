@@ -9,7 +9,10 @@ public sealed class UserConfiguration : IEntityTypeConfiguration<User>
 {
     public void Configure(EntityTypeBuilder<User> builder)
     {
-        builder.ToTable("Users", "app");
+        builder.ToTable("Users", "app", tableBuilder =>
+        {
+            tableBuilder.HasCheckConstraint("CK_Users_Status", "[Status] IN (1, 2, 3)");
+        });
 
         builder.HasKey(user => user.Id)
             .HasName("PK_Users");
@@ -90,6 +93,7 @@ public sealed class UserConfiguration : IEntityTypeConfiguration<User>
 
         builder.HasIndex(user => new { user.Status, user.CreatedAt })
             .IsDescending(false, true)
+            .HasFilter("[IsDeleted] = 0")
             .HasDatabaseName("IX_Users_Status_CreatedAt");
 
         builder.HasOne<User>()

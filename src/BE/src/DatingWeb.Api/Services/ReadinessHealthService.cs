@@ -1,10 +1,7 @@
-using System.Globalization;
 using DatingWeb.Api.Options;
+using DatingWeb.Application.Common;
 using DatingWeb.Application.Files;
 using DatingWeb.Contracts.Common;
-using DatingWeb.Infrastructure.Persistence;
-using Microsoft.Data.SqlClient;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
 namespace DatingWeb.Api.Services;
@@ -16,7 +13,7 @@ public interface IReadinessHealthService
 
 public sealed class ReadinessHealthService : IReadinessHealthService
 {
-    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly IDatabaseReadinessProbe _databaseProbe;
     private readonly FileStorageOptions _fileStorageOptions;
     private readonly ReadinessHealthOptions _readinessOptions;
     private readonly IHostEnvironment _hostEnvironment;
@@ -24,14 +21,14 @@ public sealed class ReadinessHealthService : IReadinessHealthService
     private readonly ILogger<ReadinessHealthService> _logger;
 
     public ReadinessHealthService(
-        IServiceScopeFactory scopeFactory,
+        IDatabaseReadinessProbe databaseProbe,
         IOptions<FileStorageOptions> fileStorageOptions,
         IOptions<ReadinessHealthOptions> readinessOptions,
         IHostEnvironment hostEnvironment,
         TimeProvider timeProvider,
         ILogger<ReadinessHealthService> logger)
     {
-        _scopeFactory = scopeFactory;
+        _databaseProbe = databaseProbe;
         _fileStorageOptions = fileStorageOptions.Value;
         _readinessOptions = readinessOptions.Value;
         _hostEnvironment = hostEnvironment;
@@ -79,7 +76,7 @@ public sealed class ReadinessHealthService : IReadinessHealthService
 
         try
         {
-            return await ProbeDatabaseCoreAsync(linkedCts.Token, timeoutSeconds)
+            return await _databaseProbe.ProbeAsync(timeoutSeconds, linkedCts.Token)
                 .WaitAsync(timeout, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -92,43 +89,6 @@ public sealed class ReadinessHealthService : IReadinessHealthService
             _logger.LogWarning("Readiness check failed for {CheckName}.", ReadinessCheckNames.Database);
             return false;
         }
-    }
-
-    private async Task<bool> ProbeDatabaseCoreAsync(CancellationToken probeToken, int timeoutSeconds)
-    {
-        await using var scope = _scopeFactory.CreateAsyncScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<DatingWebDbContext>();
-
-        if (!dbContext.Database.IsRelational())
-        {
-            return await dbContext.Database.CanConnectAsync(probeToken);
-        }
-
-        var rawConnectionString = dbContext.Database.GetConnectionString();
-        if (string.IsNullOrWhiteSpace(rawConnectionString))
-        {
-            return false;
-        }
-
-        var sqlBuilder = new SqlConnectionStringBuilder(rawConnectionString)
-        {
-            ConnectRetryCount = 0
-        };
-
-        if (sqlBuilder.ConnectTimeout <= 0 || sqlBuilder.ConnectTimeout > timeoutSeconds)
-        {
-            sqlBuilder.ConnectTimeout = timeoutSeconds;
-        }
-
-        await using var connection = new SqlConnection(sqlBuilder.ConnectionString);
-        await connection.OpenAsync(probeToken);
-
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT 1;";
-        command.CommandTimeout = timeoutSeconds;
-
-        var scalar = await command.ExecuteScalarAsync(probeToken);
-        return scalar is not null && Convert.ToInt32(scalar, CultureInfo.InvariantCulture) == 1;
     }
 
     private async Task<bool> CheckFileStorageAsync(CancellationToken cancellationToken)

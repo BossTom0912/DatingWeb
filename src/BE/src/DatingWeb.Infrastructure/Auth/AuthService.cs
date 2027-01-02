@@ -323,7 +323,9 @@ public sealed class AuthService : IAuthService
         }
         catch (Exception ex)
         {
-            _logger?.LogWarning(ex, "Failed to deliver registration verification email.");
+            _logger?.LogWarning(
+                "Failed to deliver registration verification email. ErrorType={ErrorType}",
+                ex.GetType().Name);
             await CompensatePendingRegistrationAsync(
                 normalizedEmail,
                 normalizedUserName,
@@ -738,7 +740,9 @@ public sealed class AuthService : IAuthService
         }
         catch (Exception ex)
         {
-            _logger?.LogWarning(ex, "Failed to deliver resend verification email.");
+            _logger?.LogWarning(
+                "Failed to deliver resend verification email. ErrorType={ErrorType}",
+                ex.GetType().Name);
             await CompensatePendingRegistrationAsync(
                 normalizedEmail,
                 previousSnapshot.NormalizedUserName,
@@ -1194,7 +1198,9 @@ public sealed class AuthService : IAuthService
         }
         catch (Exception ex)
         {
-            _logger?.LogWarning(ex, "Failed to deliver password reset email.");
+            _logger?.LogWarning(
+                "Failed to deliver password reset email. ErrorType={ErrorType}",
+                ex.GetType().Name);
             await CompensateForgotPasswordAsync(
                 normalizedEmail,
                 userId,

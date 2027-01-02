@@ -14,6 +14,7 @@ public sealed class MemoryConfiguration : IEntityTypeConfiguration<Memory>
             tableBuilder.HasCheckConstraint(
                 "CK_Memories_Coordinates",
                 "CASE WHEN Latitude IS NULL AND Longitude IS NULL THEN 1 WHEN Latitude IS NOT NULL AND Longitude IS NOT NULL AND Latitude >= -90.000000 AND Latitude <= 90.000000 AND Longitude >= -180.000000 AND Longitude <= 180.000000 THEN 1 ELSE 0 END = 1");
+            tableBuilder.HasCheckConstraint("CK_Memories_Status", "[Status] IN (1, 2, 3)");
         });
 
         builder.HasKey(memory => memory.Id)

@@ -1,13 +1,13 @@
 using System.Text.Json;
 using DatingWeb.Application.Common;
 using DatingWeb.Application.Manager;
+using DatingWeb.Application.Reports;
+using DatingWeb.Application.SupportTickets;
 using DatingWeb.Contracts.Manager;
 using DatingWeb.Domain.Entities;
 using DatingWeb.Domain.Enums;
 using DatingWeb.Infrastructure.Common;
 using DatingWeb.Infrastructure.Persistence;
-using DatingWeb.Infrastructure.Reports;
-using DatingWeb.Infrastructure.SupportTickets;
 using Microsoft.EntityFrameworkCore;
 
 namespace DatingWeb.Infrastructure.Manager;
@@ -17,16 +17,16 @@ public sealed class ManagerContentService : IManagerContentService
     private readonly DatingWebDbContext _dbContext;
     private readonly TimeProvider _timeProvider;
     private readonly IAuditWriter _auditWriter;
-    private readonly ReportService _reportService;
-    private readonly SupportTicketService _supportTicketService;
+    private readonly IReportService _reportService;
+    private readonly ISupportTicketService _supportTicketService;
     private readonly IDbExceptionMapper _dbExceptionMapper;
 
     public ManagerContentService(
         DatingWebDbContext dbContext,
         TimeProvider timeProvider,
         IAuditWriter auditWriter,
-        ReportService reportService,
-        SupportTicketService supportTicketService,
+        IReportService reportService,
+        ISupportTicketService supportTicketService,
         IDbExceptionMapper? dbExceptionMapper = null)
     {
         _dbContext = dbContext;

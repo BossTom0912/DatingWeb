@@ -1,6 +1,7 @@
 using DatingWeb.Application.Common;
 using DatingWeb.Contracts.Common;
 using DatingWeb.Contracts.SupportTickets;
+using DatingWeb.Domain.Entities;
 
 namespace DatingWeb.Application.SupportTickets;
 
@@ -58,5 +59,9 @@ public interface ISupportTicketService
         Guid managerUserId,
         Guid ticketId,
         UpdateSupportTicketRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<SupportTicketSummaryResponse>> MapSummariesAsync(
+        IReadOnlyList<SupportTicket> tickets,
         CancellationToken cancellationToken = default);
 }

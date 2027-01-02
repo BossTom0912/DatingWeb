@@ -771,9 +771,9 @@ public sealed class SupportTicketService : ISupportTicketService
             ApplicationResultStatus.Created);
     }
 
-    internal async Task<IReadOnlyList<SupportTicketSummaryResponse>> MapSummariesAsync(
+    public async Task<IReadOnlyList<SupportTicketSummaryResponse>> MapSummariesAsync(
         IReadOnlyList<SupportTicket> tickets,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken = default)
     {
         if (tickets.Count == 0) return Array.Empty<SupportTicketSummaryResponse>();
 
